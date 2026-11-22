@@ -18,6 +18,7 @@ Extend the user's existing React frontend (possibly root component `<PersonalSpa
 8. User requires **free-only** services and packages; refuse anything needing billing/card/trial/paid credits.
 9. Label mock/blocked functionality. A successful toast must correspond to a verified successful action.
 10. Use clean, reversible changes, scoped commits if possible, tests and readable progress notes.
+11. Never start, restart, or stop a server or background daemon (`npm run dev`, `node server/index.js`, `vite`, etc.) without telling the user first and getting their explicit confirmation.
 
 ## Suggested code layers — adapt to existing architecture
 
