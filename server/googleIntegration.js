@@ -180,7 +180,7 @@ export async function generateCompanionResponse({
     "- If the user is asking a general question, chatting, or asking for advice without creating a record, set `proposal` to null and give a helpful `reply`.",
   ].join("\n");
 
-  let rawText = "";
+  let rawText;
 
   if (cfg.provider === "gemini") {
     const endpoint =
