@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   Plus,
@@ -165,14 +165,37 @@ export function NewDocument({ onClose }) {
 }
 
 function GoogleDrive() {
-  const { data, commit, notify, providers } = useStore();
+  const { data, commit, add, notify, providers, serverConnected } = useStore();
+  const navigate = useNavigate();
+  const [driveFiles, setDriveFiles] = useState([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!serverConnected || data.settings.offline || !data.connections.drive) {
+      return;
+    }
+    let active = true;
+    api
+      .getDriveFiles()
+      .then((res) => {
+        if (active) setDriveFiles(res.data || []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [serverConnected, data.settings.offline, data.connections.drive]);
+
   return (
     <>
       <PageTitle
         title="Google Drive"
         description="Selected files, with their source kept clear."
       >
-        <Badge>
+        <Badge tone={data.connections.drive ? "teal" : ""}>
           {providers.googleOAuthConfigured
             ? data.connections.drive
               ? "Connected Drive"
@@ -190,34 +213,47 @@ function GoogleDrive() {
           </h2>
           <p>
             {providers.googleOAuthConfigured
-              ? "Connect selected files through Google Picker / OAuth."
-              : "Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured on the server."}
+              ? "Authorize Google Drive via OAuth 2.0 to browse and import copies into App Drive."
+              : "Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured yet."}
           </p>
         </div>
-        <Button
-          kind="primary"
-          disabled={data.settings.offline}
-          onClick={async () => {
-            if (data.connections.drive) {
-              commit("Google Drive disconnected", (d) => ({
-                ...d,
-                connections: { ...d.connections, drive: false },
-              }));
-              return;
-            }
-            try {
-              await api.connectIntegration("drive");
-              commit("Google Drive connected", (d) => ({
-                ...d,
-                connections: { ...d.connections, drive: true },
-              }));
-            } catch (err) {
-              notify(err.message);
-            }
-          }}
-        >
-          {data.connections.drive ? "Disconnect Drive" : "Connect Drive"}
-        </Button>
+        <div className="pw-row-wrap">
+          {!providers.googleOAuthConfigured && (
+            <Button onClick={() => navigate("/settings")}>
+              Configure Google OAuth
+            </Button>
+          )}
+          <Button
+            kind="primary"
+            disabled={data.settings.offline}
+            onClick={async () => {
+              if (data.connections.drive) {
+                await api.disconnectIntegration("drive").catch(() => {});
+                commit("Google Drive disconnected", (d) => ({
+                  ...d,
+                  connections: { ...d.connections, drive: false },
+                }));
+                setDriveFiles([]);
+                return;
+              }
+              try {
+                const res = await api.connectIntegration("drive");
+                if (res?.data?.authUrl) {
+                  window.location.href = res.data.authUrl;
+                  return;
+                }
+                commit("Google Drive connected", (d) => ({
+                  ...d,
+                  connections: { ...d.connections, drive: true },
+                }));
+              } catch (err) {
+                notify(err.message);
+              }
+            }}
+          >
+            {data.connections.drive ? "Disconnect Drive" : "Connect Drive"}
+          </Button>
+        </div>
       </div>
       {data.settings.offline && (
         <div className="pw-notice">
@@ -225,18 +261,79 @@ function GoogleDrive() {
           unavailable.
         </div>
       )}
-      <Empty
-        title={
-          providers.googleOAuthConfigured
-            ? "No Google Drive files selected yet."
-            : "Google Drive integration not configured."
-        }
-        text={
-          providers.googleOAuthConfigured
-            ? "Use Google Picker to authorize specific files."
-            : "Configure GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in server/.env to enable real Google Drive selected-file OAuth."
-        }
-      />
+      {data.connections.drive && driveFiles.length > 0 ? (
+        <div className="pw-list-surface">
+          {driveFiles.map((f) => (
+            <div className="pw-file-row" key={f.id}>
+              <span className={`pw-file-icon ${f.type}`}>
+                <FileText size={20} />
+              </span>
+              <div className="pw-file-name">
+                <strong>{f.name}</strong>
+                <small>
+                  Google Drive original · read-only · {f.modified || "Recent"}
+                </small>
+              </div>
+              <Badge>{f.type.toUpperCase()}</Badge>
+              <Button
+                icon={Copy}
+                onClick={() => {
+                  const file = add(
+                    "files",
+                    {
+                      name: f.name.replace(/\.[^.]+$/, ""),
+                      originalName: f.name,
+                      type: f.type,
+                      folder: "Personal",
+                      source: "Imported Google Drive copy",
+                      content:
+                        f.type === "xlsx"
+                          ? JSON.stringify([
+                              ["Imported from Google Drive", f.name],
+                              ["Source ID", f.id],
+                            ])
+                          : `<h1>${f.name.replace(/[<>&]/g, "")}</h1><p>Imported copy from Google Drive.</p>`,
+                      modified: TODAY,
+                    },
+                    "File imported as a separate App Drive copy",
+                    "/workspace/notes-library",
+                  );
+                  navigate("/workspace/editor/" + file.id);
+                }}
+              >
+                Import copy
+              </Button>
+              {f.webViewLink && (
+                <a
+                  className="pw-btn text"
+                  href={f.webViewLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Open in Google
+                </a>
+              )}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <Empty
+          title={
+            loading
+              ? "Loading Google Drive files…"
+              : providers.googleOAuthConfigured
+                ? data.connections.drive
+                  ? "No Google Drive files found."
+                  : "Google Drive is ready to connect."
+                : "Google Drive integration awaits your OAuth Client ID."
+          }
+          text={
+            providers.googleOAuthConfigured
+              ? "Click Connect Drive to authorize read-only access to your files."
+              : "Paste GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env or Settings → Connected Apps → Configure Google OAuth."
+          }
+        />
+      )}
     </>
   );
 }
