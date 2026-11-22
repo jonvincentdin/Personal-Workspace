@@ -37,7 +37,6 @@ import {
   getAiConfig,
   generateCompanionResponse,
   sendPinResetEmail,
-  getResendConfig,
   fetchGmailMessagesForUser,
   fetchGoogleDriveFilesForUser,
 } from "./googleIntegration.js";
