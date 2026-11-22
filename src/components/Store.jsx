@@ -34,7 +34,10 @@ export function StoreProvider({ children }) {
   const [drafts, setDrafts] = useState({});
   const [saveError, setSaveError] = useState(false);
   const [authUser, setAuthUser] = useState(null);
-  const [pinConfigured, setPinConfigured] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+  const [pinConfigured, setPinConfigured] = useState(() =>
+    Boolean(localStorage.getItem("pw-pin-hash")),
+  );
   const [pinVerified, setPinVerified] = useState(false);
   const [serverConnected, setServerConnected] = useState(false);
   const [syncState, setSyncState] = useState("idle"); // idle | syncing | synced | pending | offline | error
@@ -60,12 +63,20 @@ export function StoreProvider({ children }) {
 
   const fetchServerWorkspace = useCallback(async () => {
     try {
-      const sessionRes = await api.getSession();
-      const s = sessionRes.data;
+      let sessionRes = await api.getSession();
+      let s = sessionRes.data;
+      if (!s?.authenticated) {
+        const ownerRes = await api.ensureOwnerSession();
+        s = ownerRes.data;
+      }
       if (s?.providers) setProviders(s.providers);
       if (s?.authenticated) {
         setAuthUser(s.user);
-        setPinConfigured(Boolean(s.pinConfigured));
+        const hasServerPin = Boolean(s.pinConfigured);
+        setPinConfigured(hasServerPin);
+        if (!hasServerPin) {
+          localStorage.removeItem("pw-pin-hash");
+        }
         setPinVerified(Boolean(s.pinVerified));
         setServerConnected(true);
         const wsRes = await api.getWorkspace();
@@ -88,9 +99,11 @@ export function StoreProvider({ children }) {
         setAuthUser(null);
         setServerConnected(false);
       }
+      setAuthReady(true);
       return s;
     } catch {
       setServerConnected(false);
+      setAuthReady(true);
       return null;
     }
   }, []);
@@ -284,6 +297,7 @@ export function StoreProvider({ children }) {
         saveError,
         authUser,
         setAuthUser,
+        authReady,
         pinConfigured,
         setPinConfigured,
         pinVerified,

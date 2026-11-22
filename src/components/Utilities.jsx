@@ -260,6 +260,7 @@ export function Settings({ onLock, onReplay }) {
     fetchServerWorkspace,
     setAuthUser,
     setServerConnected,
+    setPinConfigured,
   } = useStore();
   const navigate = useNavigate();
   const [section, setSection] = useState("Profile");
@@ -898,11 +899,23 @@ export function Settings({ onLock, onReplay }) {
               <div className="pw-setting-row">
                 <div>
                   <strong>App PIN</strong>
-                  <p>Six-digit secondary lock code for your active workspace.</p>
+                  <p>
+                    Six-digit lock code stored in Neon Postgres. Set once, then
+                    used to unlock your workspace after the splash screen.
+                  </p>
                 </div>
-                <Button onClick={() => onLock("pin-setup")}>
-                  Set / change PIN
-                </Button>
+                <div className="pw-row-wrap">
+                  <Button
+                    onClick={async () => {
+                      await api.resetPin().catch(() => {});
+                      localStorage.removeItem("pw-pin-hash");
+                      setPinConfigured(false);
+                      onLock("pin-setup");
+                    }}
+                  >
+                    Reset PIN
+                  </Button>
+                </div>
               </div>
               <Select
                 label="Auto-lock timer"

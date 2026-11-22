@@ -437,6 +437,87 @@ export function createApp() {
     }
   });
 
+  // Automatically initialize or resume owner session for single-owner web workspace (gated by PIN)
+  app.post("/api/v1/auth/owner-session", async (req, res) => {
+    try {
+      const existing = await resolveSession(req);
+      if (existing) {
+        return res.json({
+          data: {
+            authenticated: true,
+            sessionId: existing.id,
+            pinConfigured: Boolean(existing.pin_configured),
+            pinVerified: Boolean(existing.pin_verified),
+            user: {
+              id: existing.user_id,
+              email: existing.email,
+              displayName: existing.display_name,
+              timezone: existing.timezone,
+              theme: existing.theme,
+            },
+            providers: getProviderConfigStatus(),
+          },
+        });
+      }
+
+      const userRes = await query(
+        `SELECT u.*, l.pin_hash IS NOT NULL AS pin_configured
+         FROM users u
+         LEFT JOIN app_locks l ON l.user_id = u.id
+         WHERE u.id = 'user-jon' OR u.email = 'jon@example.com'
+         ORDER BY u.created_at ASC
+         LIMIT 1`,
+      );
+      if (!userRes.rowCount) {
+        return sendError(
+          res,
+          404,
+          "OWNER_NOT_FOUND",
+          "Owner profile not initialized. Run npm run db:seed.",
+        );
+      }
+
+      const u = userRes.rows[0];
+      const token = generateSessionToken();
+      const tokenHash = hashToken(token);
+      const sessionId = crypto.randomUUID();
+      const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+
+      await query(
+        `INSERT INTO sessions (id, user_id, token_hash, pin_verified, user_agent, ip_address, expires_at)
+         VALUES ($1, $2, $3, FALSE, $4, $5, $6)`,
+        [
+          sessionId,
+          u.id,
+          tokenHash,
+          req.headers["user-agent"] || "",
+          req.ip || "local",
+          expiresAt,
+        ],
+      );
+
+      setSessionCookie(res, token);
+      return res.json({
+        data: {
+          authenticated: true,
+          sessionId,
+          pinConfigured: Boolean(u.pin_configured),
+          pinVerified: false,
+          user: {
+            id: u.id,
+            email: u.email,
+            displayName: u.display_name,
+            timezone: u.timezone,
+            theme: u.theme,
+          },
+          providers: getProviderConfigStatus(),
+        },
+      });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
   // Honest email verification / password reset endpoints (never fake sending an email)
   app.post("/api/v1/auth/verify-email", async (_req, res) => {
     const smtp = getProviderConfigStatus().smtpConfigured;
@@ -591,6 +672,19 @@ export function createApp() {
         [req.session.id],
       );
       return res.json({ data: { locked: true } });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.post("/api/v1/auth/pin/reset", requireAuth, async (req, res) => {
+    try {
+      await query("DELETE FROM app_locks WHERE user_id = $1", [req.userId]);
+      await query(
+        "UPDATE sessions SET pin_verified = FALSE, vault_verified_until = NULL WHERE id = $1",
+        [req.session.id],
+      );
+      return res.json({ data: { pinConfigured: false, reset: true } });
     } catch (err) {
       return sendError(res, 500, "INTERNAL_ERROR", err.message);
     }

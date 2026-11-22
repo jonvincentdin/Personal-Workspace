@@ -1,13 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  ArrowRight,
-  ArrowLeft,
-  Delete,
-  Moon,
-  Sun,
-  ShieldCheck,
-  Mail,
-} from "lucide-react";
+import { Delete, Moon, Sun, ShieldCheck } from "lucide-react";
 import { Button, IconButton, Field, Mascot } from "./ui";
 import { useStore } from "./Store";
 import { api } from "../lib/apiClient";
@@ -37,31 +29,41 @@ export default function Startup({ onEnter, pinRef, initial = "splash" }) {
   const {
     data,
     commit,
-    fetchServerWorkspace,
+    authReady,
+    pinConfigured,
     setPinConfigured,
     setPinVerified,
-    providers,
   } = useStore();
   const [step, setStep] = useState(initial);
+  const [splashDone, setSplashDone] = useState(initial !== "splash");
   const [code, setCode] = useState("");
   const pending = useRef("");
   const [error, setError] = useState("");
   const [attempts, setAttempts] = useState(0);
   const [cooldown, setCooldown] = useState(0);
-  const [name, setName] = useState(data.profile.name || "Jon Vincent Din");
-  const [email, setEmail] = useState(data.profile.email || "jon@example.com");
-  const [password, setPassword] = useState("");
   const [recoveryPassword, setRecoveryPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [onboard, setOnboard] = useState(0);
+
   const isPin = ["pin-setup", "pin-confirm", "pin-unlock"].includes(step);
 
+  // Full 3-second splash intro (no skip intro)
   useEffect(() => {
-    if (step === "splash") {
-      const id = setTimeout(() => setStep("welcome"), 3000);
+    if (step !== "splash") return;
+    const id = setTimeout(() => {
+      setSplashDone(true);
+    }, 3000);
+    return () => clearTimeout(id);
+  }, [step]);
+
+  // Once both the 3-second splash and server PIN status check finish, open PIN setup (first time only) or PIN unlock
+  useEffect(() => {
+    if (step === "splash" && splashDone && authReady) {
+      const id = setTimeout(() => {
+        setStep(pinConfigured ? "pin-unlock" : "pin-setup");
+      }, 0);
       return () => clearTimeout(id);
     }
-  }, [step]);
+  }, [step, splashDone, authReady, pinConfigured]);
 
   useEffect(() => {
     if (!cooldown) return;
@@ -86,6 +88,7 @@ export default function Startup({ onEnter, pinRef, initial = "splash" }) {
     if (next.length > 6) return;
     setCode(next);
     setError("");
+
     if (next.length === 6) {
       if (step === "pin-setup") {
         pending.current = next;
@@ -95,15 +98,16 @@ export default function Startup({ onEnter, pinRef, initial = "splash" }) {
           setSubmitting(true);
           try {
             await api.setupPin(next);
-            setPinConfigured(true);
-            setPinVerified(true);
           } catch {
-            // Fallback to local session PIN if offline
+            // Offline fallback
           } finally {
             setSubmitting(false);
           }
+          localStorage.setItem("pw-pin-hash", "configured");
           pinRef.current = next;
           pending.current = "";
+          setPinConfigured(true);
+          setPinVerified(true);
           onEnter();
         } else {
           setCode("");
@@ -134,13 +138,13 @@ export default function Startup({ onEnter, pinRef, initial = "splash" }) {
           }
         }
 
-        // Offline / local fallback check
+        // Offline fallback check
         if (pinRef.current && next === pinRef.current) {
           setCode("");
           onEnter();
         } else {
           setCode("");
-          setError("That PIN doesn’t match this session. Please try again.");
+          setError("That PIN doesn’t match. Please try again.");
           setAttempts((n) => n + 1);
           if (attempts >= 2) {
             setCooldown(15);
@@ -182,40 +186,10 @@ export default function Startup({ onEnter, pinRef, initial = "splash" }) {
       { undo: false },
     );
 
-  async function handleAuthSubmit(e) {
-    e.preventDefault();
-    setError("");
-    setSubmitting(true);
-    try {
-      if (step === "register") {
-        await api.register({
-          email,
-          password,
-          displayName: name.trim() || "Jon Vincent Din",
-        });
-        await fetchServerWorkspace();
-        setSubmitting(false);
-        changeStep("verify");
-      } else {
-        const res = await api.login({ email, password });
-        await fetchServerWorkspace();
-        setSubmitting(false);
-        if (res?.data?.pinConfigured) {
-          changeStep("pin-unlock");
-        } else {
-          changeStep("pin-setup");
-        }
-      }
-    } catch (err) {
-      setSubmitting(false);
-      setError(err.message || "Authentication failed. Please check your credentials.");
-    }
-  }
-
   return (
     <div className={`pw-startup ${step === "splash" ? "splash" : ""}`}>
       <header>
-        <Brand onClick={() => changeStep("welcome")} />
+        <Brand />
         <IconButton label="Toggle appearance" onClick={theme}>
           {data.profile.theme === "dark" ? (
             <Sun size={20} />
@@ -225,10 +199,7 @@ export default function Startup({ onEnter, pinRef, initial = "splash" }) {
         </IconButton>
       </header>
       {step === "splash" ? (
-        <main
-          className="pw-splash-content"
-          onClick={() => changeStep("welcome")}
-        >
+        <main className="pw-splash-content">
           <picture className="pw-splash-figure">
             <source
               media="(prefers-reduced-motion: reduce)"
@@ -261,55 +232,10 @@ export default function Startup({ onEnter, pinRef, initial = "splash" }) {
           <h1>A little more space for what matters.</h1>
           <p className="pw-muted">Plan your day. Make room for your dreams.</p>
           <div className="pw-intro-progress" />
-          <Button
-            kind="text"
-            onClick={(e) => {
-              e.stopPropagation();
-              changeStep("welcome");
-            }}
-          >
-            Skip intro <ArrowRight size={14} />
-          </Button>
-        </main>
-      ) : step === "welcome" ? (
-        <main className="pw-welcome">
-          <div className="pw-welcome-stage">
-            <div className="pw-welcome-art">
-              <Mascot path="duo/duo_welcome_01.png" alt="Max and Badi" />
-            </div>
-            <div className="pw-welcome-copy">
-              <h1>Make room for what matters.</h1>
-              <p>
-                Plans, goals, documents, and everyday wellbeing—together in one
-                calm space.
-              </p>
-              <div className="pw-welcome-actions">
-                <Button
-                  kind="primary"
-                  icon={ArrowRight}
-                  onClick={() => changeStep("sign-in")}
-                >
-                  Sign in
-                </Button>
-                <Button kind="text" onClick={() => changeStep("register")}>
-                  Create account
-                </Button>
-                <Button kind="text" onClick={onEnter}>
-                  Continue local workspace
-                </Button>
-              </div>
-            </div>
-          </div>
         </main>
       ) : (
         <main className="pw-auth-wrap">
           <section className="pw-auth-card">
-            <IconButton
-              label="Back to welcome"
-              onClick={() => changeStep("welcome")}
-            >
-              <ArrowLeft size={18} />
-            </IconButton>
             {isPin ? (
               <>
                 <div className="pw-pin-avatar">
@@ -320,17 +246,17 @@ export default function Startup({ onEnter, pinRef, initial = "splash" }) {
                 </div>
                 <h1>
                   {step === "pin-setup"
-                    ? "Make it your own"
+                    ? "Set your workspace PIN"
                     : step === "pin-confirm"
-                      ? "One more time"
+                      ? "Confirm your PIN"
                       : `Welcome back, ${(data.profile.name || "Jon").split(" ")[0]}`}
                 </h1>
                 <p>
                   {step === "pin-setup"
-                    ? "Choose a six-digit PIN for this session."
+                    ? "Choose a six-digit PIN. You will only need to set this once."
                     : step === "pin-confirm"
-                      ? "Enter the same six digits to confirm your PIN."
-                      : "Enter your six-digit PIN to return to your workspace."}
+                      ? "Enter the same six digits to save your PIN."
+                      : "Enter your six-digit PIN to unlock your workspace."}
                 </p>
                 <div
                   className="pw-pin-dots"
@@ -385,45 +311,27 @@ export default function Startup({ onEnter, pinRef, initial = "splash" }) {
                     </button>
                   ))}
                 </div>
-                <Button kind="text" onClick={() => changeStep("recovery")}>
-                  Forgot PIN?
-                </Button>
-                <Button kind="text" onClick={() => changeStep("sign-in")}>
-                  Switch user
-                </Button>
+                {step === "pin-confirm" && (
+                  <Button
+                    kind="text"
+                    onClick={() => {
+                      pending.current = "";
+                      changeStep("pin-setup");
+                    }}
+                  >
+                    Start over
+                  </Button>
+                )}
+                {step === "pin-unlock" && (
+                  <Button kind="text" onClick={() => changeStep("recovery")}>
+                    Forgot PIN?
+                  </Button>
+                )}
               </>
-            ) : step === "verify" ? (
-              <>
-                <Mail className="pw-auth-symbol" />
-                <h1>Account verification</h1>
-                <p>
-                  {providers.smtpConfigured
-                    ? "Check your inbox to confirm your identity."
-                    : "Outbound email (SMTP) is not configured in this environment. Your account is active for direct workspace use."}
-                </p>
-                <div className="pw-notice">Account: {email}</div>
-                <Button kind="primary" onClick={() => changeStep("onboarding")}>
-                  Continue to onboarding
-                </Button>
-                <Button
-                  kind="text"
-                  onClick={async () => {
-                    try {
-                      await api.verifyEmail({ email });
-                      setError("Verification email sent.");
-                    } catch (err) {
-                      setError(err.message);
-                    }
-                  }}
-                >
-                  Resend verification email
-                </Button>
-                <p role="status">{error}</p>
-              </>
-            ) : step === "recovery" ? (
+            ) : (
               <>
                 <ShieldCheck className="pw-auth-symbol" />
-                <h1>Reset session PIN</h1>
+                <h1>Reset workspace PIN</h1>
                 <p>
                   Confirm your account passphrase to clear your old PIN and set
                   a new six-digit PIN.
@@ -435,11 +343,15 @@ export default function Startup({ onEnter, pinRef, initial = "splash" }) {
                     setError("");
                     try {
                       await api.recoverPin({ password: recoveryPassword });
+                      localStorage.removeItem("pw-pin-hash");
                       pinRef.current = null;
+                      setPinConfigured(false);
                       setRecoveryPassword("");
                       changeStep("pin-setup");
                     } catch (err) {
-                      setError(err.message || "Passphrase verification failed.");
+                      setError(
+                        err.message || "Passphrase verification failed.",
+                      );
                     }
                   }}
                 >
@@ -460,195 +372,8 @@ export default function Startup({ onEnter, pinRef, initial = "splash" }) {
                     Verify & reset PIN
                   </Button>
                 </form>
-                <Button kind="text" onClick={() => changeStep("sign-in")}>
-                  Return to sign-in
-                </Button>
-              </>
-            ) : step === "forgot-password" ? (
-              <>
-                <ShieldCheck className="pw-auth-symbol" />
-                <h1>Password recovery</h1>
-                <p>
-                  {providers.smtpConfigured
-                    ? "Request a password reset email for your account."
-                    : "Outbound SMTP email service is not configured on this server. Password recovery emails cannot be sent until SMTP credentials are provided."}
-                </p>
-                <Button
-                  kind="primary"
-                  onClick={async () => {
-                    try {
-                      await api.requestReset({ email });
-                      setError("Reset instructions sent.");
-                    } catch (err) {
-                      setError(err.message);
-                    }
-                  }}
-                >
-                  Request password reset
-                </Button>
-                {error && <p role="status">{error}</p>}
-                <Button kind="text" onClick={() => changeStep("sign-in")}>
-                  Return to sign-in
-                </Button>
-              </>
-            ) : step === "onboarding" ? (
-              <>
-                <h1>
-                  {
-                    [
-                      "A space for you.",
-                      "Choose your rhythm.",
-                      "A little company.",
-                    ][onboard]
-                  }
-                </h1>
-                <p>Step {onboard + 1} of 3 · You can change these later.</p>
-                {onboard === 0 ? (
-                  <>
-                    <Field
-                      label="Display name"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      maxLength={70}
-                    />
-                    <Field label="Timezone">
-                      <select defaultValue="Asia/Manila">
-                        <option>Asia/Manila</option>
-                        <option>Asia/Singapore</option>
-                        <option>UTC</option>
-                      </select>
-                    </Field>
-                  </>
-                ) : onboard === 1 ? (
-                  <>
-                    <div className="pw-notice">
-                      In-app reminders keep your schedule gentle and focused.
-                    </div>
-                    <Field label="Reminder preference">
-                      <select>
-                        <option>In-app reminders only</option>
-                        <option>Quiet mode</option>
-                      </select>
-                    </Field>
-                    <p>
-                      Optional Gmail and Drive connections can be configured
-                      anytime in Settings when OAuth credentials are provided.
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    <Mascot
-                      path="duo/duo_welcome_01.png"
-                      alt="Max and Badi"
-                      className="pw-onboard-duo"
-                    />
-                    <p>
-                      Max helps with plans and ideas. Badi is here for your
-                      Lifestyle workspace.
-                    </p>
-                  </>
-                )}
-                <Button
-                  kind="primary"
-                  onClick={() => {
-                    if (onboard < 2) setOnboard(onboard + 1);
-                    else {
-                      commit(
-                        "Profile saved",
-                        (d) => ({
-                          ...d,
-                          profile: {
-                            ...d.profile,
-                            name: name.trim() || "Jon Vincent Din",
-                            email,
-                          },
-                        }),
-                        null,
-                        { undo: false },
-                      );
-                      changeStep("pin-setup");
-                    }
-                  }}
-                >
-                  {onboard === 2 ? "Set up PIN" : "Continue"}
-                </Button>
-                <Button kind="text" onClick={() => changeStep("pin-setup")}>
-                  Skip onboarding
-                </Button>
-              </>
-            ) : (
-              <>
-                <h1>
-                  {step === "register"
-                    ? "Your space starts here."
-                    : "Good to see you."}
-                </h1>
-                <p>
-                  {step === "register"
-                    ? "Create your Neon-backed personal workspace account."
-                    : "Sign in to your personal workspace."}
-                </p>
-                <form className="pw-form" onSubmit={handleAuthSubmit}>
-                  {step === "register" && (
-                    <Field
-                      label="Display name"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      required
-                      maxLength={70}
-                    />
-                  )}
-                  <Field
-                    label="Email"
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    required
-                  />
-                  <Field
-                    label="Passphrase (4+ characters)"
-                    type="password"
-                    minLength={4}
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    autoComplete="current-password"
-                    placeholder="Enter your passphrase"
-                    hint={
-                      step === "sign-in" && email === "jon@example.com"
-                        ? "Default dev passphrase: personal-space-2026"
-                        : undefined
-                    }
-                  />
-                  {error && (
-                    <p className="pw-error" role="alert">
-                      {error}
-                    </p>
-                  )}
-                  <Button kind="primary" type="submit" disabled={submitting}>
-                    {submitting
-                      ? "Please wait…"
-                      : step === "register"
-                        ? "Create account"
-                        : "Sign in"}{" "}
-                    <ArrowRight size={16} />
-                  </Button>
-                </form>
-                <Button
-                  kind="text"
-                  onClick={() =>
-                    changeStep(step === "register" ? "sign-in" : "register")
-                  }
-                >
-                  {step === "register"
-                    ? "Already have an account? Sign in"
-                    : "New here? Create an account"}
-                </Button>
-                <Button
-                  kind="text"
-                  onClick={() => changeStep("forgot-password")}
-                >
-                  Forgot password?
+                <Button kind="text" onClick={() => changeStep("pin-unlock")}>
+                  Back to PIN unlock
                 </Button>
               </>
             )}
