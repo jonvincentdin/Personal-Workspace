@@ -326,6 +326,7 @@ async function callKosmosLocalAi({
       }
       const data = await res.json().catch(() => null);
       const extracted =
+        data?.assistant_message?.content ||
         data?.choices?.[0]?.message?.content ||
         data?.choices?.[0]?.text ||
         data?.message?.content ||
