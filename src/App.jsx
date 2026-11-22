@@ -71,6 +71,20 @@ class ErrorBoundary extends Component {
   }
 }
 
+function getPinResetTokenFromUrl() {
+  const searchParams = new URLSearchParams(window.location.search);
+  const fromSearch = searchParams.get("pin_reset_token");
+  if (fromSearch) return fromSearch;
+  const hash = window.location.hash || "";
+  const qIndex = hash.indexOf("?");
+  if (qIndex !== -1) {
+    const hashParams = new URLSearchParams(hash.slice(qIndex + 1));
+    const fromHash = hashParams.get("pin_reset_token") || hashParams.get("token");
+    if (fromHash) return fromHash;
+  }
+  return "";
+}
+
 function Application() {
   const {
     data,
@@ -85,7 +99,10 @@ function Application() {
     syncState,
     pinConfigured,
   } = useStore();
-  const [stage, setStage] = useState("splash");
+  const [resetToken, setResetToken] = useState(getPinResetTokenFromUrl);
+  const [stage, setStage] = useState(() =>
+    getPinResetTokenFromUrl() ? "pin-reset" : "splash",
+  );
   const pin = useRef(null);
   const [primaryCollapsed, setPrimaryCollapsed] = useState(false);
   const [contextCollapsed, setContextCollapsed] = useState(false);
@@ -133,6 +150,21 @@ function Application() {
   }, []);
   useEffect(() => {
     document.title = "Personal Workspace";
+  }, []);
+  useEffect(() => {
+    const syncResetTokenFromUrl = () => {
+      const token = getPinResetTokenFromUrl();
+      if (token) {
+        setResetToken(token);
+        setStage("pin-reset");
+      }
+    };
+    window.addEventListener("popstate", syncResetTokenFromUrl);
+    window.addEventListener("hashchange", syncResetTokenFromUrl);
+    return () => {
+      window.removeEventListener("popstate", syncResetTokenFromUrl);
+      window.removeEventListener("hashchange", syncResetTokenFromUrl);
+    };
   }, []);
   useEffect(() => {
     const keys = (e) => {
@@ -206,6 +238,11 @@ function Application() {
     } else logoTimer.current = setTimeout(() => (logoClicks.current = 0), 1800);
   }
   function enter() {
+    if (resetToken) {
+      setResetToken("");
+      const cleanUrl = `${window.location.pathname}#/plan/calendar`;
+      window.history.replaceState({}, "", cleanUrl);
+    }
     setStage("app");
     navigate("/plan/calendar");
   }
@@ -648,7 +685,17 @@ function Application() {
           <Button onClick={() => setStage("welcome")}>Switch user</Button>
         </div>
       ) : (
-        <Startup key={stage} initial={stage} onEnter={enter} pinRef={pin} />
+        <Startup
+          key={`${stage}-${resetToken || "default"}`}
+          initial={stage}
+          resetToken={resetToken}
+          onClearResetToken={() => {
+            setResetToken("");
+            window.history.replaceState({}, "", window.location.pathname);
+          }}
+          onEnter={enter}
+          pinRef={pin}
+        />
       )}
     </div>
   );

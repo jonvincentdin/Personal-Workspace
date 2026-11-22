@@ -260,7 +260,6 @@ export function Settings({ onLock, onReplay }) {
     fetchServerWorkspace,
     setAuthUser,
     setServerConnected,
-    setPinConfigured,
   } = useStore();
   const navigate = useNavigate();
   const [section, setSection] = useState("Profile");
@@ -408,7 +407,7 @@ export function Settings({ onLock, onReplay }) {
                 </Field>
                 <Field
                   label="Email"
-                  value={data.profile.email || "jon@example.com"}
+                  value={data.profile.email || "jonvincent.din@gmail.com"}
                   readOnly
                 />
                 <Button
@@ -416,7 +415,7 @@ export function Settings({ onLock, onReplay }) {
                   onClick={async () => {
                     try {
                       await api.verifyEmail({
-                        email: data.profile.email || "jon@example.com",
+                        email: data.profile.email || "jonvincent.din@gmail.com",
                       });
                       notify("Verification email sent.");
                     } catch (err) {
@@ -900,20 +899,25 @@ export function Settings({ onLock, onReplay }) {
                 <div>
                   <strong>App PIN</strong>
                   <p>
-                    Six-digit lock code stored in Neon Postgres. Set once, then
-                    used to unlock your workspace after the splash screen.
+                    Six-digit lock code stored in Neon Postgres. Send a reset
+                    link to <strong>jonvincent.din@gmail.com</strong> to open
+                    the PIN Reset UI.
                   </p>
                 </div>
                 <div className="pw-row-wrap">
                   <Button
                     onClick={async () => {
-                      await api.resetPin().catch(() => {});
-                      localStorage.removeItem("pw-pin-hash");
-                      setPinConfigured(false);
-                      onLock("pin-setup");
+                      try {
+                        await api.requestPinResetEmail();
+                        notify(
+                          "PIN reset link sent to jonvincent.din@gmail.com! Check your Gmail inbox.",
+                        );
+                      } catch {
+                        onLock("recovery");
+                      }
                     }}
                   >
-                    Reset PIN
+                    Send PIN reset email
                   </Button>
                 </div>
               </div>

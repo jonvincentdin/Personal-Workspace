@@ -49,6 +49,19 @@ export const api = {
   resetPin: () => apiRequest("/auth/pin/reset", { method: "POST" }),
   recoverPin: (payload) =>
     apiRequest("/auth/pin/recover", { method: "POST", body: payload }),
+  savePinSmtpConfig: (payload) =>
+    apiRequest("/auth/pin/smtp-config", { method: "POST", body: payload }),
+  requestPinResetEmail: (payload = {}) =>
+    apiRequest("/auth/pin/request-reset-email", {
+      method: "POST",
+      body: { origin: window.location.origin, ...payload },
+    }),
+  verifyPinResetToken: (token) =>
+    apiRequest(
+      `/auth/pin/reset-token/verify?token=${encodeURIComponent(token)}`,
+    ),
+  resetPinWithToken: (payload) =>
+    apiRequest("/auth/pin/reset-with-token", { method: "POST", body: payload }),
 
   getWorkspace: () => apiRequest("/workspace"),
   syncWorkspace: (workspace) =>

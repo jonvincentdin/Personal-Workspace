@@ -124,8 +124,8 @@ export async function runSeed() {
     const jonPass = hashSecret("personal-space-2026");
     await client.query(
       `INSERT INTO users (id, email, display_name, bio, password_hash, timezone, theme, quiet_mode, email_verified_at)
-       VALUES ('user-jon', 'jon@example.com', 'Jon Vincent Din', 'Making room for what matters.', $1, 'Asia/Manila', 'light', FALSE, NOW())
-       ON CONFLICT (id) DO NOTHING`,
+       VALUES ('user-jon', 'jonvincent.din@gmail.com', 'Jon Vincent Din', 'Making room for what matters.', $1, 'Asia/Manila', 'light', FALSE, NOW())
+       ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email, display_name = EXCLUDED.display_name`,
       [jonPass],
     );
     await seedUserWorkspace(client, "user-jon", initialData);
@@ -140,7 +140,7 @@ export async function runSeed() {
     await seedUserWorkspace(client, "user-alex", initialData);
 
     await client.query("COMMIT");
-    return { usersSeeded: ["jon@example.com", "alex@example.com"], sampleDataRemoved: true };
+    return { usersSeeded: ["jonvincent.din@gmail.com", "alex@example.com"], sampleDataRemoved: true };
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     throw err;
