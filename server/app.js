@@ -33,9 +33,8 @@ import {
   consumeOAuthState,
   exchangeGoogleCodeForTokens,
   saveGoogleCredentialsToEnv,
-  saveSmtpCredentialsToEnv,
   sendPinResetEmail,
-  getSmtpConfig,
+  getResendConfig,
   fetchGmailMessagesForUser,
   fetchGoogleDriveFilesForUser,
 } from "./googleIntegration.js";
@@ -694,35 +693,7 @@ export function createApp() {
     }
   });
 
-  // Save Gmail App Password (SMTP) for sending PIN reset emails to jonvincent.din@gmail.com
-  app.post("/api/v1/auth/pin/smtp-config", async (req, res) => {
-    try {
-      const smtpPass = String(req.body?.smtpPass || "").trim();
-      const smtpUser = String(
-        req.body?.smtpUser || "jonvincent.din@gmail.com",
-      ).trim();
-      if (!smtpPass) {
-        return sendError(
-          res,
-          400,
-          "VALIDATION_ERROR",
-          "Gmail App Password (16 characters) is required.",
-        );
-      }
-      saveSmtpCredentialsToEnv({ smtpUser, smtpPass });
-      return res.json({
-        data: {
-          configured: true,
-          smtpUser,
-          providers: getProviderConfigStatus(),
-        },
-      });
-    } catch (err) {
-      return sendError(res, 500, "INTERNAL_ERROR", err.message);
-    }
-  });
-
-  // Generate a 30-minute PIN reset token in Neon Postgres and email the reset link to jonvincent.din@gmail.com
+  // Verify submitted Gmail matches owner (jonvincent.din@gmail.com), store 30-minute reset token, and send email via Resend
   app.post("/api/v1/auth/pin/request-reset-email", async (req, res) => {
     try {
       const ip = req.ip || "local";
@@ -732,15 +703,31 @@ export function createApp() {
           res,
           429,
           "RATE_LIMITED",
-          `Too many PIN reset email requests. Try again in ${rl.retryAfterSec}s.`,
+          `Too many PIN reset requests. Try again in ${rl.retryAfterSec}s.`,
         );
       }
 
-      if (req.body?.smtpPass) {
-        saveSmtpCredentialsToEnv({
-          smtpUser: req.body?.smtpUser || "jonvincent.din@gmail.com",
-          smtpPass: req.body.smtpPass,
-        });
+      const ownerEmail = "jonvincent.din@gmail.com";
+      const submittedEmail = String(req.body?.email || "")
+        .trim()
+        .toLowerCase();
+
+      if (!submittedEmail) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "Please enter your Gmail address.",
+        );
+      }
+
+      if (submittedEmail !== ownerEmail) {
+        return sendError(
+          res,
+          403,
+          "EMAIL_MISMATCH",
+          "That Gmail address does not match the workspace owner.",
+        );
       }
 
       const session = await resolveSession(req);
@@ -777,14 +764,15 @@ export function createApp() {
           "http://localhost:5173",
       ).replace(/\/+$/, "");
       const resetUrl = `${baseOrigin}/?pin_reset_token=${rawToken}#/pin-reset`;
-      const targetEmail = "jonvincent.din@gmail.com";
 
-      const smtpCfg = getSmtpConfig();
-      if ((process.env.NODE_ENV === "test" || process.env.VITEST) && !smtpCfg.configured) {
+      const resendCfg = getResendConfig();
+      if (
+        (process.env.NODE_ENV === "test" || process.env.VITEST) &&
+        !resendCfg.configured
+      ) {
         return res.json({
           data: {
             sent: true,
-            to: targetEmail,
             provider: "test",
             resetUrl,
             testToken: rawToken,
@@ -793,15 +781,13 @@ export function createApp() {
       }
 
       const mailRes = await sendPinResetEmail({
-        userId,
-        toEmail: targetEmail,
+        toEmail: ownerEmail,
         resetUrl,
       });
 
       return res.json({
         data: {
           sent: true,
-          to: targetEmail,
           provider: mailRes.provider,
         },
       });

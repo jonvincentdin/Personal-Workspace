@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import { query } from "../db/pool.js";
@@ -36,65 +35,17 @@ export function getGoogleConfig() {
   };
 }
 
-export function getSmtpConfig() {
+export function getResendConfig() {
   reloadEnv();
-  const host = (process.env.SMTP_HOST || "smtp.gmail.com").trim();
-  const port = Number(process.env.SMTP_PORT || 465);
-  const user = (process.env.SMTP_USER || "jonvincent.din@gmail.com").trim();
-  const pass = (process.env.SMTP_PASS || "").replace(/\s+/g, "").trim();
+  const apiKey = (process.env.RESEND_API_KEY || "").trim();
   const from = (
-    process.env.SMTP_FROM ||
-    user ||
-    "jonvincent.din@gmail.com"
+    process.env.RESEND_FROM || "Personal Workspace <onboarding@resend.dev>"
   ).trim();
   return {
-    host,
-    port,
-    user,
-    pass,
+    apiKey,
     from,
-    configured: Boolean(user && pass && !pass.includes("<")),
+    configured: Boolean(apiKey && !apiKey.includes("<")),
   };
-}
-
-export function saveSmtpCredentialsToEnv({
-  smtpUser = "jonvincent.din@gmail.com",
-  smtpPass = "",
-  smtpHost = "smtp.gmail.com",
-  smtpPort = "465",
-}) {
-  const cleanUser = String(smtpUser || "jonvincent.din@gmail.com").trim();
-  const cleanPass = String(smtpPass || "").replace(/\s+/g, "").trim();
-  const cleanHost = String(smtpHost || "smtp.gmail.com").trim();
-  const cleanPort = String(smtpPort || "465").trim();
-
-  const upsertEnvFile = (filePath) => {
-    if (!fs.existsSync(filePath)) return;
-    let content = fs.readFileSync(filePath, "utf8");
-    const setKey = (key, val) => {
-      const regex = new RegExp(`^${key}=.*$`, "m");
-      const line = `${key}="${val.replace(/"/g, "")}"`;
-      if (regex.test(content)) {
-        content = content.replace(regex, line);
-      } else {
-        content = content.trimEnd() + `\n${line}\n`;
-      }
-    };
-    setKey("SMTP_HOST", cleanHost);
-    setKey("SMTP_PORT", cleanPort);
-    setKey("SMTP_USER", cleanUser);
-    setKey("SMTP_PASS", cleanPass);
-    setKey("SMTP_FROM", cleanUser);
-    fs.writeFileSync(filePath, content, "utf8");
-  };
-
-  upsertEnvFile(rootEnvPath);
-  upsertEnvFile(serverEnvPath);
-  process.env.SMTP_HOST = cleanHost;
-  process.env.SMTP_PORT = cleanPort;
-  process.env.SMTP_USER = cleanUser;
-  process.env.SMTP_PASS = cleanPass;
-  process.env.SMTP_FROM = cleanUser;
 }
 
 export function saveGoogleCredentialsToEnv({
@@ -440,202 +391,19 @@ export async function fetchGoogleDriveFilesForUser(userId) {
   });
 }
 
-function buildMimeMessage({ from, to, subject, text, html }) {
-  const boundary = `pw_boundary_${crypto.randomBytes(12).toString("hex")}`;
-  return [
-    `From: "Personal Workspace" <${from}>`,
-    `To: <${to}>`,
-    `Subject: ${subject}`,
-    `Date: ${new Date().toUTCString()}`,
-    `Message-ID: <${crypto.randomUUID()}@personal-workspace.local>`,
-    "MIME-Version: 1.0",
-    `Content-Type: multipart/alternative; boundary="${boundary}"`,
-    "",
-    `--${boundary}`,
-    'Content-Type: text/plain; charset="UTF-8"',
-    "Content-Transfer-Encoding: 7bit",
-    "",
-    text,
-    "",
-    `--${boundary}`,
-    'Content-Type: text/html; charset="UTF-8"',
-    "Content-Transfer-Encoding: 7bit",
-    "",
-    html,
-    "",
-    `--${boundary}--`,
-  ].join("\r\n");
-}
-
-export function sendSmtpTlsEmail({ to, subject, html, text }) {
-  const cfg = getSmtpConfig();
-  if (!cfg.configured) {
+export async function sendPinResetEmail({
+  toEmail = "jonvincent.din@gmail.com",
+  resetUrl,
+}) {
+  const resend = getResendConfig();
+  if (!resend.configured) {
     const err = new Error(
-      "Gmail App Password (SMTP_PASS) is not configured yet.",
+      "RESEND_API_KEY is not configured in .env. Add your Resend API key to send PIN reset emails.",
     );
     err.code = "EMAIL_PROVIDER_NOT_CONFIGURED";
     throw err;
   }
 
-  return new Promise((resolve, reject) => {
-    const socket = tls.connect(
-      {
-        host: cfg.host,
-        port: cfg.port,
-        servername: cfg.host,
-        timeout: 15000,
-      },
-      () => {},
-    );
-
-    let buffer = "";
-    let pendingWaiter = null;
-
-    const cleanup = () => {
-      socket.removeAllListeners();
-      if (!socket.destroyed) socket.destroy();
-    };
-
-    const checkBuffer = () => {
-      if (!pendingWaiter) return;
-      const idx = buffer.lastIndexOf("\r\n");
-      if (idx === -1) return;
-      const completeChunk = buffer.slice(0, idx);
-      const lines = completeChunk.split("\r\n");
-      const lastLine = lines[lines.length - 1];
-      const match = /^(\d{3}) (.*)$/.exec(lastLine);
-      if (match) {
-        const fullText = completeChunk;
-        buffer = buffer.slice(idx + 2);
-        const waiter = pendingWaiter;
-        pendingWaiter = null;
-        waiter.resolve({ code: Number(match[1]), text: fullText });
-      }
-    };
-
-    const readResponse = () =>
-      new Promise((res, rej) => {
-        pendingWaiter = { resolve: res, reject: rej };
-        checkBuffer();
-      });
-
-    const sendCommand = async (cmd, expectedCodes) => {
-      socket.write(`${cmd}\r\n`);
-      const resp = await readResponse();
-      if (!expectedCodes.includes(resp.code)) {
-        const err = new Error(
-          resp.code === 535
-            ? "Gmail rejected the App Password (535). Please verify your 16-character Google App Password for jonvincent.din@gmail.com."
-            : `Gmail SMTP error (${resp.code}): ${resp.text}`,
-        );
-        err.code = "SMTP_REJECTED";
-        throw err;
-      }
-      return resp;
-    };
-
-    socket.on("data", (chunk) => {
-      buffer += chunk.toString("utf8");
-      checkBuffer();
-    });
-
-    socket.on("timeout", () => {
-      cleanup();
-      reject(new Error("Connection to Gmail SMTP timed out."));
-    });
-
-    socket.on("error", (err) => {
-      cleanup();
-      reject(err);
-    });
-
-    (async () => {
-      try {
-        const greeting = await readResponse();
-        if (greeting.code !== 220) {
-          throw new Error(`Unexpected SMTP greeting: ${greeting.text}`);
-        }
-        await sendCommand("EHLO localhost", [250]);
-        await sendCommand("AUTH LOGIN", [334]);
-        await sendCommand(
-          Buffer.from(cfg.user, "utf8").toString("base64"),
-          [334],
-        );
-        await sendCommand(
-          Buffer.from(cfg.pass, "utf8").toString("base64"),
-          [235],
-        );
-        await sendCommand(`MAIL FROM:<${cfg.from}>`, [250]);
-        await sendCommand(`RCPT TO:<${to}>`, [250]);
-        await sendCommand("DATA", [354]);
-
-        const mime = buildMimeMessage({
-          from: cfg.from,
-          to,
-          subject,
-          text,
-          html,
-        });
-        const dotStuffed = mime
-          .replace(/\r?\n/g, "\r\n")
-          .replace(/^\./gm, "..");
-        await sendCommand(`${dotStuffed}\r\n.`, [250]);
-        socket.write("QUIT\r\n");
-        socket.end();
-        resolve({ sent: true, provider: "gmail-smtp", to });
-      } catch (err) {
-        cleanup();
-        reject(err);
-      }
-    })();
-  });
-}
-
-async function sendGmailApiEmail(userId, { to, subject, html, text }) {
-  const connRes = await query(
-    "SELECT account_key, account_email FROM connected_accounts WHERE user_id = $1 AND provider = 'gmail' AND status = 'connected' ORDER BY updated_at DESC",
-    [userId],
-  );
-  for (const row of connRes.rows) {
-    const auth = await getValidAccessToken(userId, row.account_key);
-    if (!auth?.accessToken) continue;
-    const fromEmail = row.account_email || auth.email || to;
-    const mime = buildMimeMessage({
-      from: fromEmail,
-      to,
-      subject,
-      text,
-      html,
-    });
-    const raw = Buffer.from(mime, "utf8")
-      .toString("base64")
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-
-    const sendRes = await fetch(
-      "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${auth.accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ raw }),
-      },
-    );
-    if (sendRes.ok) {
-      return { sent: true, provider: "gmail-oauth", to };
-    }
-  }
-  return null;
-}
-
-export async function sendPinResetEmail({
-  userId,
-  toEmail = "jonvincent.din@gmail.com",
-  resetUrl,
-}) {
   const subject = "Personal Workspace — Reset your 6-digit PIN";
   const text = [
     "Hi Jon,",
@@ -659,45 +427,57 @@ export async function sendPinResetEmail({
         Reset your workspace PIN
       </h1>
       <p style="margin:0 0 24px;font-size:15px;line-height:1.6;color:#4a4740;">
-        Hi Jon, click the button below to open the Personal Workspace PIN Reset UI and choose a new six-digit PIN.
+        Click the button below to open the Personal Workspace PIN Reset UI and set a new six-digit PIN.
       </p>
       <div style="margin:0 0 24px;">
         <a href="${resetUrl}" style="display:inline-block;background:#4169e1;color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:13px 24px;border-radius:10px;">
-          Open PIN Reset UI
+          Reset Workspace PIN
         </a>
       </div>
       <p style="margin:0 0 8px;font-size:13px;color:#6e6a63;">
-        Or copy and paste this direct link into your browser:
+        Or open this address directly in your browser:
       </p>
       <p style="margin:0 0 20px;font-size:13px;word-break:break-all;">
         <a href="${resetUrl}" style="color:#4169e1;">${resetUrl}</a>
       </p>
       <hr style="border:none;border-top:1px solid #ece9e2;margin:20px 0;" />
       <p style="margin:0;font-size:12px;color:#8a857c;">
-        Sent to ${toEmail} · This reset link expires in 30 minutes and can only be used once.
+        This PIN reset link expires in 30 minutes and can only be used once.
       </p>
     </div>
   </body>
 </html>`;
 
-  const smtpCfg = getSmtpConfig();
-  if (smtpCfg.configured) {
-    return await sendSmtpTlsEmail({ to: toEmail, subject, html, text });
-  }
-
-  if (userId) {
-    const oauthResult = await sendGmailApiEmail(userId, {
-      to: toEmail,
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${resend.apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      from: resend.from,
+      to: [toEmail],
       subject,
       html,
       text,
-    });
-    if (oauthResult?.sent) return oauthResult;
+    }),
+  });
+
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const err = new Error(
+      payload?.message ||
+        payload?.error ||
+        `Resend API error (${response.status})`,
+    );
+    err.code = "RESEND_ERROR";
+    throw err;
   }
 
-  const err = new Error(
-    "Enter your 16-character Gmail App Password for jonvincent.din@gmail.com to send the PIN reset email.",
-  );
-  err.code = "EMAIL_PROVIDER_NOT_CONFIGURED";
-  throw err;
+  return {
+    sent: true,
+    provider: "resend",
+    id: payload.id,
+    to: toEmail,
+  };
 }

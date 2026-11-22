@@ -40,8 +40,6 @@ export default function Startup({
     pinConfigured,
     setPinConfigured,
     setPinVerified,
-    providers,
-    fetchServerWorkspace,
   } = useStore();
   const [step, setStep] = useState(resetToken ? "pin-reset" : initial);
   const [splashDone, setSplashDone] = useState(
@@ -54,11 +52,10 @@ export default function Startup({
   const [cooldown, setCooldown] = useState(0);
   const [submitting, setSubmitting] = useState(false);
 
-  // Email-based PIN reset states
-  const [smtpPass, setSmtpPass] = useState("");
-  const [showSmtpInput, setShowSmtpInput] = useState(false);
+  // Email verification -> PIN reset link states
+  const [recoveryEmail, setRecoveryEmail] = useState("");
   const [sendingEmail, setSendingEmail] = useState(false);
-  const [emailSentTo, setEmailSentTo] = useState("");
+  const [emailSent, setEmailSent] = useState(false);
   const [tokenState, setTokenState] = useState(() =>
     resetToken ? "verifying" : "idle",
   );
@@ -191,7 +188,8 @@ export default function Startup({
           } catch (err) {
             setCode("");
             setError(
-              err.message || "Could not reset PIN with this link. Try requesting a new reset email.",
+              err.message ||
+                "Could not reset PIN with this link. Request a new reset email.",
             );
           } finally {
             setSubmitting(false);
@@ -260,30 +258,16 @@ export default function Startup({
   }, [isPin]);
 
   const handleSendResetEmail = async (e) => {
-    if (e) e.preventDefault();
+    e.preventDefault();
     setError("");
-    setEmailSentTo("");
+    setEmailSent(false);
     setSendingEmail(true);
     try {
-      const payload = smtpPass.trim()
-        ? {
-            smtpUser: "jonvincent.din@gmail.com",
-            smtpPass: smtpPass.trim(),
-          }
-        : {};
-      const res = await api.requestPinResetEmail(payload);
-      await fetchServerWorkspace();
-      setSmtpPass("");
-      setShowSmtpInput(false);
-      setEmailSentTo(res?.data?.to || "jonvincent.din@gmail.com");
+      await api.requestPinResetEmail({ email: recoveryEmail.trim() });
+      setEmailSent(true);
+      setRecoveryEmail("");
     } catch (err) {
-      if (err.code === "EMAIL_PROVIDER_NOT_CONFIGURED") {
-        setShowSmtpInput(true);
-      }
-      setError(
-        err.message ||
-          "Could not send PIN reset email to jonvincent.din@gmail.com.",
-      );
+      setError(err.message || "Could not send PIN reset link.");
     } finally {
       setSendingEmail(false);
     }
@@ -359,10 +343,7 @@ export default function Startup({
               <>
                 <ShieldCheck className="pw-auth-symbol" />
                 <h1>Verifying PIN reset link…</h1>
-                <p>
-                  Checking your one-time PIN reset token from{" "}
-                  <strong>jonvincent.din@gmail.com</strong>.
-                </p>
+                <p>Checking your one-time PIN reset token.</p>
               </>
             ) : isResetStep && tokenState === "invalid" ? (
               <>
@@ -379,7 +360,7 @@ export default function Startup({
                     changeStep("recovery");
                   }}
                 >
-                  Send a new reset link to jonvincent.din@gmail.com
+                  Request a new PIN reset link
                 </Button>
                 <Button
                   kind="text"
@@ -416,7 +397,7 @@ export default function Startup({
                     : step === "pin-confirm"
                       ? "Enter the same six digits to save your PIN."
                       : step === "pin-reset"
-                        ? "Reset link verified for jonvincent.din@gmail.com. Enter a new six-digit PIN."
+                        ? "Enter a new six-digit PIN for your workspace."
                         : step === "pin-reset-confirm"
                           ? "Enter the same six digits to save your new PIN."
                           : "Enter your six-digit PIN to unlock your workspace."}
@@ -493,52 +474,38 @@ export default function Startup({
                   <Button
                     kind="text"
                     onClick={() => {
-                      setEmailSentTo("");
+                      setEmailSent(false);
+                      setRecoveryEmail("");
                       changeStep("recovery");
                     }}
                   >
-                    Forgot PIN? Send reset link to Gmail
+                    Forgot PIN?
                   </Button>
                 )}
               </>
             ) : (
               <>
                 <Mail className="pw-auth-symbol" />
-                <h1>Reset PIN via Gmail</h1>
+                <h1>Reset workspace PIN</h1>
                 <p>
-                  We will send a PIN reset email to{" "}
-                  <strong>jonvincent.din@gmail.com</strong> with a direct link
-                  that opens the PIN Reset UI.
+                  Enter your registered Gmail address to verify your identity
+                  and receive a PIN reset link.
                 </p>
-                {emailSentTo ? (
+                {emailSent && (
                   <div className="pw-notice">
-                    <strong>PIN reset email sent to {emailSentTo}!</strong>
-                    <br />
-                    Open the email in your Gmail inbox and press{" "}
-                    <strong>Open PIN Reset UI</strong> to set your new 6-digit
-                    PIN.
+                    PIN reset link sent! Check your Gmail inbox and open the
+                    link to set a new PIN.
                   </div>
-                ) : null}
+                )}
                 <form className="pw-form" onSubmit={handleSendResetEmail}>
-                  {(!providers?.smtpConfigured || showSmtpInput) && (
-                    <>
-                      <div className="pw-notice">
-                        To send emails directly from your server to{" "}
-                        <strong>jonvincent.din@gmail.com</strong>, paste a
-                        16-character Google App Password (from{" "}
-                        <code>myaccount.google.com/apppasswords</code>). It is
-                        saved only to your local server <code>.env</code>.
-                      </div>
-                      <Field
-                        label="Gmail App Password (for jonvincent.din@gmail.com)"
-                        type="password"
-                        value={smtpPass}
-                        onChange={(e) => setSmtpPass(e.target.value)}
-                        required={!providers?.smtpConfigured}
-                        placeholder="abcd efgh ijkl mnop"
-                      />
-                    </>
-                  )}
+                  <Field
+                    label="Gmail address"
+                    type="email"
+                    value={recoveryEmail}
+                    onChange={(e) => setRecoveryEmail(e.target.value)}
+                    required
+                    placeholder="Enter your Gmail address"
+                  />
                   {error && (
                     <p className="pw-error" role="alert">
                       {error}
@@ -549,21 +516,8 @@ export default function Startup({
                     type="submit"
                     disabled={sendingEmail}
                   >
-                    {sendingEmail
-                      ? "Sending to jonvincent.din@gmail.com…"
-                      : emailSentTo
-                        ? "Resend reset link to jonvincent.din@gmail.com"
-                        : "Send reset link to jonvincent.din@gmail.com"}
+                    {sendingEmail ? "Sending reset link…" : "Send reset link"}
                   </Button>
-                  {providers?.smtpConfigured && !showSmtpInput && (
-                    <Button
-                      kind="text"
-                      type="button"
-                      onClick={() => setShowSmtpInput(true)}
-                    >
-                      Update Gmail App Password
-                    </Button>
-                  )}
                 </form>
                 <Button kind="text" onClick={() => changeStep("pin-unlock")}>
                   Back to PIN unlock
