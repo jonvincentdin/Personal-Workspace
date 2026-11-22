@@ -1,7 +1,11 @@
 import crypto from "node:crypto";
 import { query, withTransaction } from "../db/pool.js";
 import { TODAY } from "../src/data/fixtures.js";
-import { getGoogleConfig, getResendConfig } from "./googleIntegration.js";
+import {
+  getGoogleConfig,
+  getResendConfig,
+  getAiConfig,
+} from "./googleIntegration.js";
 
 export function mapTaskRow(r) {
   return {
@@ -201,6 +205,7 @@ export function mapNotificationRow(r) {
 export function getProviderConfigStatus() {
   const google = getGoogleConfig();
   const resend = getResendConfig();
+  const ai = getAiConfig();
   return {
     googleOAuthConfigured: google.configured,
     googleRedirectUri: google.redirectUri,
@@ -212,7 +217,11 @@ export function getProviderConfigStatus() {
     ),
     smtpConfigured: resend.configured,
     resendConfigured: resend.configured,
-    ollamaConfigured: Boolean(process.env.OLLAMA_BASE_URL),
+    aiConfigured: ai.configured,
+    aiProvider: ai.provider,
+    aiModel: ai.model,
+    aiBaseUrl: ai.baseUrl,
+    ollamaConfigured: ai.configured,
   };
 }
 

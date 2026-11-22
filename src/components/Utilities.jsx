@@ -274,6 +274,13 @@ export function Settings({ onLock, onReplay }) {
     clientSecret: "",
     redirectUri: "http://localhost:3001/api/v1/integrations/google/callback",
   });
+  const [aiModal, setAiModal] = useState(false);
+  const [aiForm, setAiForm] = useState({
+    provider: providers.aiProvider || "gemini",
+    apiKey: "",
+    model: providers.aiModel || "gemini-2.5-flash",
+    baseUrl: providers.aiBaseUrl || "",
+  });
   const settings = data.settings;
 
   const setting = (key, value) =>
@@ -838,14 +845,41 @@ export function Settings({ onLock, onReplay }) {
                   </div>
                 ))}
               </div>
+              <div className="pw-setting-row">
+                <div>
+                  <strong>Shared AI API (Max & Badi)</strong>
+                  <p>
+                    {providers.aiConfigured
+                      ? `Connected · ${providers.aiProvider?.toUpperCase() || "AI"} (${providers.aiModel || "default"}) powers both Max and Badi`
+                      : "Not configured yet · Both Max and Badi share one AI_API_KEY in .env or configured here"}
+                  </p>
+                </div>
+                <Button
+                  kind="primary"
+                  onClick={() => {
+                    setAiForm((prev) => ({
+                      ...prev,
+                      provider: providers.aiProvider || prev.provider || "gemini",
+                      model: providers.aiModel || prev.model || "gemini-2.5-flash",
+                      baseUrl: providers.aiBaseUrl || prev.baseUrl || "",
+                    }));
+                    setAiModal(true);
+                  }}
+                >
+                  {providers.aiConfigured
+                    ? "Update AI API"
+                    : "Configure AI API"}
+                </Button>
+              </div>
               <Toggle
                 label="Quiet mode"
                 checked={data.profile.quiet}
                 onChange={(v) => profile("quiet", v)}
               />
               <div className="pw-notice">
-                Deterministic command parser · Every proposed change requires
-                your review and confirmation before writing to Neon.
+                {providers.aiConfigured
+                  ? `Shared AI API active (${providers.aiProvider} · ${providers.aiModel}) · Every proposed action still requires your review and confirmation before writing to Neon.`
+                  : "Deterministic fallback active · Add your shared AI_API_KEY to enable live AI reasoning for both Max and Badi."}
               </div>
               <Field label="Companion display name">
                 <input
@@ -1126,6 +1160,99 @@ export function Settings({ onLock, onReplay }) {
               </Button>
               <Button kind="primary" type="submit">
                 Save Google OAuth configuration
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {aiModal && (
+        <Modal
+          title="Configure Shared AI API for Max & Badi"
+          onClose={() => setAiModal(false)}
+          wide
+        >
+          <div className="pw-notice">
+            Max and Badi share the same AI API configuration (
+            <code>AI_PROVIDER</code>, <code>AI_API_KEY</code>,{" "}
+            <code>AI_MODEL</code> in <code>.env</code>).
+          </div>
+          <form
+            className="pw-form"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              try {
+                await api.saveAiConfig(aiForm);
+                await fetchServerWorkspace();
+                notify(
+                  "Shared AI API saved to server .env! Max and Badi are now connected.",
+                );
+                setAiModal(false);
+              } catch (err) {
+                notify(err.message);
+              }
+            }}
+          >
+            <Select
+              label="AI Provider (AI_PROVIDER)"
+              options={[
+                { value: "gemini", label: "Google Gemini" },
+                { value: "openai", label: "OpenAI" },
+                { value: "groq", label: "Groq" },
+                { value: "openrouter", label: "OpenRouter" },
+                { value: "anthropic", label: "Anthropic Claude" },
+                { value: "ollama", label: "Ollama / Custom Endpoint" },
+              ]}
+              value={aiForm.provider}
+              onChange={(e) => {
+                const nextProvider = e.target.value;
+                const defaults = {
+                  gemini: "gemini-2.5-flash",
+                  openai: "gpt-4o-mini",
+                  groq: "llama-3.3-70b-versatile",
+                  openrouter: "google/gemini-2.5-flash",
+                  anthropic: "claude-3-5-haiku-latest",
+                  ollama: "llama3.2",
+                };
+                setAiForm({
+                  ...aiForm,
+                  provider: nextProvider,
+                  model: defaults[nextProvider] || aiForm.model,
+                });
+              }}
+            />
+            <Field
+              label="AI_API_KEY"
+              type="password"
+              value={aiForm.apiKey}
+              onChange={(e) =>
+                setAiForm({ ...aiForm, apiKey: e.target.value })
+              }
+              placeholder="Paste your shared API key (e.g. AIza..., sk-..., gsk_...)"
+              required={aiForm.provider !== "ollama" && !providers.aiConfigured}
+            />
+            <Field
+              label="AI_MODEL"
+              value={aiForm.model}
+              onChange={(e) =>
+                setAiForm({ ...aiForm, model: e.target.value })
+              }
+              placeholder="gemini-2.5-flash"
+              required
+            />
+            <Field
+              label="AI_BASE_URL (optional custom endpoint)"
+              value={aiForm.baseUrl}
+              onChange={(e) =>
+                setAiForm({ ...aiForm, baseUrl: e.target.value })
+              }
+              placeholder="Leave blank for official provider endpoint"
+            />
+            <div className="pw-form-actions">
+              <Button type="button" onClick={() => setAiModal(false)}>
+                Cancel
+              </Button>
+              <Button kind="primary" type="submit">
+                Save shared AI API
               </Button>
             </div>
           </form>

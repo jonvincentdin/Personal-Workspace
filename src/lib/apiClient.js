@@ -94,6 +94,8 @@ export const api = {
     apiRequest(`/integrations/${provider}`, { method: "DELETE" }),
   saveGoogleConfig: (payload) =>
     apiRequest("/integrations/google/config", { method: "POST", body: payload }),
+  saveAiConfig: (payload) =>
+    apiRequest("/integrations/ai/config", { method: "POST", body: payload }),
   getMailMessages: () => apiRequest("/mail/messages"),
   getDriveFiles: () => apiRequest("/drive/files"),
   uploadFile: (payload) =>
