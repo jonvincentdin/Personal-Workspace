@@ -31,5 +31,5 @@ function shutdown() {
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
-start("server", "node", ["server/index.js"]);
+start("server", "node", ["--watch", "server/index.js"]);
 start("client", "npx", ["vite"]);
