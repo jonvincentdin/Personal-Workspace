@@ -899,25 +899,13 @@ export function Settings({ onLock, onReplay }) {
                 <div>
                   <strong>App PIN</strong>
                   <p>
-                    Six-digit lock code stored in Neon Postgres. Send a reset
-                    link to <strong>jonvincent.din@gmail.com</strong> to open
-                    the PIN Reset UI.
+                    Six-digit lock code stored in Neon Postgres. Verify your
+                    registered Gmail to receive a PIN reset link.
                   </p>
                 </div>
                 <div className="pw-row-wrap">
-                  <Button
-                    onClick={async () => {
-                      try {
-                        await api.requestPinResetEmail();
-                        notify(
-                          "PIN reset link sent to jonvincent.din@gmail.com! Check your Gmail inbox.",
-                        );
-                      } catch {
-                        onLock("recovery");
-                      }
-                    }}
-                  >
-                    Send PIN reset email
+                  <Button onClick={() => onLock("recovery")}>
+                    Reset PIN
                   </Button>
                 </div>
               </div>

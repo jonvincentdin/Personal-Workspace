@@ -284,12 +284,21 @@ describe("Personal Workspace — Neon Postgres API, Security, Isolation & Editor
     const afterLock = await jonAgent.get("/api/v1/vault/items");
     expect(afterLock.status).toBe(403);
 
-    // Request PIN reset email to jonvincent.din@gmail.com and reset PIN via one-time link token
+    // Wrong Gmail address is rejected when requesting PIN reset
+    const wrongEmailReset = await jonAgent
+      .post("/api/v1/auth/pin/request-reset-email")
+      .send({ email: "stranger@gmail.com", origin: "http://localhost:5173" });
+    expect(wrongEmailReset.status).toBe(403);
+    expect(wrongEmailReset.body.error.code).toBe("EMAIL_MISMATCH");
+
+    // Matching owner Gmail (jonvincent.din@gmail.com) sends PIN reset link and resets PIN via one-time token
     const reqReset = await jonAgent
       .post("/api/v1/auth/pin/request-reset-email")
-      .send({ origin: "http://localhost:5173" });
+      .send({
+        email: "jonvincent.din@gmail.com",
+        origin: "http://localhost:5173",
+      });
     expect(reqReset.status).toBe(200);
-    expect(reqReset.body.data.to).toBe("jonvincent.din@gmail.com");
     expect(reqReset.body.data.resetUrl).toContain("pin_reset_token=");
     const resetToken = reqReset.body.data.testToken;
 
