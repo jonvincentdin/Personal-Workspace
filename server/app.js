@@ -2294,26 +2294,30 @@ export function createApp() {
   // ASSISTANT ACTION PIPELINE (Deterministic Parser -> Proposal -> Confirm -> Undo)
   // ============================================================================
 
-  // Save shared AI API configuration for both Max & Badi
+  // Save shared AI API configuration (Cloud AI + Local Kosmos AI) for both Max & Badi
   app.post("/api/v1/integrations/ai/config", requireAuth, async (req, res) => {
     try {
-      const provider = String(req.body?.provider || "gemini")
-        .trim()
-        .toLowerCase();
-      const apiKey = String(req.body?.apiKey || "").trim();
-      const model = String(req.body?.model || "").trim();
-      const baseUrl = String(req.body?.baseUrl || "").trim();
+      const {
+        mode,
+        provider,
+        apiKey,
+        model,
+        baseUrl,
+        kosmosBaseUrl,
+        kosmosModel,
+        kosmosApiKey,
+      } = req.body || {};
 
-      if (provider !== "ollama" && !apiKey && !getAiConfig().apiKey) {
-        return sendError(
-          res,
-          400,
-          "VALIDATION_ERROR",
-          "AI_API_KEY is required for Max and Badi.",
-        );
-      }
-
-      saveAiCredentialsToEnv({ provider, apiKey, model, baseUrl });
+      saveAiCredentialsToEnv({
+        mode,
+        provider,
+        apiKey,
+        model,
+        baseUrl,
+        kosmosBaseUrl,
+        kosmosModel,
+        kosmosApiKey,
+      });
       return res.json({
         data: {
           configured: true,
@@ -2329,6 +2333,7 @@ export function createApp() {
     try {
       const text = String(req.body?.text || "").trim();
       const companion = req.body?.companion === "badi" ? "badi" : "max";
+      const requestedEngine = req.body?.engine;
       if (!text) {
         return sendError(
           res,
@@ -2342,10 +2347,16 @@ export function createApp() {
       let payload = null;
       let reply = "";
 
-      // If shared AI API is configured (and not running deterministic unit test suite without live flag),
-      // use the shared AI API for both Max and Badi
+      // If shared AI API (Cloud or local Kosmos) is configured, use it for both Max and Badi
       const aiCfg = getAiConfig();
-      if (aiCfg.configured && !process.env.VITEST) {
+      const useAi =
+        !process.env.VITEST &&
+        (requestedEngine === "kosmos"
+          ? aiCfg.kosmosConfigured
+          : requestedEngine === "cloud"
+            ? aiCfg.cloudConfigured
+            : aiCfg.configured);
+      if (useAi) {
         try {
           const [tasksRes, goalsRes, presetsRes] = await Promise.all([
             query(
@@ -2369,6 +2380,7 @@ export function createApp() {
             tasks: tasksRes.rows,
             goals: goalsRes.rows,
             presets: presetsRes.rows,
+            engine: requestedEngine,
           });
 
           if (aiResult) {

@@ -80,6 +80,18 @@ export function getAiConfig() {
     ""
   ).trim();
 
+  const kosmosBaseUrl = (
+    process.env.KOSMOS_BASE_URL ||
+    process.env.OLLAMA_BASE_URL ||
+    "http://localhost:11434"
+  ).trim();
+  const kosmosModel = (
+    process.env.KOSMOS_MODEL ||
+    process.env.OLLAMA_MODEL ||
+    "kosmos"
+  ).trim();
+  const kosmosApiKey = (process.env.KOSMOS_API_KEY || "").trim();
+
   let provider = (process.env.AI_PROVIDER || "").trim().toLowerCase();
   if (!provider) {
     if (apiKey.startsWith("AIza")) provider = "gemini";
@@ -87,9 +99,15 @@ export function getAiConfig() {
     else if (apiKey.startsWith("sk-or-")) provider = "openrouter";
     else if (apiKey.startsWith("sk-ant-")) provider = "anthropic";
     else if (apiKey.startsWith("sk-")) provider = "openai";
-    else if (baseUrl) provider = "ollama";
+    else if (baseUrl) provider = "kosmos";
     else provider = "gemini";
   }
+
+  const modeRaw = (process.env.AI_MODE || "").trim().toLowerCase();
+  const mode =
+    modeRaw === "kosmos" || modeRaw === "local" || provider === "kosmos"
+      ? "kosmos"
+      : "cloud";
 
   const defaultModelByProvider = {
     gemini: "gemini-3.5-flash",
@@ -97,7 +115,8 @@ export function getAiConfig() {
     groq: "llama-3.3-70b-versatile",
     openrouter: "google/gemini-3.5-flash",
     anthropic: "claude-3-5-haiku-latest",
-    ollama: process.env.OLLAMA_MODEL || "llama3.2",
+    kosmos: kosmosModel || "kosmos",
+    ollama: kosmosModel || "kosmos",
   };
 
   let rawModel = (
@@ -113,58 +132,163 @@ export function getAiConfig() {
   }
   const model = rawModel;
 
-  const configured = Boolean(
-    (apiKey && !apiKey.includes("<")) ||
-      (provider === "ollama" && baseUrl && !baseUrl.includes("<")),
+  const cloudConfigured = Boolean(apiKey && !apiKey.includes("<"));
+  const kosmosConfigured = Boolean(
+    kosmosBaseUrl && !kosmosBaseUrl.includes("<"),
   );
+  const configured = mode === "kosmos" ? kosmosConfigured : cloudConfigured;
 
   return {
-    provider,
+    mode,
+    provider: mode === "kosmos" ? "kosmos" : provider,
+    cloudProvider: provider === "kosmos" ? "gemini" : provider,
     apiKey,
-    model,
+    model: mode === "kosmos" ? kosmosModel : model,
+    cloudModel: model,
     baseUrl,
+    kosmosBaseUrl,
+    kosmosModel,
+    kosmosApiKey,
+    cloudConfigured,
+    kosmosConfigured,
     configured,
   };
 }
 
 export function saveAiCredentialsToEnv({
-  provider = "gemini",
-  apiKey = "",
-  model = "",
-  baseUrl = "",
+  mode,
+  provider,
+  apiKey,
+  model,
+  baseUrl,
+  kosmosBaseUrl,
+  kosmosModel,
+  kosmosApiKey,
 }) {
-  const cleanProvider = String(provider || "gemini")
-    .trim()
-    .toLowerCase();
-  const cleanKey = String(apiKey || "").trim();
-  const cleanModel = String(model || "").trim();
-  const cleanBaseUrl = String(baseUrl || "").trim();
-
   const upsertEnvFile = (filePath) => {
     if (!fs.existsSync(filePath)) return;
     let content = fs.readFileSync(filePath, "utf8");
     const setKey = (key, val) => {
+      if (val === undefined) return;
       const regex = new RegExp(`^${key}=.*$`, "m");
-      const line = `${key}="${val.replace(/"/g, "")}"`;
+      const line = `${key}="${String(val).replace(/"/g, "")}"`;
       if (regex.test(content)) {
         content = content.replace(regex, line);
       } else {
         content = content.trimEnd() + `\n${line}\n`;
       }
     };
-    setKey("AI_PROVIDER", cleanProvider);
-    if (cleanKey) setKey("AI_API_KEY", cleanKey);
-    setKey("AI_MODEL", cleanModel);
-    setKey("AI_BASE_URL", cleanBaseUrl);
+    if (mode !== undefined) setKey("AI_MODE", String(mode).trim().toLowerCase());
+    if (provider !== undefined)
+      setKey("AI_PROVIDER", String(provider).trim().toLowerCase());
+    if (apiKey !== undefined && String(apiKey).trim() !== "")
+      setKey("AI_API_KEY", String(apiKey).trim());
+    if (model !== undefined) setKey("AI_MODEL", String(model).trim());
+    if (baseUrl !== undefined) setKey("AI_BASE_URL", String(baseUrl).trim());
+    if (kosmosBaseUrl !== undefined)
+      setKey("KOSMOS_BASE_URL", String(kosmosBaseUrl).trim());
+    if (kosmosModel !== undefined)
+      setKey("KOSMOS_MODEL", String(kosmosModel).trim());
+    if (kosmosApiKey !== undefined)
+      setKey("KOSMOS_API_KEY", String(kosmosApiKey).trim());
     fs.writeFileSync(filePath, content, "utf8");
   };
 
   upsertEnvFile(rootEnvPath);
   upsertEnvFile(serverEnvPath);
-  process.env.AI_PROVIDER = cleanProvider;
-  if (cleanKey) process.env.AI_API_KEY = cleanKey;
-  process.env.AI_MODEL = cleanModel;
-  process.env.AI_BASE_URL = cleanBaseUrl;
+  reloadEnv();
+}
+
+async function callKosmosLocalAi({
+  baseUrl,
+  model,
+  apiKey,
+  systemPrompt,
+  text,
+}) {
+  const cleanBase = (baseUrl || "http://localhost:11434").replace(/\/+$/, "");
+  const headers = { "Content-Type": "application/json" };
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+    headers["x-api-key"] = apiKey;
+  }
+
+  const messages = [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: text },
+  ];
+
+  // Try explicit URL if path is already included, plus standard local AI routes (OpenAI v1, Ollama /api/chat, custom /chat, /api/generate)
+  const hasCustomPath = /\/(v1|api|chat|generate|completions)/i.test(
+    cleanBase.replace(/^https?:\/\/[^/]+/, ""),
+  );
+  const endpoints = hasCustomPath
+    ? [cleanBase]
+    : [
+        `${cleanBase}/v1/chat/completions`,
+        `${cleanBase}/api/chat`,
+        `${cleanBase}/chat`,
+        `${cleanBase}/api/generate`,
+      ];
+
+  let lastErr = null;
+  for (const endpoint of endpoints) {
+    try {
+      const isGenerate = endpoint.endsWith("/generate");
+      const body = isGenerate
+        ? {
+            model: model || "kosmos",
+            prompt: `${systemPrompt}\n\nUser: ${text}`,
+            system: systemPrompt,
+            stream: false,
+          }
+        : {
+            model: model || "kosmos",
+            messages,
+            prompt: text,
+            text,
+            system: systemPrompt,
+            temperature: 0.4,
+            stream: false,
+          };
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        lastErr = new Error(
+          errJson?.error?.message ||
+            errJson?.error ||
+            errJson?.detail ||
+            `Kosmos responded with HTTP ${res.status} at ${endpoint}`,
+        );
+        continue;
+      }
+      const data = await res.json().catch(() => null);
+      const extracted =
+        data?.choices?.[0]?.message?.content ||
+        data?.choices?.[0]?.text ||
+        data?.message?.content ||
+        data?.response ||
+        data?.reply ||
+        data?.output ||
+        data?.content ||
+        data?.answer ||
+        data?.text ||
+        (typeof data === "string" ? data : "");
+      if (extracted) {
+        return String(extracted);
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw new Error(
+    `Could not reach local Kosmos AI at ${cleanBase} (${lastErr?.message || "connection refused"}). Make sure your local Kosmos server is running.`,
+  );
 }
 
 export async function generateCompanionResponse({
@@ -174,9 +298,22 @@ export async function generateCompanionResponse({
   tasks = [],
   goals = [],
   presets = [],
+  engine,
 }) {
   const cfg = getAiConfig();
-  if (!cfg.configured) {
+  const activeMode =
+    engine === "kosmos" || engine === "local"
+      ? "kosmos"
+      : engine === "cloud"
+        ? "cloud"
+        : cfg.mode;
+  const activeProvider =
+    activeMode === "kosmos" ? "kosmos" : cfg.cloudProvider || cfg.provider;
+
+  if (activeMode === "kosmos" && !cfg.kosmosConfigured) {
+    return null;
+  }
+  if (activeMode === "cloud" && !cfg.cloudConfigured) {
     return null;
   }
 
@@ -207,7 +344,17 @@ export async function generateCompanionResponse({
 
   let rawText;
 
-  if (cfg.provider === "gemini") {
+  if (activeProvider === "kosmos" || activeProvider === "ollama") {
+    rawText = await callKosmosLocalAi({
+      baseUrl: cfg.kosmosBaseUrl || cfg.baseUrl || "http://localhost:11434",
+      model: cfg.kosmosModel || cfg.model || "kosmos",
+      apiKey: cfg.kosmosApiKey || cfg.apiKey,
+      systemPrompt,
+      text,
+    });
+    cfg.provider = "kosmos";
+    cfg.model = cfg.kosmosModel || "kosmos";
+  } else if (activeProvider === "gemini") {
     const candidateModels = Array.from(
       new Set([
         cfg.model.replace(/^models\//, ""),
