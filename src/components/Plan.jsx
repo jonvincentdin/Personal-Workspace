@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   Plus,
@@ -33,6 +33,63 @@ import {
   Progress,
   Disclosure,
 } from "./ui";
+
+function FocusTimer({
+  title,
+  timerMinutes,
+  secondsLeft,
+  setSecondsLeft,
+  timerRunning,
+  setTimerRunning,
+  onSwitchMode,
+  onStep,
+  onBack,
+}) {
+  useEffect(() => {
+    if (!timerRunning) return;
+    const id = setInterval(onStep, 1000);
+    return () => clearInterval(id);
+  }, [timerRunning, onStep]);
+
+  const mins = String(Math.floor(secondsLeft / 60)).padStart(2, "0");
+  const secs = String(secondsLeft % 60).padStart(2, "0");
+
+  return (
+    <div className="pw-focus">
+      <h2>{title}</h2>
+      <strong>
+        {mins}:{secs}
+      </strong>
+      <p>
+        {timerRunning
+          ? "Focus timer running…"
+          : "Choose a focus block for this task."}
+      </p>
+      <div className="pw-row-wrap">
+        <Button
+          kind="primary"
+          onClick={() => setTimerRunning((r) => !r)}
+        >
+          {timerRunning ? "Pause timer" : "Start timer"}
+        </Button>
+        <Button
+          onClick={() => {
+            setTimerRunning(false);
+            setSecondsLeft(timerMinutes * 60);
+          }}
+        >
+          Reset
+        </Button>
+        <Button onClick={onSwitchMode}>
+          {timerMinutes === 25
+            ? "Switch to a 5-minute break"
+            : "Switch to 25-minute focus"}
+        </Button>
+        <Button onClick={onBack}>Back to task</Button>
+      </div>
+    </div>
+  );
+}
 
 function recurrencePreview(task, count = 4) {
   if (!task.date || task.repeat === "Never") return [];
@@ -95,9 +152,30 @@ export function TaskDialog({ task, date, onClose }) {
   );
   const [scope, setScope] = useState("This occurrence");
   const [focus, setFocus] = useState(false);
-  const [timer, setTimer] = useState(25);
+  const [timerMinutes, setTimerMinutes] = useState(25);
+  const [secondsLeft, setSecondsLeft] = useState(25 * 60);
+  const [timerRunning, setTimerRunning] = useState(false);
   const set = (key, value) => setForm((v) => ({ ...v, [key]: value }));
   const preview = recurrencePreview(form);
+  const projectOptions = Array.from(
+    new Set([
+      "Personal",
+      "University",
+      "Portfolio",
+      ...data.projects.map((p) => p.title).filter(Boolean),
+    ]),
+  );
+
+  function toggleTimerMode() {
+    const nextMin = timerMinutes === 25 ? 5 : 25;
+    setTimerMinutes(nextMin);
+    setSecondsLeft(nextMin * 60);
+    setTimerRunning(false);
+  }
+
+  function stepTimer() {
+    setSecondsLeft((s) => (s > 0 ? s - 1 : 0));
+  }
   function save(e) {
     e.preventDefault();
     const changes = {
@@ -151,17 +229,20 @@ export function TaskDialog({ task, date, onClose }) {
       wide
     >
       {focus ? (
-        <div className="pw-focus">
-          <h2>{form.title}</h2>
-          <strong>{timer}:00</strong>
-          <p>Choose a focus block for this task.</p>
-          <Button onClick={() => setTimer((v) => (v === 25 ? 5 : 25))}>
-            {timer === 25
-              ? "Switch to a 5-minute break"
-              : "Switch to 25-minute focus"}
-          </Button>
-          <Button onClick={() => setFocus(false)}>Back to task</Button>
-        </div>
+        <FocusTimer
+          title={form.title || "Focused task"}
+          timerMinutes={timerMinutes}
+          secondsLeft={secondsLeft}
+          setSecondsLeft={setSecondsLeft}
+          timerRunning={timerRunning}
+          setTimerRunning={setTimerRunning}
+          onSwitchMode={toggleTimerMode}
+          onStep={stepTimer}
+          onBack={() => {
+            setTimerRunning(false);
+            setFocus(false);
+          }}
+        />
       ) : (
         <form onSubmit={save} className="pw-form">
           <Field
@@ -194,7 +275,7 @@ export function TaskDialog({ task, date, onClose }) {
             />
             <Select
               label="Project"
-              options={["Personal", "University", "Portfolio"]}
+              options={projectOptions}
               value={form.project}
               onChange={(e) => set("project", e.target.value)}
             />
@@ -984,7 +1065,11 @@ function Calendar({ onTask, onNew }) {
             </>
           )}
           <small className="pw-timezone">
-            Asia/Manila · Calendar: Nov 2026
+            {data.profile.timezone || "Asia/Manila"} · Calendar:{" "}
+            {month.toLocaleDateString("en-US", {
+              month: "short",
+              year: "numeric",
+            })}
           </small>
         </aside>
       </div>
@@ -1070,7 +1155,13 @@ function Tasks({ onTask, onNew }) {
       <div className="pw-section-label">
         <span>
           {segment === "Today"
-            ? "THURSDAY, NOVEMBER 19"
+            ? new Date(TODAY + "T12:00")
+                .toLocaleDateString("en-US", {
+                  weekday: "long",
+                  month: "long",
+                  day: "numeric",
+                })
+                .toUpperCase()
             : segment.toUpperCase()}
         </span>
         <span>{tasks.length} tasks</span>
@@ -1228,7 +1319,32 @@ function Projects() {
               <Button
                 icon={Link2}
                 onClick={() => {
-                  window.location.hash = "/workspace/editor/f1";
+                  const existingNote = data.files.find(
+                    (f) =>
+                      !f.deleted &&
+                      (f.id === project.noteId ||
+                        f.name.toLowerCase() ===
+                          `${project.title} notes`.toLowerCase()),
+                  );
+                  if (existingNote) {
+                    window.location.hash =
+                      "/workspace/editor/" + existingNote.id;
+                  } else {
+                    const created = add(
+                      "files",
+                      {
+                        name: `${project.title} notes`,
+                        type: "note",
+                        folder: "Projects",
+                        source: "App copy",
+                        content: `<h1>${project.title.replace(/[<>&]/g, "")}</h1><p>${(project.description || "Project notes and next steps.").replace(/[<>&]/g, "")}</p>`,
+                        modified: TODAY,
+                      },
+                      "Project note created",
+                      "/workspace/notes-library",
+                    );
+                    window.location.hash = "/workspace/editor/" + created.id;
+                  }
                 }}
               >
                 Open project note

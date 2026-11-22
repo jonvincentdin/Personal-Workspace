@@ -127,21 +127,35 @@ function GoalForm({ goal, onClose }) {
         </div>
         <h3>Milestones</h3>
         {form.milestones.map((m, i) => (
-          <label className="pw-checkbox" key={i}>
-            <input
-              type="checkbox"
-              checked={m.done}
-              onChange={(e) =>
+          <div className="pw-row-between" key={i}>
+            <label className="pw-checkbox">
+              <input
+                type="checkbox"
+                checked={m.done}
+                onChange={(e) =>
+                  set(
+                    "milestones",
+                    form.milestones.map((x, j) =>
+                      j === i ? { ...x, done: e.target.checked } : x,
+                    ),
+                  )
+                }
+              />
+              {m.title}
+            </label>
+            <Button
+              type="button"
+              kind="text"
+              onClick={() =>
                 set(
                   "milestones",
-                  form.milestones.map((x, j) =>
-                    j === i ? { ...x, done: e.target.checked } : x,
-                  ),
+                  form.milestones.filter((_, j) => j !== i),
                 )
               }
-            />
-            {m.title}
-          </label>
+            >
+              Remove
+            </Button>
+          </div>
         ))}
         <InlineAdd
           placeholder="Add a milestone"

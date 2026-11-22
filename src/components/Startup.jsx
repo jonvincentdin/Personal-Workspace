@@ -614,6 +614,11 @@ export default function Startup({ onEnter, pinRef, initial = "splash" }) {
                     onChange={(e) => setPassword(e.target.value)}
                     autoComplete="current-password"
                     placeholder="Enter your passphrase"
+                    hint={
+                      step === "sign-in" && email === "jon@example.com"
+                        ? "Default dev passphrase: personal-space-2026"
+                        : undefined
+                    }
                   />
                   {error && (
                     <p className="pw-error" role="alert">
