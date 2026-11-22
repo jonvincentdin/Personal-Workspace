@@ -516,6 +516,8 @@ export async function syncWorkspaceSnapshot(userId, snapshot) {
           "DELETE FROM tasks WHERE user_id = $1 AND NOT (id = ANY($2::text[]))",
           [userId, keepIds],
         );
+      } else {
+        await client.query("DELETE FROM tasks WHERE user_id = $1", [userId]);
       }
       for (const t of snapshot.tasks) {
         await client.query(
@@ -593,6 +595,15 @@ export async function syncWorkspaceSnapshot(userId, snapshot) {
     }
 
     if (Array.isArray(snapshot.goals)) {
+      const keepGoalIds = snapshot.goals.map((g) => g.id);
+      if (keepGoalIds.length) {
+        await client.query(
+          "DELETE FROM goals WHERE user_id = $1 AND NOT (id = ANY($2::text[]))",
+          [userId, keepGoalIds],
+        );
+      } else {
+        await client.query("DELETE FROM goals WHERE user_id = $1", [userId]);
+      }
       for (const g of snapshot.goals) {
         await client.query(
           `INSERT INTO goals (
@@ -776,6 +787,8 @@ export async function syncWorkspaceSnapshot(userId, snapshot) {
           "DELETE FROM files WHERE user_id = $1 AND NOT (id = ANY($2::text[]))",
           [userId, keepFileIds],
         );
+      } else {
+        await client.query("DELETE FROM files WHERE user_id = $1", [userId]);
       }
       for (const f of snapshot.files) {
         await client.query(
