@@ -56,7 +56,10 @@ export default function Inbox() {
   }, [serverConnected, data.settings.offline, connected]);
 
   useEffect(() => {
-    loadMessages();
+    const id = setTimeout(() => {
+      loadMessages();
+    }, 0);
+    return () => clearTimeout(id);
   }, [loadMessages]);
 
   const sourceMessages = liveMessages.length ? liveMessages : emails;
