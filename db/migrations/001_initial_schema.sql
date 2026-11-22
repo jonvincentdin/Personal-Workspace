@@ -75,6 +75,8 @@ CREATE TABLE IF NOT EXISTS app_locks (
   vault_failed_attempts INTEGER NOT NULL DEFAULT 0,
   vault_locked_until TIMESTAMPTZ,
   auto_lock_rule TEXT NOT NULL DEFAULT 'Off',
+  reset_token_hash TEXT,
+  reset_token_expires_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

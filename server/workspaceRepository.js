@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { query, withTransaction } from "../db/pool.js";
 import { TODAY } from "../src/data/fixtures.js";
-import { getGoogleConfig } from "./googleIntegration.js";
+import { getGoogleConfig, getSmtpConfig } from "./googleIntegration.js";
 
 export function mapTaskRow(r) {
   return {
@@ -200,6 +200,7 @@ export function mapNotificationRow(r) {
 
 export function getProviderConfigStatus() {
   const google = getGoogleConfig();
+  const smtp = getSmtpConfig();
   return {
     googleOAuthConfigured: google.configured,
     googleRedirectUri: google.redirectUri,
@@ -209,7 +210,8 @@ export function getProviderConfigStatus() {
     notionOAuthConfigured: Boolean(
       process.env.NOTION_CLIENT_ID && process.env.NOTION_CLIENT_SECRET,
     ),
-    smtpConfigured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER),
+    smtpConfigured: smtp.configured,
+    smtpUser: smtp.user || "jonvincent.din@gmail.com",
     ollamaConfigured: Boolean(process.env.OLLAMA_BASE_URL),
   };
 }

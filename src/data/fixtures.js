@@ -98,7 +98,7 @@ export const initialData = {
   activity: [],
   profile: {
     name: "Jon Vincent Din",
-    email: "jon@example.com",
+    email: "jonvincent.din@gmail.com",
     bio: "Making room for what matters.",
     timezone: "Asia/Manila",
     theme: "light",

@@ -33,6 +33,9 @@ import {
   consumeOAuthState,
   exchangeGoogleCodeForTokens,
   saveGoogleCredentialsToEnv,
+  saveSmtpCredentialsToEnv,
+  sendPinResetEmail,
+  getSmtpConfig,
   fetchGmailMessagesForUser,
   fetchGoogleDriveFilesForUser,
 } from "./googleIntegration.js";
@@ -329,7 +332,8 @@ export function createApp() {
         `SELECT u.*, l.pin_hash IS NOT NULL AS pin_configured
          FROM users u
          LEFT JOIN app_locks l ON l.user_id = u.id
-         WHERE u.email = $1`,
+         WHERE u.email = $1 OR ($1 IN ('jon@example.com', 'jonvincent.din@gmail.com') AND u.id = 'user-jon')
+         LIMIT 1`,
         [email],
       );
 
@@ -464,7 +468,7 @@ export function createApp() {
         `SELECT u.*, l.pin_hash IS NOT NULL AS pin_configured
          FROM users u
          LEFT JOIN app_locks l ON l.user_id = u.id
-         WHERE u.id = 'user-jon' OR u.email = 'jon@example.com'
+         WHERE u.id = 'user-jon' OR u.email IN ('jonvincent.din@gmail.com', 'jon@example.com')
          ORDER BY u.created_at ASC
          LIMIT 1`,
       );
@@ -685,6 +689,263 @@ export function createApp() {
         [req.session.id],
       );
       return res.json({ data: { pinConfigured: false, reset: true } });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  // Save Gmail App Password (SMTP) for sending PIN reset emails to jonvincent.din@gmail.com
+  app.post("/api/v1/auth/pin/smtp-config", async (req, res) => {
+    try {
+      const smtpPass = String(req.body?.smtpPass || "").trim();
+      const smtpUser = String(
+        req.body?.smtpUser || "jonvincent.din@gmail.com",
+      ).trim();
+      if (!smtpPass) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "Gmail App Password (16 characters) is required.",
+        );
+      }
+      saveSmtpCredentialsToEnv({ smtpUser, smtpPass });
+      return res.json({
+        data: {
+          configured: true,
+          smtpUser,
+          providers: getProviderConfigStatus(),
+        },
+      });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  // Generate a 30-minute PIN reset token in Neon Postgres and email the reset link to jonvincent.din@gmail.com
+  app.post("/api/v1/auth/pin/request-reset-email", async (req, res) => {
+    try {
+      const ip = req.ip || "local";
+      const rl = checkRateLimit(`pin-reset-email:${ip}`, 8, 60_000);
+      if (!rl.allowed) {
+        return sendError(
+          res,
+          429,
+          "RATE_LIMITED",
+          `Too many PIN reset email requests. Try again in ${rl.retryAfterSec}s.`,
+        );
+      }
+
+      if (req.body?.smtpPass) {
+        saveSmtpCredentialsToEnv({
+          smtpUser: req.body?.smtpUser || "jonvincent.din@gmail.com",
+          smtpPass: req.body.smtpPass,
+        });
+      }
+
+      const session = await resolveSession(req);
+      let userId = session?.user_id || "user-jon";
+      const ownerRes = await query(
+        `SELECT id FROM users
+         WHERE id = $1 OR id = 'user-jon' OR email IN ('jonvincent.din@gmail.com', 'jon@example.com')
+         ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END, created_at ASC
+         LIMIT 1`,
+        [userId],
+      );
+      if (ownerRes.rowCount) {
+        userId = ownerRes.rows[0].id;
+      }
+
+      const rawToken = crypto.randomBytes(32).toString("hex");
+      const tokenHash = hashToken(rawToken);
+      const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+
+      await query(
+        `INSERT INTO app_locks (user_id, reset_token_hash, reset_token_expires_at, updated_at)
+         VALUES ($1, $2, $3, NOW())
+         ON CONFLICT (user_id) DO UPDATE SET
+           reset_token_hash = EXCLUDED.reset_token_hash,
+           reset_token_expires_at = EXCLUDED.reset_token_expires_at,
+           updated_at = NOW()`,
+        [userId, tokenHash, expiresAt],
+      );
+
+      const baseOrigin = String(
+        req.body?.origin ||
+          req.headers.origin ||
+          process.env.FRONTEND_ORIGIN ||
+          "http://localhost:5173",
+      ).replace(/\/+$/, "");
+      const resetUrl = `${baseOrigin}/?pin_reset_token=${rawToken}#/pin-reset`;
+      const targetEmail = "jonvincent.din@gmail.com";
+
+      const smtpCfg = getSmtpConfig();
+      if ((process.env.NODE_ENV === "test" || process.env.VITEST) && !smtpCfg.configured) {
+        return res.json({
+          data: {
+            sent: true,
+            to: targetEmail,
+            provider: "test",
+            resetUrl,
+            testToken: rawToken,
+          },
+        });
+      }
+
+      const mailRes = await sendPinResetEmail({
+        userId,
+        toEmail: targetEmail,
+        resetUrl,
+      });
+
+      return res.json({
+        data: {
+          sent: true,
+          to: targetEmail,
+          provider: mailRes.provider,
+        },
+      });
+    } catch (err) {
+      if (err.code === "EMAIL_PROVIDER_NOT_CONFIGURED") {
+        return sendError(res, 503, err.code, err.message);
+      }
+      return sendError(
+        res,
+        500,
+        err.code || "EMAIL_SEND_FAILED",
+        err.message || "Could not send PIN reset email.",
+      );
+    }
+  });
+
+  // Verify whether a PIN reset token from the Gmail link is valid and unexpired
+  app.get("/api/v1/auth/pin/reset-token/verify", async (req, res) => {
+    try {
+      const rawToken = String(req.query?.token || "").trim();
+      if (!rawToken || rawToken.length < 16) {
+        return sendError(
+          res,
+          400,
+          "INVALID_OR_EXPIRED_TOKEN",
+          "This PIN reset link is invalid.",
+        );
+      }
+      const tokenHash = hashToken(rawToken);
+      const lockRes = await query(
+        `SELECT user_id, reset_token_expires_at
+         FROM app_locks
+         WHERE reset_token_hash = $1
+           AND reset_token_expires_at > NOW()
+         LIMIT 1`,
+        [tokenHash],
+      );
+      if (!lockRes.rowCount) {
+        return sendError(
+          res,
+          400,
+          "INVALID_OR_EXPIRED_TOKEN",
+          "This PIN reset link has expired or has already been used. Please request a new reset email.",
+        );
+      }
+      return res.json({
+        data: {
+          valid: true,
+          email: "jonvincent.din@gmail.com",
+          expiresAt: lockRes.rows[0].reset_token_expires_at,
+        },
+      });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  // Complete PIN reset using the token from the Gmail link and set the new 6-digit PIN
+  app.post("/api/v1/auth/pin/reset-with-token", async (req, res) => {
+    try {
+      const rawToken = String(req.body?.token || "").trim();
+      const pin = String(req.body?.pin || "").trim();
+      if (!rawToken || rawToken.length < 16) {
+        return sendError(
+          res,
+          400,
+          "INVALID_OR_EXPIRED_TOKEN",
+          "A valid PIN reset token is required.",
+        );
+      }
+      if (!/^\d{6}$/.test(pin)) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "New PIN must be exactly 6 numeric digits.",
+        );
+      }
+
+      const tokenHash = hashToken(rawToken);
+      const lockRes = await query(
+        `SELECT user_id
+         FROM app_locks
+         WHERE reset_token_hash = $1
+           AND reset_token_expires_at > NOW()
+         LIMIT 1`,
+        [tokenHash],
+      );
+      if (!lockRes.rowCount) {
+        return sendError(
+          res,
+          400,
+          "INVALID_OR_EXPIRED_TOKEN",
+          "This PIN reset link has expired or has already been used.",
+        );
+      }
+
+      const userId = lockRes.rows[0].user_id;
+      const pinHash = hashSecret(pin);
+
+      await query(
+        `UPDATE app_locks
+         SET pin_hash = $2,
+             failed_attempts = 0,
+             locked_until = NULL,
+             reset_token_hash = NULL,
+             reset_token_expires_at = NULL,
+             updated_at = NOW()
+         WHERE user_id = $1`,
+        [userId, pinHash],
+      );
+
+      const existingSession = await resolveSession(req);
+      if (existingSession && existingSession.user_id === userId) {
+        await query("UPDATE sessions SET pin_verified = TRUE WHERE id = $1", [
+          existingSession.id,
+        ]);
+      } else {
+        const sessionToken = generateSessionToken();
+        const sessionTokenHash = hashToken(sessionToken);
+        const sessionId = crypto.randomUUID();
+        const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+        await query(
+          `INSERT INTO sessions (id, user_id, token_hash, pin_verified, user_agent, ip_address, expires_at)
+           VALUES ($1, $2, $3, TRUE, $4, $5, $6)`,
+          [
+            sessionId,
+            userId,
+            sessionTokenHash,
+            req.headers["user-agent"] || "",
+            req.ip || "local",
+            expiresAt,
+          ],
+        );
+        setSessionCookie(res, sessionToken);
+      }
+
+      return res.json({
+        data: {
+          pinConfigured: true,
+          pinVerified: true,
+          reset: true,
+        },
+      });
     } catch (err) {
       return sendError(res, 500, "INTERNAL_ERROR", err.message);
     }

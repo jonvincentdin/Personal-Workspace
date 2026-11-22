@@ -47,9 +47,9 @@ describe("Personal Workspace — Neon Postgres API, Security, Isolation & Editor
   it("authenticates two separate users and enforces strict owner isolation across tasks, goals, and files", async () => {
     const jonLogin = await jonAgent
       .post("/api/v1/auth/login")
-      .send({ email: "jon@example.com", password: "personal-space-2026" });
+      .send({ email: "jonvincent.din@gmail.com", password: "personal-space-2026" });
     expect(jonLogin.status).toBe(200);
-    expect(jonLogin.body.data.user.email).toBe("jon@example.com");
+    expect(jonLogin.body.data.user.email).toBe("jonvincent.din@gmail.com");
 
     const alexLogin = await alexAgent
       .post("/api/v1/auth/login")
@@ -283,6 +283,41 @@ describe("Personal Workspace — Neon Postgres API, Security, Isolation & Editor
     await jonAgent.post("/api/v1/vault/lock");
     const afterLock = await jonAgent.get("/api/v1/vault/items");
     expect(afterLock.status).toBe(403);
+
+    // Request PIN reset email to jonvincent.din@gmail.com and reset PIN via one-time link token
+    const reqReset = await jonAgent
+      .post("/api/v1/auth/pin/request-reset-email")
+      .send({ origin: "http://localhost:5173" });
+    expect(reqReset.status).toBe(200);
+    expect(reqReset.body.data.to).toBe("jonvincent.din@gmail.com");
+    expect(reqReset.body.data.resetUrl).toContain("pin_reset_token=");
+    const resetToken = reqReset.body.data.testToken;
+
+    const verifyToken = await jonAgent.get(
+      `/api/v1/auth/pin/reset-token/verify?token=${resetToken}`,
+    );
+    expect(verifyToken.status).toBe(200);
+    expect(verifyToken.body.data.valid).toBe(true);
+    expect(verifyToken.body.data.email).toBe("jonvincent.din@gmail.com");
+
+    const resetWithToken = await jonAgent
+      .post("/api/v1/auth/pin/reset-with-token")
+      .send({ token: resetToken, pin: "654321" });
+    expect(resetWithToken.status).toBe(200);
+    expect(resetWithToken.body.data.reset).toBe(true);
+
+    // One-time token cannot be reused
+    const reuseToken = await jonAgent.get(
+      `/api/v1/auth/pin/reset-token/verify?token=${resetToken}`,
+    );
+    expect(reuseToken.status).toBe(400);
+
+    // New PIN set via reset link unlocks the session
+    const verifyNewPin = await jonAgent
+      .post("/api/v1/auth/pin/verify")
+      .send({ pin: "654321" });
+    expect(verifyNewPin.status).toBe(200);
+    expect(verifyNewPin.body.data.pinVerified).toBe(true);
   });
 
   it("evaluates ONLYOFFICE-inspired spreadsheet formulas and multi-sheet workbooks accurately", () => {
