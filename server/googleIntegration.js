@@ -205,6 +205,7 @@ async function callKosmosLocalAi({
   apiKey,
   systemPrompt,
   text,
+  image,
 }) {
   const cleanBase = (baseUrl || "http://localhost:11434").replace(/\/+$/, "");
   const headers = { "Content-Type": "application/json" };
@@ -213,9 +214,25 @@ async function callKosmosLocalAi({
     headers["x-api-key"] = apiKey;
   }
 
-  const messages = [
+  const userContentOpenAi = image?.dataUrl
+    ? [
+        { type: "text", text },
+        { type: "image_url", image_url: { url: image.dataUrl } },
+      ]
+    : text;
+
+  const openAiMessages = [
     { role: "system", content: systemPrompt },
-    { role: "user", content: text },
+    { role: "user", content: userContentOpenAi },
+  ];
+
+  const ollamaMessages = [
+    { role: "system", content: systemPrompt },
+    {
+      role: "user",
+      content: text,
+      ...(image?.base64 ? { images: [image.base64] } : {}),
+    },
   ];
 
   // Try explicit URL if path is already included, plus standard local AI routes (OpenAI v1, Ollama /api/chat, custom /chat, /api/generate)
@@ -235,19 +252,22 @@ async function callKosmosLocalAi({
   for (const endpoint of endpoints) {
     try {
       const isGenerate = endpoint.endsWith("/generate");
+      const isOpenAiRoute = endpoint.includes("/v1/");
       const body = isGenerate
         ? {
             model: model || "kosmos",
             prompt: `${systemPrompt}\n\nUser: ${text}`,
             system: systemPrompt,
+            ...(image?.base64 ? { images: [image.base64] } : {}),
             stream: false,
           }
         : {
             model: model || "kosmos",
-            messages,
+            messages: isOpenAiRoute ? openAiMessages : ollamaMessages,
             prompt: text,
             text,
             system: systemPrompt,
+            ...(image?.base64 ? { images: [image.base64], image: image.dataUrl } : {}),
             temperature: 0.4,
             stream: false,
           };
@@ -299,6 +319,7 @@ export async function generateCompanionResponse({
   goals = [],
   presets = [],
   engine,
+  image = null,
 }) {
   const cfg = getAiConfig();
   const activeMode =
@@ -351,6 +372,7 @@ export async function generateCompanionResponse({
       apiKey: cfg.kosmosApiKey || cfg.apiKey,
       systemPrompt,
       text,
+      image,
     });
     cfg.provider = "kosmos";
     cfg.model = cfg.kosmosModel || "kosmos";
@@ -365,6 +387,15 @@ export async function generateCompanionResponse({
         "gemini-3.1-flash-lite",
       ]),
     );
+    const userParts = [{ text }];
+    if (image?.base64 && image?.mimeType) {
+      userParts.push({
+        inlineData: {
+          mimeType: image.mimeType,
+          data: image.base64,
+        },
+      });
+    }
     let lastError = null;
     for (const candidateModel of candidateModels) {
       const endpoint =
@@ -375,7 +406,7 @@ export async function generateCompanionResponse({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: "user", parts: [{ text }] }],
+          contents: [{ role: "user", parts: userParts }],
           generationConfig: {
             temperature: 0.4,
             responseMimeType: "application/json",
@@ -409,6 +440,20 @@ export async function generateCompanionResponse({
     }
   } else if (cfg.provider === "anthropic") {
     const endpoint = cfg.baseUrl || "https://api.anthropic.com/v1/messages";
+    const anthropicContent =
+      image?.base64 && image?.mimeType
+        ? [
+            {
+              type: "image",
+              source: {
+                type: "base64",
+                media_type: image.mimeType,
+                data: image.base64,
+              },
+            },
+            { type: "text", text },
+          ]
+        : text;
     const res = await fetch(endpoint, {
       method: "POST",
       headers: {
@@ -420,7 +465,7 @@ export async function generateCompanionResponse({
         model: cfg.model,
         max_tokens: 700,
         system: systemPrompt,
-        messages: [{ role: "user", content: text }],
+        messages: [{ role: "user", content: anthropicContent }],
       }),
     });
     const json = await res.json().catch(() => ({}));
@@ -463,6 +508,12 @@ export async function generateCompanionResponse({
     const endpoint = base.endsWith("/chat/completions")
       ? base
       : `${base}/chat/completions`;
+    const openAiUserContent = image?.dataUrl
+      ? [
+          { type: "text", text },
+          { type: "image_url", image_url: { url: image.dataUrl } },
+        ]
+      : text;
     const res = await fetch(endpoint, {
       method: "POST",
       headers: {
@@ -474,7 +525,7 @@ export async function generateCompanionResponse({
         temperature: 0.4,
         messages: [
           { role: "system", content: systemPrompt },
-          { role: "user", content: text },
+          { role: "user", content: openAiUserContent },
         ],
       }),
     });
