@@ -303,6 +303,17 @@ export default function Assistant() {
     ]);
   }
 
+  function restartConversation() {
+    clearTimeout(timeout.current);
+    setThinking(false);
+    setMessages([]);
+    setProposal(null);
+    setResult(null);
+    setText("");
+    setAttachedImage(null);
+    notify("Conversation restarted");
+  }
+
   return (
     <aside className="pw-assistant" aria-label={`${name} companion`}>
       <header>
@@ -325,9 +336,20 @@ export default function Assistant() {
             </span>
           </div>
         </div>
-        <IconButton label="Close assistant" onClick={() => setAssistant(null)}>
-          <X size={19} />
-        </IconButton>
+        <div style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+          <IconButton
+            label="Restart conversation"
+            onClick={restartConversation}
+            disabled={
+              !messages.length && !proposal && !result && !text && !attachedImage
+            }
+          >
+            <RotateCcw size={17} />
+          </IconButton>
+          <IconButton label="Close assistant" onClick={() => setAssistant(null)}>
+            <X size={19} />
+          </IconButton>
+        </div>
       </header>
       <div className="pw-assistant-meta">
         <button
