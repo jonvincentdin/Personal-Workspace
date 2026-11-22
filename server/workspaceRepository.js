@@ -218,9 +218,16 @@ export function getProviderConfigStatus() {
     smtpConfigured: resend.configured,
     resendConfigured: resend.configured,
     aiConfigured: ai.configured,
+    aiMode: ai.mode,
     aiProvider: ai.provider,
+    aiCloudProvider: ai.cloudProvider,
     aiModel: ai.model,
+    aiCloudModel: ai.cloudModel,
     aiBaseUrl: ai.baseUrl,
+    cloudAiConfigured: ai.cloudConfigured,
+    kosmosConfigured: ai.kosmosConfigured,
+    kosmosBaseUrl: ai.kosmosBaseUrl,
+    kosmosModel: ai.kosmosModel,
     ollamaConfigured: ai.configured,
   };
 }

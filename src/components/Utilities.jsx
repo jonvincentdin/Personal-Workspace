@@ -276,10 +276,14 @@ export function Settings({ onLock, onReplay }) {
   });
   const [aiModal, setAiModal] = useState(false);
   const [aiForm, setAiForm] = useState({
-    provider: providers.aiProvider || "gemini",
+    mode: providers.aiMode || "cloud",
+    provider: providers.aiCloudProvider || providers.aiProvider || "gemini",
     apiKey: "",
-    model: providers.aiModel || "gemini-2.5-flash",
+    model: providers.aiCloudModel || providers.aiModel || "gemini-3.5-flash",
     baseUrl: providers.aiBaseUrl || "",
+    kosmosBaseUrl: providers.kosmosBaseUrl || "http://localhost:11434",
+    kosmosModel: providers.kosmosModel || "kosmos",
+    kosmosApiKey: "",
   });
   const settings = data.settings;
 
@@ -847,28 +851,79 @@ export function Settings({ onLock, onReplay }) {
               </div>
               <div className="pw-setting-row">
                 <div>
-                  <strong>Shared AI API (Max & Badi)</strong>
+                  <strong>Active AI Engine (Max & Badi)</strong>
                   <p>
-                    {providers.aiConfigured
-                      ? `Connected · ${providers.aiProvider?.toUpperCase() || "AI"} (${providers.aiModel || "default"}) powers both Max and Badi`
-                      : "Not configured yet · Both Max and Badi share one AI_API_KEY in .env or configured here"}
+                    {providers.aiMode === "kosmos"
+                      ? `Kosmos (Local AI) active · ${providers.kosmosModel || "kosmos"} at ${providers.kosmosBaseUrl || "http://localhost:11434"}`
+                      : providers.cloudAiConfigured
+                        ? `Cloud AI active · ${(providers.aiCloudProvider || providers.aiProvider || "gemini").toUpperCase()} (${providers.aiCloudModel || providers.aiModel || "gemini-3.5-flash"})`
+                        : "Select Cloud AI or your local Kosmos AI to power both Max and Badi"}
+                  </p>
+                </div>
+                <div className="pw-row-wrap">
+                  <Button
+                    kind={providers.aiMode !== "kosmos" ? "primary" : ""}
+                    onClick={async () => {
+                      await api.saveAiConfig({ mode: "cloud" }).catch(() => {});
+                      await fetchServerWorkspace();
+                      notify("Switched Max & Badi to Cloud AI API.");
+                    }}
+                  >
+                    Use Cloud AI
+                  </Button>
+                  <Button
+                    kind={providers.aiMode === "kosmos" ? "primary" : ""}
+                    onClick={async () => {
+                      await api.saveAiConfig({ mode: "kosmos" }).catch(() => {});
+                      await fetchServerWorkspace();
+                      notify("Switched Max & Badi to Kosmos (Local AI).");
+                    }}
+                  >
+                    Use Kosmos (Local AI)
+                  </Button>
+                </div>
+              </div>
+              <div className="pw-setting-row">
+                <div>
+                  <strong>Cloud AI & Kosmos (Local AI) Configuration</strong>
+                  <p>
+                    Cloud:{" "}
+                    {providers.cloudAiConfigured
+                      ? `${providers.aiCloudProvider || "gemini"} (${providers.aiCloudModel || "gemini-3.5-flash"})`
+                      : "Not configured"}{" "}
+                    · Local Kosmos: <code>{providers.kosmosBaseUrl || "http://localhost:11434"}</code> (
+                    <code>{providers.kosmosModel || "kosmos"}</code>)
                   </p>
                 </div>
                 <Button
-                  kind="primary"
                   onClick={() => {
                     setAiForm((prev) => ({
                       ...prev,
-                      provider: providers.aiProvider || prev.provider || "gemini",
-                      model: providers.aiModel || prev.model || "gemini-2.5-flash",
+                      mode: providers.aiMode || prev.mode || "cloud",
+                      provider:
+                        providers.aiCloudProvider ||
+                        (providers.aiProvider !== "kosmos"
+                          ? providers.aiProvider
+                          : "gemini") ||
+                        "gemini",
+                      model:
+                        providers.aiCloudModel ||
+                        (providers.aiModel !== "kosmos"
+                          ? providers.aiModel
+                          : "gemini-3.5-flash") ||
+                        "gemini-3.5-flash",
                       baseUrl: providers.aiBaseUrl || prev.baseUrl || "",
+                      kosmosBaseUrl:
+                        providers.kosmosBaseUrl ||
+                        prev.kosmosBaseUrl ||
+                        "http://localhost:11434",
+                      kosmosModel:
+                        providers.kosmosModel || prev.kosmosModel || "kosmos",
                     }));
                     setAiModal(true);
                   }}
                 >
-                  {providers.aiConfigured
-                    ? "Update AI API"
-                    : "Configure AI API"}
+                  Configure Cloud AI & Kosmos
                 </Button>
               </div>
               <Toggle
@@ -1167,14 +1222,15 @@ export function Settings({ onLock, onReplay }) {
       )}
       {aiModal && (
         <Modal
-          title="Configure Shared AI API for Max & Badi"
+          title="Configure Cloud AI & Kosmos (Local AI) for Max & Badi"
           onClose={() => setAiModal(false)}
           wide
         >
           <div className="pw-notice">
-            Max and Badi share the same AI API configuration (
-            <code>AI_PROVIDER</code>, <code>AI_API_KEY</code>,{" "}
-            <code>AI_MODEL</code> in <code>.env</code>).
+            Max and Badi can run on your <strong>Cloud AI API</strong> (Gemini,
+            OpenAI, Groq, etc.) or your own local AI <strong>Kosmos</strong> (
+            <code>KOSMOS_BASE_URL</code>, <code>KOSMOS_MODEL</code> in{" "}
+            <code>.env</code>).
           </div>
           <form
             className="pw-form"
@@ -1184,7 +1240,9 @@ export function Settings({ onLock, onReplay }) {
                 await api.saveAiConfig(aiForm);
                 await fetchServerWorkspace();
                 notify(
-                  "Shared AI API saved to server .env! Max and Badi are now connected.",
+                  aiForm.mode === "kosmos"
+                    ? "Kosmos (Local AI) configuration saved and activated for Max & Badi!"
+                    : "Cloud AI & Kosmos configuration saved for Max & Badi!",
                 );
                 setAiModal(false);
               } catch (err) {
@@ -1193,25 +1251,63 @@ export function Settings({ onLock, onReplay }) {
             }}
           >
             <Select
-              label="AI Provider (AI_PROVIDER)"
+              label="Active AI Engine (AI_MODE)"
+              options={[
+                { value: "cloud", label: "Cloud AI API (Gemini / OpenAI / Groq)" },
+                { value: "kosmos", label: "Kosmos (Local AI)" },
+              ]}
+              value={aiForm.mode}
+              onChange={(e) =>
+                setAiForm({ ...aiForm, mode: e.target.value })
+              }
+            />
+            <h3>Kosmos (Local AI)</h3>
+            <Field
+              label="KOSMOS_BASE_URL (Local Kosmos server URL)"
+              value={aiForm.kosmosBaseUrl}
+              onChange={(e) =>
+                setAiForm({ ...aiForm, kosmosBaseUrl: e.target.value })
+              }
+              placeholder="http://localhost:11434"
+              required
+            />
+            <Field
+              label="KOSMOS_MODEL (Local model name)"
+              value={aiForm.kosmosModel}
+              onChange={(e) =>
+                setAiForm({ ...aiForm, kosmosModel: e.target.value })
+              }
+              placeholder="kosmos"
+              required
+            />
+            <Field
+              label="KOSMOS_API_KEY (optional local auth token)"
+              type="password"
+              value={aiForm.kosmosApiKey}
+              onChange={(e) =>
+                setAiForm({ ...aiForm, kosmosApiKey: e.target.value })
+              }
+              placeholder="Leave blank if your local Kosmos server does not require a token"
+            />
+            <h3>Cloud AI API</h3>
+            <Select
+              label="Cloud AI Provider (AI_PROVIDER)"
               options={[
                 { value: "gemini", label: "Google Gemini" },
                 { value: "openai", label: "OpenAI" },
                 { value: "groq", label: "Groq" },
                 { value: "openrouter", label: "OpenRouter" },
                 { value: "anthropic", label: "Anthropic Claude" },
-                { value: "ollama", label: "Ollama / Custom Endpoint" },
               ]}
               value={aiForm.provider}
               onChange={(e) => {
                 const nextProvider = e.target.value;
                 const defaults = {
-                  gemini: "gemini-2.5-flash",
+                  gemini: "gemini-3.5-flash",
                   openai: "gpt-4o-mini",
                   groq: "llama-3.3-70b-versatile",
-                  openrouter: "google/gemini-2.5-flash",
+                  openrouter: "google/gemini-3.5-flash",
                   anthropic: "claude-3-5-haiku-latest",
-                  ollama: "llama3.2",
                 };
                 setAiForm({
                   ...aiForm,
@@ -1221,26 +1317,28 @@ export function Settings({ onLock, onReplay }) {
               }}
             />
             <Field
-              label="AI_API_KEY"
+              label="AI_API_KEY (Cloud API Key)"
               type="password"
               value={aiForm.apiKey}
               onChange={(e) =>
                 setAiForm({ ...aiForm, apiKey: e.target.value })
               }
-              placeholder="Paste your shared API key (e.g. AIza..., sk-..., gsk_...)"
-              required={aiForm.provider !== "ollama" && !providers.aiConfigured}
+              placeholder={
+                providers.cloudAiConfigured
+                  ? "Already saved in .env (leave blank to keep existing key)"
+                  : "Paste your shared API key (e.g. AIza..., sk-..., gsk_...)"
+              }
             />
             <Field
-              label="AI_MODEL"
+              label="AI_MODEL (Cloud Model)"
               value={aiForm.model}
               onChange={(e) =>
                 setAiForm({ ...aiForm, model: e.target.value })
               }
-              placeholder="gemini-2.5-flash"
-              required
+              placeholder="gemini-3.5-flash"
             />
             <Field
-              label="AI_BASE_URL (optional custom endpoint)"
+              label="AI_BASE_URL (optional custom cloud endpoint)"
               value={aiForm.baseUrl}
               onChange={(e) =>
                 setAiForm({ ...aiForm, baseUrl: e.target.value })
@@ -1252,7 +1350,7 @@ export function Settings({ onLock, onReplay }) {
                 Cancel
               </Button>
               <Button kind="primary" type="submit">
-                Save shared AI API
+                Save Cloud AI & Kosmos settings
               </Button>
             </div>
           </form>

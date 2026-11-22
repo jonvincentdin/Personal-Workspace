@@ -19,6 +19,7 @@ export default function Assistant() {
     notify,
     serverConnected,
     providers,
+    fetchServerWorkspace,
   } = useStore();
   const navigate = useNavigate();
   const [text, setText] = useState("");
@@ -283,7 +284,29 @@ export default function Assistant() {
         </IconButton>
       </header>
       <div className="pw-assistant-meta">
-        <Badge>Assistant commands / suggested actions</Badge>
+        <button
+          title="Switch between Cloud AI and your local Kosmos AI"
+          onClick={async () => {
+            const nextMode =
+              providers?.aiMode === "kosmos" ? "cloud" : "kosmos";
+            try {
+              await api.saveAiConfig({ mode: nextMode });
+              await fetchServerWorkspace();
+              notify(
+                nextMode === "kosmos"
+                  ? "Max & Badi switched to Kosmos (Local AI)"
+                  : "Max & Badi switched to Cloud AI",
+              );
+            } catch (err) {
+              notify(err.message);
+            }
+          }}
+        >
+          {providers?.aiMode === "kosmos"
+            ? `Engine: Kosmos Local (${providers?.kosmosModel || "kosmos"})`
+            : `Engine: Cloud AI (${providers?.aiCloudModel || providers?.aiModel || "gemini"})`}{" "}
+          <RefreshCw size={12} />
+        </button>
         <button
           onClick={() => {
             setAssistant(dog === "max" ? "badi" : "max");
