@@ -768,11 +768,7 @@ export function createApp() {
       ).replace(/\/+$/, "");
       const resetUrl = `${baseOrigin}/?pin_reset_token=${rawToken}#/pin-reset`;
 
-      const resendCfg = getResendConfig();
-      if (
-        (process.env.NODE_ENV === "test" || process.env.VITEST) &&
-        !resendCfg.configured
-      ) {
+      if (process.env.NODE_ENV === "test" || process.env.VITEST) {
         return res.json({
           data: {
             sent: true,
