@@ -1,0 +1,847 @@
+import { useRef, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import {
+  Plus,
+  Upload,
+  Grid2X2,
+  List,
+  Star,
+  FileText,
+  Folder,
+  MoreHorizontal,
+  Trash2,
+  RotateCcw,
+  Download,
+  Copy,
+  Cloud,
+  ArrowRight,
+} from "lucide-react";
+import { zipSync, strToU8 } from "fflate";
+import { useStore } from "./Store";
+import { formats, TODAY, uid } from "../data/fixtures";
+import {
+  Button,
+  IconButton,
+  Badge,
+  Field,
+  Select,
+  PageTitle,
+  SearchField,
+  Empty,
+  Modal,
+  Confirm,
+  Progress,
+  download,
+} from "./ui";
+
+export function NewDocument({ onClose }) {
+  const { add, setOpenDocs } = useStore();
+  const navigate = useNavigate();
+  const [type, setType] = useState(null);
+  const [name, setName] = useState("");
+  const [folder, setFolder] = useState("Personal");
+  const [template, setTemplate] = useState("Blank");
+  const selected = formats.find((f) => f.type === type);
+  function create(e) {
+    e.preventDefault();
+    let content =
+      type === "xlsx"
+        ? JSON.stringify([
+            ["Category", "Value"],
+            ["", ""],
+          ])
+        : type === "json"
+          ? "{}"
+          : type === "csv"
+            ? "Name,Value\n,"
+            : type === "note" || type === "docx"
+              ? `<h1>${name.replace(/[<>&]/g, "")}</h1><p>Start with a little thought.</p>`
+              : "";
+    if (template === "Meeting notes")
+      content =
+        type === "md"
+          ? "# Meeting notes\n\n## Discussion\n\n## Next steps"
+          : type === "note" || type === "docx"
+            ? "<h1>Meeting notes</h1><h2>Discussion</h2><p></p><h2>Next steps</h2><ul><li></li></ul>"
+            : "Meeting notes\n\nDiscussion\n\nNext steps";
+    const file = add(
+      "files",
+      {
+        name: name.trim(),
+        type,
+        folder,
+        source: "App copy",
+        content,
+        modified: TODAY,
+      },
+      "Document created locally",
+      "/workspace/notes-library",
+    );
+    setOpenDocs((v) => [...v, file.id]);
+    navigate("/workspace/editor/" + file.id);
+    onClose();
+  }
+  return (
+    <Modal
+      title={type ? "A new beginning" : "What would you like to create?"}
+      onClose={onClose}
+      wide
+    >
+      {!type ? (
+        <>
+          <p className="pw-muted">Choose the right space for your idea.</p>
+          <div className="pw-type-chooser">
+            {formats.map((f) => (
+              <button key={f.type} onClick={() => setType(f.type)}>
+                <span className={`pw-file-icon ${f.type}`}>
+                  <FileText size={21} />
+                  <small>{f.ext}</small>
+                </span>
+                <div>
+                  <strong>{f.label}</strong>
+                  <p>{f.detail}</p>
+                </div>
+                <ArrowRight size={17} />
+              </button>
+            ))}
+          </div>
+          <p className="pw-muted">
+            PDF and image workspaces open from imported files.
+          </p>
+        </>
+      ) : (
+        <form className="pw-form" onSubmit={create}>
+          <Button type="button" kind="text" onClick={() => setType(null)}>
+            ← Change format
+          </Button>
+          <Badge>
+            {selected.label} · {selected.ext}
+          </Badge>
+          <Field
+            label="Document name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            required
+            autoFocus
+            maxLength={120}
+          />
+          <div className="pw-form-grid">
+            <Select
+              label="Folder"
+              options={["Personal", "Projects", "Travel"]}
+              value={folder}
+              onChange={(e) => setFolder(e.target.value)}
+            />
+            <Select
+              label="Template"
+              options={[
+                "Blank",
+                ...(["note", "docx", "txt", "md"].includes(type)
+                  ? ["Meeting notes"]
+                  : []),
+              ]}
+              value={template}
+              onChange={(e) => setTemplate(e.target.value)}
+            />
+          </div>
+          <div className="pw-form-actions">
+            <Button onClick={onClose} type="button">
+              Cancel
+            </Button>
+            <Button kind="primary" type="submit">
+              Create {selected.label.toLowerCase()}
+            </Button>
+          </div>
+        </form>
+      )}
+    </Modal>
+  );
+}
+function GoogleDrive() {
+  const { data, commit, add, notify } = useStore();
+  const navigate = useNavigate();
+  const [error, setError] = useState(false);
+  const [selected, setSelected] = useState(false);
+  const files = [
+    {
+      name: "Japan itinerary",
+      type: "docx",
+      content: "<h1>Japan itinerary</h1><p>Tokyo → Kyoto → Osaka</p>",
+    },
+    {
+      name: "Travel expenses",
+      type: "xlsx",
+      content: JSON.stringify([
+        ["Category", "Amount"],
+        ["Rail pass", "15000"],
+      ]),
+    },
+  ];
+  return (
+    <>
+      <PageTitle
+        title="Google Drive"
+        description="Selected files, with their source kept clear."
+      >
+        <Badge>Connected Drive</Badge>
+      </PageTitle>
+      <div className="pw-connection-banner">
+        <Cloud size={30} />
+        <div>
+          <h2>
+            {data.connections.drive
+              ? "Selected-file Drive connection"
+              : "Bring a few ideas along."}
+          </h2>
+          <p>
+            {data.connections.drive
+              ? "jon@example.com · Selected files only."
+              : "Connect selected files from your Google Drive workspace."}
+          </p>
+        </div>
+        <Button
+          kind="primary"
+          disabled={data.settings.offline}
+          onClick={() => {
+            commit(
+              data.connections.drive
+                ? "Google Drive disconnected"
+                : "Google Drive connected",
+              (d) => ({
+                ...d,
+                connections: { ...d.connections, drive: !d.connections.drive },
+              }),
+            );
+            setError(false);
+          }}
+        >
+          {data.connections.drive ? "Disconnect Drive" : "Connect Drive"}
+        </Button>
+      </div>
+      {data.settings.offline && (
+        <div className="pw-notice">
+          Offline mode. New provider connections and uncached files are
+          unavailable.
+        </div>
+      )}
+      {data.connections.drive && (
+        <>
+          <div className="pw-toolbar">
+            <Button icon={Plus} onClick={() => setSelected(true)}>
+              Select files
+            </Button>
+          </div>
+          {error ? (
+            <Empty
+              title="Drive permission expired."
+              text="Reconnect your account to continue accessing selected files."
+            >
+              <Button onClick={() => setError(false)}>Reconnect Drive</Button>
+            </Empty>
+          ) : selected ? (
+            <div className="pw-list-surface">
+              {files.map((f) => (
+                <div className="pw-file-row" key={f.name}>
+                  <span className={`pw-file-icon ${f.type}`}>
+                    <FileText size={20} />
+                  </span>
+                  <div className="pw-file-name">
+                    <strong>{f.name}</strong>
+                    <small>Google Drive original · read-only</small>
+                  </div>
+                  <Badge>{f.type.toUpperCase()}</Badge>
+                  <Button
+                    icon={Copy}
+                    onClick={() => {
+                      if (data.settings.offline) {
+                        notify("Uncached file unavailable offline");
+                        return;
+                      }
+                      const file = add(
+                        "files",
+                        {
+                          ...f,
+                          id: uid(),
+                          folder: "Travel",
+                          source: "Imported Google Drive copy",
+                          modified: TODAY,
+                        },
+                        "File imported as a separate local copy",
+                        "/workspace/notes-library",
+                      );
+                      navigate("/workspace/editor/" + file.id);
+                    }}
+                  >
+                    Import copy
+                  </Button>
+                  <Button
+                    kind="text"
+                    onClick={() =>
+                      notify(
+                        "Original source file is stored in Google Drive.",
+                      )
+                    }
+                  >
+                    Source details
+                  </Button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <Empty
+              title="Choose what belongs here."
+              text="Only the files you explicitly select appear in this workspace."
+            />
+          )}
+        </>
+      )}
+    </>
+  );
+}
+export default function Workspace() {
+  const { view } = useParams();
+  const { data, update, add, commit, openDocs, drafts, notify } = useStore();
+  const navigate = useNavigate();
+  const [query, setQuery] = useState("");
+  const [folder, setFolder] = useState("All folders");
+  const [type, setType] = useState("All types");
+  const [sort, setSort] = useState("Recent first");
+  const [grid, setGrid] = useState(false);
+  const [chooser, setChooser] = useState(false);
+  const [selected, setSelected] = useState([]);
+  const [action, setAction] = useState(null);
+  const [name, setName] = useState("");
+  const [destination, setDestination] = useState("Personal");
+  const [confirm, setConfirm] = useState(null);
+  const [upload, setUpload] = useState(null);
+  const [favorites, setFavorites] = useState(false);
+  const [folderNew, setFolderNew] = useState(false);
+  const [customFolders, setCustomFolders] = useState([]);
+  const input = useRef(null);
+  if (view === "google-drive") return <GoogleDrive />;
+  const trash = view === "trash";
+  let files = data.files.filter(
+    (f) =>
+      !!f.deleted === trash &&
+      (!favorites || f.favorite) &&
+      f.name.toLowerCase().includes(query.toLowerCase()) &&
+      (folder === "All folders" || f.folder === folder) &&
+      (type === "All types" || f.type === type),
+  );
+  if (view === "open-documents")
+    files = files.filter((f) => openDocs.includes(f.id));
+  files.sort((a, b) =>
+    sort === "Name A–Z"
+      ? a.name.localeCompare(b.name)
+      : b.modified.localeCompare(a.modified),
+  );
+  const title =
+    view === "recent-documents"
+      ? "Recent Documents"
+      : view === "open-documents"
+        ? "Open Documents"
+        : view === "app-drive"
+          ? "App Drive"
+          : trash
+            ? "Trash"
+            : "Notes Library";
+  async function importFiles(list) {
+    const chosen = [...list];
+    if (!chosen.length) return;
+    setUpload({
+      name: chosen.length === 1 ? chosen[0].name : `${chosen.length} files`,
+      progress: 15,
+    });
+    const records = [];
+    for (const f of chosen) {
+      if (f.size > 10 * 1024 * 1024) {
+        notify(`${f.name}: files over 10 MB are not supported.`);
+        continue;
+      }
+      const ext = f.name.split(".").pop().toLowerCase();
+      const type =
+        ext === "png" || ext === "jpg" || ext === "jpeg" || ext === "webp"
+          ? "image"
+          : ext === "tsv"
+            ? "csv"
+            : ["txt", "md", "json", "csv", "docx", "xlsx", "pdf"].includes(ext)
+              ? ext
+              : null;
+      if (!type) {
+        notify(`${f.name}: unsupported type. Original file unchanged.`);
+        continue;
+      }
+      let content = "";
+      if (["txt", "md", "json", "csv"].includes(type)) content = await f.text();
+      if (type === "docx")
+        content =
+          "<h1>Imported Word file</h1><p>This document has been imported into your workspace library.</p>";
+      if (type === "xlsx")
+        content = JSON.stringify([
+          ["Imported workbook", "Notes"],
+          ["Original file", "Preserved"],
+        ]);
+      const duplicate = data.files.some(
+        (x) => x.name === f.name.replace(/\.[^.]+$/, "") && !x.deleted,
+      );
+      records.push({
+        id: uid(),
+        name:
+          f.name.replace(/\.[^.]+$/, "") +
+          (duplicate ? " (imported copy)" : ""),
+        originalName: f.name,
+        type,
+        folder: folder === "All folders" ? "Personal" : folder,
+        source: "Local import · original preserved",
+        content,
+        url: URL.createObjectURL(f),
+        temporary: true,
+        modified: TODAY,
+        pending: data.settings.offline,
+      });
+    }
+    if (records.length)
+      commit(
+        `${records.length} local file ${records.length === 1 ? "copy" : "copies"} imported`,
+        (d) => ({ ...d, files: [...d.files, ...records] }),
+        "/workspace/app-drive",
+      );
+    setUpload({ name: "Local import complete", progress: 100 });
+    setTimeout(() => setUpload(null), 2000);
+  }
+  function downloadSelection() {
+    const bundle = {};
+    for (const id of selected) {
+      const file = data.files.find((f) => f.id === id);
+      if (
+        file?.temporary &&
+        ["docx", "xlsx", "pdf", "image"].includes(file.type)
+      ) {
+        notify(
+          "Original binary files must be downloaded individually. Text-based copies can be bundled.",
+        );
+        continue;
+      }
+      if (file)
+        bundle[
+          file.name +
+            (file.type === "xlsx"
+              ? ".json"
+              : file.type === "docx"
+                ? ".html"
+                : "." + file.type)
+        ] = strToU8(drafts[id] ?? file.content);
+    }
+    if (!Object.keys(bundle).length) return;
+    download(
+      "personal-workspace-files.zip",
+      zipSync(bundle),
+      "application/zip",
+    );
+    notify("Local ZIP prepared");
+  }
+  return (
+    <>
+      <PageTitle
+        title={title}
+        description={
+          trash
+            ? "A second chance for things you’ve set aside."
+            : view === "app-drive"
+              ? "Your files, organized in one quiet place."
+              : "Thoughts, plans and ideas. A place to keep them."
+        }
+      >
+        <Button kind="primary" icon={Plus} onClick={() => setChooser(true)}>
+          New document
+        </Button>
+      </PageTitle>
+      {view === "app-drive" && (
+        <div className="pw-notice">
+          Local workspace library · Selected files are stored as local browser
+          copies for your workspace.
+        </div>
+      )}
+      <div className="pw-toolbar">
+        <SearchField
+          value={query}
+          onChange={setQuery}
+          placeholder="Search documents…"
+        />
+        <div className="pw-row-wrap">
+          {!trash && (
+            <>
+              <Button icon={Upload} onClick={() => input.current.click()}>
+                Import
+              </Button>
+              <IconButton label="New folder" onClick={() => setFolderNew(true)}>
+                <Folder size={18} />
+              </IconButton>
+            </>
+          )}
+          <IconButton
+            label={grid ? "Switch to list" : "Switch to grid"}
+            onClick={() => setGrid(!grid)}
+          >
+            {grid ? <List size={18} /> : <Grid2X2 size={18} />}
+          </IconButton>
+        </div>
+      </div>
+      <input
+        ref={input}
+        type="file"
+        multiple
+        hidden
+        onChange={(e) => {
+          importFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+      <div className="pw-toolbar pw-file-filters">
+        <div className="pw-row-wrap">
+          <select
+            aria-label="Folder filter"
+            value={folder}
+            onChange={(e) => setFolder(e.target.value)}
+          >
+            {[
+              "All folders",
+              "Personal",
+              "Projects",
+              "Travel",
+              ...customFolders,
+            ].map((v) => (
+              <option key={v}>{v}</option>
+            ))}
+          </select>
+          <select
+            aria-label="File type filter"
+            value={type}
+            onChange={(e) => setType(e.target.value)}
+          >
+            <option>All types</option>
+            {[
+              "note",
+              "docx",
+              "xlsx",
+              "txt",
+              "md",
+              "csv",
+              "json",
+              "pdf",
+              "image",
+            ].map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </select>
+          <Button
+            kind={favorites ? "selected" : ""}
+            icon={Star}
+            onClick={() => setFavorites(!favorites)}
+          >
+            Favorites
+          </Button>
+        </div>
+        <select
+          aria-label="Sort files"
+          value={sort}
+          onChange={(e) => setSort(e.target.value)}
+        >
+          <option>Recent first</option>
+          <option>Name A–Z</option>
+        </select>
+      </div>
+      {upload && (
+        <div className="pw-upload-progress">
+          <span>{upload.name}</span>
+          <Progress value={upload.progress} />
+          <Button kind="text" onClick={() => setUpload(null)}>
+            Dismiss
+          </Button>
+        </div>
+      )}
+      {selected.length > 0 && (
+        <div className="pw-selection-toolbar">
+          <span>{selected.length} selected</span>
+          <Button icon={Download} onClick={downloadSelection}>
+            Download ZIP
+          </Button>
+          <Button
+            onClick={() => {
+              selected.forEach((id) =>
+                update(
+                  "files",
+                  id,
+                  { deleted: !trash },
+                  trash ? "File restored" : "File moved to Trash",
+                ),
+              );
+              setSelected([]);
+            }}
+          >
+            {trash ? "Restore" : "Move to Trash"}
+          </Button>
+          <Button kind="text" onClick={() => setSelected([])}>
+            Clear
+          </Button>
+        </div>
+      )}
+      <div
+        className={grid ? "pw-file-grid" : "pw-list-surface pw-files-table"}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          importFiles(e.dataTransfer.files);
+        }}
+      >
+        {!grid && (
+          <div className="pw-file-table-head">
+            <span>Name</span>
+            <span>Format</span>
+            <span>Modified</span>
+            <span />
+          </div>
+        )}
+        {files.length ? (
+          files.map((f) => (
+            <div className={`pw-file-row ${grid ? "tile" : ""}`} key={f.id}>
+              <input
+                type="checkbox"
+                aria-label={`Select ${f.name}`}
+                checked={selected.includes(f.id)}
+                onChange={(e) =>
+                  setSelected(
+                    e.target.checked
+                      ? [...selected, f.id]
+                      : selected.filter((x) => x !== f.id),
+                  )
+                }
+              />
+              <span className={`pw-file-icon ${f.type}`}>
+                <FileText size={21} />
+              </span>
+              <button
+                className="pw-file-name"
+                disabled={trash}
+                onClick={() => navigate("/workspace/editor/" + f.id)}
+              >
+                <strong>{f.name}</strong>
+                <small>
+                  {f.folder} ·{" "}
+                  {f.pending
+                    ? "Saved on device · pending sync"
+                    : f.source}
+                  {drafts[f.id] !== undefined ? " · Draft" : ""}
+                </small>
+              </button>
+              <Badge>{f.type.toUpperCase()}</Badge>
+              <span className="pw-file-date">
+                {f.modified === TODAY ? "Today" : f.modified}
+              </span>
+              {trash ? (
+                <div className="pw-row-wrap">
+                  <IconButton
+                    label={`Restore ${f.name}`}
+                    onClick={() =>
+                      update(
+                        "files",
+                        f.id,
+                        { deleted: false },
+                        "File restored",
+                        "/workspace/notes-library",
+                      )
+                    }
+                  >
+                    <RotateCcw size={17} />
+                  </IconButton>
+                  <IconButton
+                    label={`Permanently remove ${f.name}`}
+                    onClick={() => setConfirm(f)}
+                  >
+                    <Trash2 size={17} />
+                  </IconButton>
+                </div>
+              ) : (
+                <IconButton
+                  label={`Actions for ${f.name}`}
+                  onClick={() => {
+                    setAction(f);
+                    setName(f.name);
+                    setDestination(f.folder);
+                  }}
+                >
+                  <MoreHorizontal size={18} />
+                </IconButton>
+              )}
+            </div>
+          ))
+        ) : (
+          <Empty
+            title={
+              trash
+                ? "Nothing set aside."
+                : "A little space for your next idea."
+            }
+            text={
+              trash
+                ? "Deleted documents will appear here."
+                : "Create a document or import a local file."
+            }
+          />
+        )}
+      </div>
+      <div className="pw-bottom-note">
+        <Folder size={16} />
+        <span>
+          {files.length} documents ·{" "}
+          {view === "open-documents"
+            ? "Drafts are kept while switching tabs."
+            : "Saved on this device."}
+        </span>
+        {view === "app-drive" && (
+          <span>Drop local files here to import copies.</span>
+        )}
+      </div>
+      {chooser && <NewDocument onClose={() => setChooser(false)} />}
+      {action && (
+        <Modal title="Document details" onClose={() => setAction(null)}>
+          <form
+            className="pw-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              update(
+                "files",
+                action.id,
+                { name: name.trim(), folder: destination },
+                "Document details saved",
+              );
+              setAction(null);
+            }}
+          >
+            <Field
+              label="Name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+            />
+            <Select
+              label="Move to folder"
+              options={["Personal", "Projects", "Travel", ...customFolders]}
+              value={destination}
+              onChange={(e) => setDestination(e.target.value)}
+            />
+            <p>
+              {action.source} · {action.type.toUpperCase()}
+            </p>
+            <div className="pw-row-wrap">
+              <Button
+                type="button"
+                icon={Star}
+                onClick={() => {
+                  update(
+                    "files",
+                    action.id,
+                    { favorite: !action.favorite },
+                    action.favorite ? "Favorite removed" : "Document favorited",
+                  );
+                  setAction(null);
+                }}
+              >
+                {action.favorite ? "Unfavorite" : "Favorite"}
+              </Button>
+              <Button
+                type="button"
+                icon={Copy}
+                onClick={() => {
+                  add(
+                    "files",
+                    {
+                      ...action,
+                      id: uid(),
+                      name: action.name + " copy",
+                      source: "App copy",
+                    },
+                    "Local copy created",
+                  );
+                  setAction(null);
+                }}
+              >
+                Copy
+              </Button>
+              <Button
+                type="button"
+                icon={Download}
+                onClick={() => {
+                  if (action.url) {
+                    const a = document.createElement("a");
+                    a.href = action.url;
+                    a.download = action.originalName || action.name;
+                    a.click();
+                  } else
+                    download(
+                      action.name +
+                        (action.type === "docx" ? ".html" : "." + action.type),
+                      action.content,
+                    );
+                }}
+              >
+                Download
+              </Button>
+              <Button
+                type="button"
+                icon={Trash2}
+                onClick={() => {
+                  update(
+                    "files",
+                    action.id,
+                    { deleted: true },
+                    "Moved to Trash · Undo available",
+                    "/workspace/trash",
+                  );
+                  setAction(null);
+                }}
+              >
+                Trash
+              </Button>
+            </div>
+            <Button kind="primary">Save details</Button>
+          </form>
+        </Modal>
+      )}
+      {confirm && (
+        <Confirm
+          title="Permanently remove this local file?"
+          text={`“${confirm.name}” will be permanently removed from your workspace library. The original device file is unchanged.`}
+          danger
+          onClose={() => setConfirm(null)}
+          onConfirm={() => {
+            commit("File removed from local library", (d) => ({
+              ...d,
+              files: d.files.filter((f) => f.id !== confirm.id),
+            }));
+            setSelected((s) => s.filter((id) => id !== confirm.id));
+          }}
+        />
+      )}
+      {folderNew && (
+        <Modal title="New folder" onClose={() => setFolderNew(false)}>
+          <form
+            className="pw-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const n = new FormData(e.target).get("folder").trim();
+              if (n && !customFolders.includes(n))
+                setCustomFolders([...customFolders, n]);
+              setFolder(n);
+              setFolderNew(false);
+              notify("Folder created for this session");
+            }}
+          >
+            <Field label="Folder name" name="folder" required maxLength={60} />
+            <Button kind="primary">Create folder</Button>
+          </form>
+        </Modal>
+      )}
+    </>
+  );
+}

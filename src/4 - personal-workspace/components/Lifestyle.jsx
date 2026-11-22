@@ -1,0 +1,1238 @@
+import { useEffect, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import {
+  Plus,
+  Play,
+  Pause,
+  Check,
+  ArrowRight,
+  ChevronLeft,
+  ChevronRight,
+  Dumbbell,
+  Clock3,
+  Copy,
+  Trash2,
+  Ruler,
+  Flame,
+  Utensils,
+} from "lucide-react";
+import { useStore } from "./Store";
+import { TODAY, uid } from "../data/fixtures";
+import {
+  Button,
+  IconButton,
+  Badge,
+  Field,
+  Select,
+  PageTitle,
+  Modal,
+  Progress,
+  Mascot,
+  Segments,
+} from "./ui";
+
+function calculateStreak(sessions, trainingDays, today = TODAY) {
+  const dates = new Set(sessions.map((s) => s.date));
+  let count = 0,
+    best = 0,
+    current = 0;
+  const start = new Date("2026-01-01T12:00");
+  const end = new Date(today + "T12:00");
+  for (const d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+    const iso = d.toISOString().slice(0, 10);
+    const day = d.toLocaleDateString("en-US", { weekday: "short" });
+    if (trainingDays.includes(day)) {
+      if (dates.has(iso)) count++;
+      else if (iso !== today) count = 0;
+    }
+    best = Math.max(best, count);
+    current = count;
+  }
+  return { current, best };
+}
+function PresetForm({ preset, onClose }) {
+  const { add, update } = useStore();
+  const [form, setForm] = useState(
+    preset
+      ? structuredClone(preset)
+      : {
+          title: "",
+          equipment: "No equipment",
+          duration: 20,
+          exercises: [{ name: "", sets: 3, reps: 10, rest: 30 }],
+        },
+  );
+  return (
+    <Modal
+      title={preset?.id ? "Edit workout preset" : "Build your own rhythm"}
+      onClose={onClose}
+      wide
+    >
+      <form
+        className="pw-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const record = {
+            ...form,
+            exercises: form.exercises.filter((x) => x.name.trim()),
+          };
+          if (!record.exercises.length) return;
+          if (preset?.id)
+            update(
+              "presets",
+              preset.id,
+              record,
+              "Preset updated · completed sessions unchanged",
+            );
+          else add("presets", record, "Workout preset created");
+          onClose();
+        }}
+      >
+        <Field
+          label="Preset name"
+          value={form.title}
+          onChange={(e) => setForm({ ...form, title: e.target.value })}
+          required
+        />
+        <div className="pw-form-grid">
+          <Field
+            label="Equipment"
+            value={form.equipment}
+            onChange={(e) => setForm({ ...form, equipment: e.target.value })}
+          />
+          <Field
+            label="Estimated minutes"
+            type="number"
+            min="1"
+            max="300"
+            value={form.duration}
+            onChange={(e) =>
+              setForm({ ...form, duration: Number(e.target.value) })
+            }
+          />
+        </div>
+        <h3>Exercises</h3>
+        {form.exercises.map((ex, i) => (
+          <div className="pw-exercise-form" key={i}>
+            <div className="pw-row-between">
+              <span>Exercise {i + 1}</span>
+              <div className="pw-row-wrap">
+                <IconButton
+                  type="button"
+                  label="Move exercise up"
+                  disabled={!i}
+                  onClick={() => {
+                    const arr = [...form.exercises];
+                    [arr[i - 1], arr[i]] = [arr[i], arr[i - 1]];
+                    setForm({ ...form, exercises: arr });
+                  }}
+                >
+                  <ChevronLeft size={16} />
+                </IconButton>
+                <IconButton
+                  type="button"
+                  label="Remove exercise"
+                  onClick={() =>
+                    setForm({
+                      ...form,
+                      exercises: form.exercises.filter((_, j) => i !== j),
+                    })
+                  }
+                >
+                  <Trash2 size={15} />
+                </IconButton>
+              </div>
+            </div>
+            <Field
+              label="Exercise name"
+              value={ex.name}
+              required
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  exercises: form.exercises.map((x, j) =>
+                    j === i ? { ...x, name: e.target.value } : x,
+                  ),
+                })
+              }
+            />
+            <div className="pw-three-fields">
+              {[
+                ["sets", "Sets"],
+                ["reps", "Reps / seconds"],
+                ["rest", "Rest (seconds)"],
+              ].map(([key, label]) => (
+                <Field
+                  key={key}
+                  label={label}
+                  type="number"
+                  min={key === "rest" ? 0 : 1}
+                  max="600"
+                  value={ex[key]}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      exercises: form.exercises.map((x, j) =>
+                        i === j ? { ...x, [key]: Number(e.target.value) } : x,
+                      ),
+                    })
+                  }
+                />
+              ))}
+            </div>
+          </div>
+        ))}
+        <Button
+          type="button"
+          icon={Plus}
+          onClick={() =>
+            setForm({
+              ...form,
+              exercises: [
+                ...form.exercises,
+                { name: "", sets: 3, reps: 10, rest: 30 },
+              ],
+            })
+          }
+        >
+          Add exercise
+        </Button>
+        <div className="pw-form-actions">
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button kind="primary">Save preset</Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+export function ActiveWorkout() {
+  const { activeWorkout, setActiveWorkout, add, notify } = useStore();
+  const [now, setNow] = useState(() => Date.now());
+  const [confirm, setConfirm] = useState(false);
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  if (!activeWorkout) return null;
+  const w = activeWorkout;
+  const total = w.preset.exercises.reduce((sum, e) => sum + Number(e.sets), 0);
+  const logged = Object.keys(w.sets || {}).length;
+  const elapsed = Math.max(
+    0,
+    Math.floor(((w.pausedAt || now) - w.startedAt - (w.pausedMs || 0)) / 1000),
+  );
+  const rest = Math.max(0, Math.ceil(((w.restUntil || 0) - now) / 1000));
+  const update = (changes) => setActiveWorkout((v) => ({ ...v, ...changes }));
+  return (
+    <section className="pw-active-workout">
+      <div className="pw-row-between">
+        <Badge tone="teal">{w.pausedAt ? "Paused" : "Active session"}</Badge>
+        <span className="pw-workout-timer">
+          {String(Math.floor(elapsed / 60)).padStart(2, "0")}:
+          {String(elapsed % 60).padStart(2, "0")}
+        </span>
+      </div>
+      <h2>{w.preset.title}</h2>
+      <p>Take your time. Every little bit counts.</p>
+      <Progress
+        value={(logged / total) * 100}
+        label={`${logged} of ${total} sets logged`}
+      />
+      {rest > 0 && (
+        <div className="pw-rest-timer">
+          <Clock3 size={18} />
+          <strong>{rest}s rest</strong>
+          <Button kind="text" onClick={() => update({ restUntil: 0 })}>
+            Skip rest
+          </Button>
+        </div>
+      )}
+      {w.preset.exercises.map((ex, i) => (
+        <section className="pw-workout-exercise" key={i}>
+          <div>
+            <h3>{ex.name}</h3>
+            <p>
+              {ex.sets} sets × {ex.reps} reps / seconds · {ex.rest}s rest
+            </p>
+          </div>
+          <div className="pw-set-buttons">
+            {Array.from({ length: Number(ex.sets) }, (_, j) => {
+              const id = `${i}-${j}`;
+              return (
+                <button
+                  disabled={!!w.pausedAt}
+                  key={j}
+                  className={w.sets[id] ? "done" : ""}
+                  aria-label={`${w.sets[id] ? "Unlog" : "Log"} ${ex.name} set ${j + 1}`}
+                  onClick={() => {
+                    const next = { ...w.sets };
+                    if (next[id]) delete next[id];
+                    else next[id] = true;
+                    update({
+                      sets: next,
+                      restUntil: Date.now() + ex.rest * 1000,
+                    });
+                  }}
+                >
+                  {w.sets[id] ? <Check size={17} /> : j + 1}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ))}
+      <div className="pw-row-wrap">
+        <Button
+          icon={w.pausedAt ? Play : Pause}
+          onClick={() =>
+            w.pausedAt
+              ? update({
+                  pausedMs: (w.pausedMs || 0) + (Date.now() - w.pausedAt),
+                  pausedAt: null,
+                })
+              : update({ pausedAt: Date.now() })
+          }
+        >
+          {w.pausedAt ? "Resume" : "Pause"}
+        </Button>
+        <Button
+          kind="primary"
+          disabled={!logged}
+          onClick={() => setConfirm(true)}
+        >
+          Finish workout
+        </Button>
+        <Button
+          kind="text"
+          onClick={() => {
+            if (!logged) {
+              setActiveWorkout(null);
+              notify("Workout canceled");
+            } else setConfirm(true);
+          }}
+        >
+          End session
+        </Button>
+      </div>
+      {confirm && (
+        <Modal
+          title="A little stronger than before."
+          onClose={() => setConfirm(false)}
+        >
+          <p>
+            You logged {logged} of {total} sets in {Math.floor(elapsed / 60)}{" "}
+            minutes. Save this session to your local history?
+          </p>
+          <div className="pw-notice">
+            Streaks count at most one qualifying completion per scheduled
+            training date. Planned rest days are preserved.
+          </div>
+          <div className="pw-form-actions">
+            <Button onClick={() => setConfirm(false)}>Keep going</Button>
+            <Button
+              onClick={() => {
+                setActiveWorkout(null);
+                setConfirm(false);
+                notify("Session discarded");
+              }}
+            >
+              Discard
+            </Button>
+            <Button
+              kind="primary"
+              onClick={() => {
+                add(
+                  "sessions",
+                  {
+                    title: w.preset.title,
+                    date: TODAY,
+                    minutes: Math.round(elapsed / 6) / 10,
+                    sets: logged,
+                    presetSnapshot: structuredClone(w.preset),
+                  },
+                  "Workout saved · local streak and achievements updated",
+                  "/lifestyle/streaks",
+                );
+                setActiveWorkout(null);
+                setConfirm(false);
+              }}
+            >
+              Save session
+            </Button>
+          </div>
+        </Modal>
+      )}
+    </section>
+  );
+}
+function Workouts({ presetsOnly = false }) {
+  const { data, activeWorkout, setActiveWorkout, add, update } = useStore();
+  const [edit, setEdit] = useState(null);
+  const [creating, setCreating] = useState(false);
+  const [tab, setTab] = useState("Planned");
+  const navigate = useNavigate();
+  return (
+    <>
+      <PageTitle
+        title={presetsOnly ? "Workout Presets" : "Workouts"}
+        description={
+          presetsOnly
+            ? "Your familiar routines, ready when you are."
+            : "A little movement goes a long way."
+        }
+      >
+        <Button kind="primary" icon={Plus} onClick={() => setCreating(true)}>
+          New preset
+        </Button>
+      </PageTitle>
+      {activeWorkout && !presetsOnly && <ActiveWorkout />}
+      {!presetsOnly && (
+        <Segments
+          items={["Planned", "Completed"]}
+          value={tab}
+          onChange={setTab}
+        />
+      )}
+      {presetsOnly || tab === "Planned" ? (
+        <div className="pw-workout-list">
+          {data.presets
+            .filter((p) => !p.archived)
+            .map((p) => (
+              <section className="pw-workout-preset" key={p.id}>
+                <div className="pw-workout-preset-main">
+                  <div className="pw-workout-line-icon">
+                    <Dumbbell size={29} />
+                  </div>
+                  <div>
+                    <h2>{p.title}</h2>
+                    <p>
+                      {p.duration} min · {p.exercises.length} exercises ·{" "}
+                      {p.equipment}
+                    </p>
+                    <div className="pw-preset-exercises">
+                      {p.exercises.map((e) => (
+                        <span key={e.name}>{e.name}</span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <div className="pw-row-wrap">
+                  <Button
+                    kind="primary"
+                    icon={Play}
+                    disabled={!!activeWorkout}
+                    onClick={() => {
+                      setActiveWorkout({
+                        preset: structuredClone(p),
+                        startedAt: Date.now(),
+                        pausedMs: 0,
+                        sets: {},
+                      });
+                      if (presetsOnly) navigate("/lifestyle/workouts");
+                    }}
+                  >
+                    Start workout
+                  </Button>
+                  <Button onClick={() => setEdit(p)}>Edit</Button>
+                  <IconButton
+                    label={`Duplicate ${p.title}`}
+                    onClick={() =>
+                      add(
+                        "presets",
+                        { ...p, id: uid(), title: p.title + " copy" },
+                        "Workout preset duplicated",
+                      )
+                    }
+                  >
+                    <Copy size={17} />
+                  </IconButton>
+                  <IconButton
+                    label={`Archive ${p.title}`}
+                    onClick={() =>
+                      update(
+                        "presets",
+                        p.id,
+                        { archived: true },
+                        "Preset archived · session history preserved",
+                      )
+                    }
+                  >
+                    <Trash2 size={17} />
+                  </IconButton>
+                </div>
+              </section>
+            ))}
+        </div>
+      ) : (
+        <div className="pw-list-surface">
+          {data.sessions.map((s) => (
+            <div className="pw-setting-row" key={s.id}>
+              <div>
+                <strong>{s.title}</strong>
+                <p>
+                  {s.date} · {s.minutes} minutes
+                  {s.sets ? ` · ${s.sets} sets` : ""}
+                </p>
+              </div>
+              <Badge tone="teal">Completed</Badge>
+            </div>
+          ))}
+        </div>
+      )}
+      {(edit || creating) && (
+        <PresetForm
+          preset={edit}
+          onClose={() => {
+            setEdit(null);
+            setCreating(false);
+          }}
+        />
+      )}
+    </>
+  );
+}
+function MealForm({ meal, date, onClose }) {
+  const { add, update } = useStore();
+  const [form, setForm] = useState(
+    meal || {
+      date,
+      meal: "Breakfast",
+      name: "",
+      portion: "1 serving",
+      calories: "",
+      protein: "",
+      notes: "",
+    },
+  );
+  const set = (k, v) => setForm({ ...form, [k]: v });
+  return (
+    <Modal
+      title={meal ? "Edit meal" : "A little nourishment"}
+      onClose={onClose}
+    >
+      <form
+        className="pw-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const item = {
+            ...form,
+            calories: Number(form.calories),
+            protein: Number(form.protein),
+          };
+          if (meal)
+            update(
+              "meals",
+              meal.id,
+              item,
+              "Meal updated locally",
+              "/lifestyle/nutrition",
+            );
+          else
+            add(
+              "meals",
+              item,
+              "Meal saved on this device",
+              "/lifestyle/nutrition",
+            );
+          onClose();
+        }}
+      >
+        <Select
+          label="Meal"
+          options={["Breakfast", "Lunch", "Dinner", "Snack"]}
+          value={form.meal}
+          onChange={(e) => set("meal", e.target.value)}
+        />
+        <Field
+          label="Food name"
+          value={form.name}
+          onChange={(e) => set("name", e.target.value)}
+          required
+        />
+        <div className="pw-form-grid">
+          <Field
+            label="Date"
+            type="date"
+            value={form.date}
+            required
+            onChange={(e) => set("date", e.target.value)}
+          />
+          <Field
+            label="Portion"
+            value={form.portion}
+            onChange={(e) => set("portion", e.target.value)}
+            required
+          />
+          <Field
+            label="Calories (manually entered)"
+            type="number"
+            min="0"
+            max="20000"
+            value={form.calories}
+            onChange={(e) => set("calories", e.target.value)}
+            required
+          />
+          <Field
+            label="Protein (g, optional)"
+            type="number"
+            min="0"
+            max="1000"
+            value={form.protein}
+            onChange={(e) => set("protein", e.target.value)}
+          />
+        </div>
+        <Field label="Notes">
+          <textarea
+            rows="2"
+            value={form.notes}
+            onChange={(e) => set("notes", e.target.value)}
+          />
+        </Field>
+        <Field label="Meal photo (optional)">
+          <input
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={(e) => {
+              const f = e.target.files[0];
+              if (!f || f.size > 4 * 1024 * 1024) return;
+              const reader = new FileReader();
+              reader.onload = () => set("photo", reader.result);
+              reader.readAsDataURL(f);
+            }}
+          />
+        </Field>
+        {form.photo && (
+          <div className="pw-photo-preview">
+            <img src={form.photo} alt={form.name || "Meal photo"} />
+            <Button type="button" onClick={() => set("photo", undefined)}>
+              Remove photo
+            </Button>
+          </div>
+        )}
+        <p className="pw-muted">
+          Photos are for your diary. Calories are not inferred from images.
+        </p>
+        <div className="pw-form-actions">
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button kind="primary">Save meal</Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+function Nutrition() {
+  const { data, commit } = useStore();
+  const [date, setDate] = useState(TODAY);
+  const [edit, setEdit] = useState(null);
+  const [creating, setCreating] = useState(false);
+  const [target, setTarget] = useState(2000);
+  const rows = data.meals.filter((m) => m.date === date);
+  const total = rows.reduce((n, m) => n + Number(m.calories), 0);
+  const shift = (n) => {
+    const d = new Date(date + "T12:00");
+    d.setDate(d.getDate() + n);
+    setDate(d.toISOString().slice(0, 10));
+  };
+  return (
+    <>
+      <PageTitle
+        title="Nutrition"
+        description="A simple record of what nourishes your day."
+      >
+        <Button kind="primary" icon={Plus} onClick={() => setCreating(true)}>
+          Add meal
+        </Button>
+      </PageTitle>
+      <div className="pw-toolbar">
+        <div className="pw-row-wrap">
+          <IconButton label="Previous day" onClick={() => shift(-1)}>
+            <ChevronLeft size={18} />
+          </IconButton>
+          <input
+            aria-label="Diary date"
+            type="date"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+          />
+          <IconButton label="Next day" onClick={() => shift(1)}>
+            <ChevronRight size={18} />
+          </IconButton>
+          <Button onClick={() => setDate(TODAY)}>Today</Button>
+        </div>
+        <Badge>
+          {data.settings.offline
+            ? "Offline diary · on this device"
+            : "Saved on this device"}
+        </Badge>
+      </div>
+      <div className="pw-nutrition-summary">
+        <div>
+          <span>YOUR DAY SO FAR</span>
+          <strong>
+            {total.toLocaleString()} <small>kcal</small>
+          </strong>
+          <p>
+            {rows.reduce((n, m) => n + Number(m.protein || 0), 0)} g protein ·{" "}
+            {rows.length} entries
+          </p>
+        </div>
+        <div>
+          <Field
+            label="Personal reference (kcal)"
+            type="number"
+            value={target}
+            min="1"
+            max="20000"
+            onChange={(e) => setTarget(Math.max(1, Number(e.target.value)))}
+          />
+          <Progress
+            value={Math.min((total / target) * 100, 100)}
+            label="Diary reference"
+          />
+          <small>
+            Personal nutrition log for your daily reference.
+          </small>
+        </div>
+      </div>
+      <div className="pw-meal-groups">
+        {["Breakfast", "Lunch", "Dinner", "Snack"].map((group) => (
+          <section key={group}>
+            <div className="pw-row-between">
+              <h2>{group}</h2>
+              <span className="pw-muted">
+                {rows
+                  .filter((m) => m.meal === group)
+                  .reduce((n, m) => n + Number(m.calories), 0)}{" "}
+                kcal
+              </span>
+            </div>
+            {rows
+              .filter((m) => m.meal === group)
+              .map((m) => (
+                <div className="pw-meal-row" key={m.id}>
+                  {m.photo ? (
+                    <img src={m.photo} alt={m.name} />
+                  ) : (
+                    <Utensils size={22} />
+                  )}
+                  <button onClick={() => setEdit(m)}>
+                    <strong>{m.name}</strong>
+                    <p>
+                      {m.portion} · {m.protein || 0} g protein
+                    </p>
+                  </button>
+                  <strong>{m.calories} kcal</strong>
+                  <IconButton
+                    label={`Delete ${m.name}`}
+                    onClick={() =>
+                      commit(
+                        "Meal removed · Undo available",
+                        (d) => ({
+                          ...d,
+                          meals: d.meals.filter((x) => x.id !== m.id),
+                        }),
+                        "/lifestyle/nutrition",
+                      )
+                    }
+                  >
+                    <Trash2 size={16} />
+                  </IconButton>
+                </div>
+              ))}
+            {!rows.some((m) => m.meal === group) && (
+              <button
+                className="pw-empty-meal"
+                onClick={() => setCreating(true)}
+              >
+                <Plus size={16} /> Add something to your diary
+              </button>
+            )}
+          </section>
+        ))}
+      </div>
+      {(edit || creating) && (
+        <MealForm
+          meal={edit}
+          date={date}
+          onClose={() => {
+            setEdit(null);
+            setCreating(false);
+          }}
+        />
+      )}
+    </>
+  );
+}
+function Measurements() {
+  const { data, add, commit } = useStore();
+  const [units, setUnits] = useState("Metric");
+  const [creating, setCreating] = useState(false);
+  const [unchanged, setUnchanged] = useState(false);
+  const [form, setForm] = useState({ date: TODAY, weight: "", height: "" });
+  const latest = [...data.measurements].sort((a, b) =>
+    b.date.localeCompare(a.date),
+  )[0];
+  function save() {
+    const weight =
+      units === "Metric" ? Number(form.weight) : Number(form.weight) / 2.20462;
+    const height =
+      units === "Metric" ? Number(form.height) : Number(form.height) * 2.54;
+    add(
+      "measurements",
+      {
+        date: form.date,
+        weight: Math.round(weight * 100) / 100,
+        height: Math.round(height * 100) / 100,
+      },
+      "Height and weight recorded locally",
+      "/lifestyle/measurements",
+    );
+    setCreating(false);
+    setUnchanged(false);
+  }
+  return (
+    <>
+      <PageTitle
+        title="Measurements"
+        description="A simple check-in, at your own pace."
+      >
+        <Button
+          kind="primary"
+          icon={Plus}
+          onClick={() => {
+            setForm({
+              date: TODAY,
+              weight:
+                units === "Metric"
+                  ? latest.weight
+                  : (latest.weight * 2.20462).toFixed(1),
+              height:
+                units === "Metric"
+                  ? latest.height
+                  : (latest.height / 2.54).toFixed(1),
+            });
+            setCreating(true);
+          }}
+        >
+          Add check-in
+        </Button>
+      </PageTitle>
+      <div className="pw-toolbar">
+        <Segments
+          items={["Metric", "Imperial"]}
+          value={units}
+          onChange={setUnits}
+        />
+        <span className="pw-muted">Monthly review · Height and weight</span>
+      </div>
+      <div className="pw-measurement-current">
+        <section>
+          <span>Latest weight</span>
+          <strong>
+            {units === "Metric"
+              ? latest.weight
+              : (latest.weight * 2.20462).toFixed(1)}{" "}
+            <small>{units === "Metric" ? "kg" : "lb"}</small>
+          </strong>
+          <p>Recorded {latest.date}</p>
+        </section>
+        <section>
+          <span>Latest height</span>
+          <strong>
+            {units === "Metric"
+              ? latest.height
+              : (latest.height / 2.54).toFixed(1)}{" "}
+            <small>{units === "Metric" ? "cm" : "in"}</small>
+          </strong>
+          <p>No change is a valid check-in.</p>
+        </section>
+      </div>
+      <div className="pw-measurement-chart">
+        <h2>A little perspective</h2>
+        <div
+          className="pw-measurement-bars"
+          role="img"
+          aria-label="Weight history, in kilograms"
+        >
+          {data.measurements.map((m) => (
+            <div key={m.id}>
+              <span>{m.weight} kg</span>
+              <div
+                style={{
+                  height: `${Math.max(10, (m.weight / Math.max(...data.measurements.map((v) => v.weight))) * 120)}px`,
+                }}
+              />
+              <small>{m.date.slice(5)}</small>
+            </div>
+          ))}
+        </div>
+        <p className="pw-muted">
+          Weight in kg · Baseline 0 kg. Heights are recorded in the history
+          below.
+        </p>
+      </div>
+      <div className="pw-list-surface">
+        {[...data.measurements]
+          .sort((a, b) => b.date.localeCompare(a.date))
+          .map((m) => (
+            <div className="pw-setting-row" key={m.id}>
+              <strong>{m.date}</strong>
+              <span>
+                {units === "Metric"
+                  ? `${m.weight} kg · ${m.height} cm`
+                  : `${(m.weight * 2.20462).toFixed(1)} lb · ${(m.height / 2.54).toFixed(1)} in`}
+              </span>
+            </div>
+          ))}
+      </div>
+      <div className="pw-reminder-setting">
+        <Ruler size={20} />
+        <div>
+          <strong>Your monthly reminder</strong>
+          <p>
+            Review both height and weight. Visible in Calendar and
+            Notifications.
+          </p>
+        </div>
+        <select
+          aria-label="Monthly measurement reminder day"
+          value={data.settings.measurementDay}
+          onChange={(e) =>
+            commit(
+              "Measurement reminder updated",
+              (d) => ({
+                ...d,
+                settings: {
+                  ...d.settings,
+                  measurementDay: Number(e.target.value),
+                },
+              }),
+              "/plan/calendar",
+            )
+          }
+        >
+          {Array.from({ length: 28 }, (_, i) => (
+            <option key={i} value={i + 1}>
+              Day {i + 1}
+            </option>
+          ))}
+        </select>
+      </div>
+      {creating && (
+        <Modal
+          title={unchanged ? "Keep the same values?" : "A moment to check in"}
+          onClose={() => {
+            setCreating(false);
+            setUnchanged(false);
+          }}
+        >
+          {unchanged ? (
+            <>
+              <p>
+                Both values are unchanged. That’s a valid check-in. Would you
+                like to record them for this date?
+              </p>
+              <div className="pw-form-actions">
+                <Button onClick={() => setUnchanged(false)}>Edit values</Button>
+                <Button kind="primary" onClick={save}>
+                  Confirm unchanged
+                </Button>
+              </div>
+            </>
+          ) : (
+            <form
+              className="pw-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const w =
+                  units === "Metric"
+                    ? Number(form.weight)
+                    : Number(form.weight) / 2.20462;
+                const h =
+                  units === "Metric"
+                    ? Number(form.height)
+                    : Number(form.height) * 2.54;
+                if (
+                  Math.abs(w - latest.weight) < 0.1 &&
+                  Math.abs(h - latest.height) < 0.1
+                )
+                  setUnchanged(true);
+                else save();
+              }}
+            >
+              <Field
+                label="Date"
+                type="date"
+                value={form.date}
+                onChange={(e) => setForm({ ...form, date: e.target.value })}
+                required
+              />
+              <Field
+                label={`Weight (${units === "Metric" ? "kg" : "lb"})`}
+                type="number"
+                min="1"
+                max="1400"
+                step="0.1"
+                value={form.weight}
+                onChange={(e) => setForm({ ...form, weight: e.target.value })}
+                required
+              />
+              <Field
+                label={`Height (${units === "Metric" ? "cm" : "in"})`}
+                type="number"
+                min="1"
+                max="300"
+                step="0.1"
+                value={form.height}
+                onChange={(e) => setForm({ ...form, height: e.target.value })}
+                required
+              />
+              <Button kind="primary">Save check-in</Button>
+            </form>
+          )}
+        </Modal>
+      )}
+    </>
+  );
+}
+function Streaks() {
+  const { data, commit } = useStore();
+  const { current, best } = calculateStreak(
+    data.sessions,
+    data.settings.trainingDays,
+  );
+  const [preview, setPreview] = useState(null);
+  const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  return (
+    <>
+      <PageTitle
+        title="Streaks"
+        description="Consistency includes taking a rest."
+      />
+      <div className="pw-streak-intro">
+        <Mascot
+          path="badi/poses/badi_pose_success_01.png"
+          alt="Original Badi celebrating your progress"
+        />
+        <div>
+          <h2>
+            {current
+              ? `${current} training days, one at a time.`
+              : "A fresh start is always welcome."}
+          </h2>
+          <p>
+            Best streak: {best} training days. Planned rest days preserve your
+            streak without adding to it.
+          </p>
+        </div>
+      </div>
+      <h2>This week</h2>
+      <div className="pw-week-activity">
+        {days.map((day, i) => {
+          const date = `2026-11-${16 + i}`;
+          const done = data.sessions.some((s) => s.date === date);
+          const training = data.settings.trainingDays.includes(day);
+          return (
+            <div key={day} className={done ? "done" : !training ? "rest" : ""}>
+              <span>{day}</span>
+              <strong>
+                {done ? <Check size={22} /> : !training ? "Rest" : 16 + i}
+              </strong>
+              <small>
+                {done ? "Completed" : training ? "Training" : "Planned rest"}
+              </small>
+            </div>
+          );
+        })}
+      </div>
+      <section className="pw-list-surface pw-streak-settings">
+        <h2>Your rhythm</h2>
+        <p>
+          At most one qualifying completion per scheduled date counts. Missing a
+          training day resets the current streak; rest days preserve it.
+        </p>
+        <div className="pw-day-choices">
+          {days.map((day) => (
+            <button
+              aria-pressed={data.settings.trainingDays.includes(day)}
+              key={day}
+              onClick={() =>
+                setPreview(
+                  data.settings.trainingDays.includes(day)
+                    ? data.settings.trainingDays.filter((d) => d !== day)
+                    : [...data.settings.trainingDays, day],
+                )
+              }
+            >
+              {day}
+            </button>
+          ))}
+        </div>
+        <h3>Session history</h3>
+        {[...data.sessions].reverse().map((s) => (
+          <div className="pw-setting-row" key={s.id}>
+            <div>
+              <strong>{s.title}</strong>
+              <p>
+                {s.date} · {s.minutes} min
+              </p>
+            </div>
+            <Badge>
+              {data.settings.trainingDays.includes(
+                new Date(s.date + "T12:00").toLocaleDateString("en-US", {
+                  weekday: "short",
+                }),
+              )
+                ? "Training day"
+                : "Extra workout"}
+            </Badge>
+          </div>
+        ))}
+      </section>
+      {preview && (
+        <Modal title="Update your training rhythm" onClose={() => setPreview(null)}>
+          <p>
+            Future training days: {preview.join(", ") || "None"}. Historical
+            logs stay unchanged.
+          </p>
+          <p>
+            Your displayed streak is recalculated from your session dates and
+            selected training schedule.
+          </p>
+          <div className="pw-form-actions">
+            <Button onClick={() => setPreview(null)}>Cancel</Button>
+            <Button
+              kind="primary"
+              onClick={() => {
+                commit(
+                  "Training schedule updated locally",
+                  (d) => ({
+                    ...d,
+                    settings: { ...d.settings, trainingDays: preview },
+                  }),
+                  "/lifestyle/streaks",
+                );
+                setPreview(null);
+              }}
+            >
+              Apply schedule
+            </Button>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+function Overview() {
+  const { data, setAssistant, setActiveWorkout, activeWorkout } = useStore();
+  const navigate = useNavigate();
+  const total = data.meals
+    .filter((m) => m.date === TODAY)
+    .reduce((n, m) => n + Number(m.calories), 0);
+  return (
+    <>
+      <PageTitle
+        title="Lifestyle"
+        description="Small ways to feel a little more like yourself."
+      />
+      <div className="pw-lifestyle-welcome">
+        <div>
+          <h2>A little care goes a long way.</h2>
+          <p>
+            Make space for movement, nourishment and the occasional well-earned
+            pause.
+          </p>
+          <Button kind="primary" onClick={() => setAssistant("badi")}>
+            Check in with Badi <ArrowRight size={16} />
+          </Button>
+        </div>
+        <Mascot
+          path="badi/costumes/badi_costume_home-workout_01.png"
+          alt="Original Badi, your lifestyle companion"
+        />
+      </div>
+      <div className="pw-lifestyle-next">
+        <section>
+          <span className="pw-section-label">YOUR NEXT WORKOUT</span>
+          <h2>
+            {activeWorkout
+              ? "Your session is ready to resume."
+              : "Home Workout"}
+          </h2>
+          <p>20 min · No equipment · At your pace</p>
+          <Button
+            icon={Play}
+            onClick={() => {
+              if (!activeWorkout)
+                setActiveWorkout({
+                  preset: structuredClone(data.presets[0]),
+                  startedAt: Date.now(),
+                  pausedMs: 0,
+                  sets: {},
+                });
+              navigate("/lifestyle/workouts");
+            }}
+          >
+            {activeWorkout ? "Resume session" : "Start workout"}
+          </Button>
+        </section>
+        <section>
+          <span className="pw-section-label">TODAY’S DIARY</span>
+          <h2>
+            {total.toLocaleString()} <small>kcal recorded</small>
+          </h2>
+          <p>A simple record of your meals, without the guesswork.</p>
+          <Button onClick={() => navigate("/lifestyle/nutrition")}>
+            Open meal diary <ArrowRight size={15} />
+          </Button>
+        </section>
+      </div>
+      <button
+        className="pw-checkin-link"
+        onClick={() => navigate("/lifestyle/measurements")}
+      >
+        <Ruler size={21} />
+        <div>
+          <strong>A monthly moment to check in.</strong>
+          <p>Review your height and weight, even if nothing has changed.</p>
+        </div>
+        <ArrowRight size={19} />
+      </button>
+      <button
+        className="pw-checkin-link"
+        onClick={() => navigate("/lifestyle/streaks")}
+      >
+        <Flame size={21} />
+        <div>
+          <strong>A rhythm that works for you.</strong>
+          <p>
+            {data.sessions.length} sessions logged · Planned rest days count as
+            rest.
+          </p>
+        </div>
+        <ArrowRight size={19} />
+      </button>
+    </>
+  );
+}
+export default function Lifestyle() {
+  const { view } = useParams();
+  return view === "workouts" ? (
+    <Workouts />
+  ) : view === "workout-presets" ? (
+    <Workouts presetsOnly />
+  ) : view === "nutrition" ? (
+    <Nutrition />
+  ) : view === "measurements" ? (
+    <Measurements />
+  ) : view === "streaks" ? (
+    <Streaks />
+  ) : (
+    <Overview />
+  );
+}

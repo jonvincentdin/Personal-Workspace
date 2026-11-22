@@ -1,0 +1,17 @@
+{
+  "fps": 25,
+  "splash_seconds": 3,
+  "helper_loop_seconds": 2,
+  "technique": "2D cutout compositing: entrance translation, pose crossfades, gentle rocking and settle; original PNG artwork unchanged.",
+  "alpha": "WebP has full alpha; GIF has palette transparency; MP4 previews have a fixed light or dark background.",
+  "files": [
+    "animations/splash-screen/max-badi_splash_intro_desktop_01.webp",
+    "animations/splash-screen/max-badi_splash_intro_desktop_01.gif",
+    "animations/splash-screen/max-badi_splash_intro_mobile_01.webp",
+    "animations/splash-screen/max-badi_splash_intro_mobile_01.gif",
+    "animations/helper-loops/max_helper_idle_loop_01.webp",
+    "animations/helper-loops/max_helper_idle_loop_01.gif",
+    "animations/helper-loops/badi_helper_idle_loop_01.webp",
+    "animations/helper-loops/badi_helper_idle_loop_01.gif"
+  ]
+}
