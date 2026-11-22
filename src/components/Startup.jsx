@@ -113,6 +113,12 @@ export default function Startup({
       }, 0);
       return () => clearTimeout(id);
     }
+    if (step === "pin-setup" && authReady && pinConfigured) {
+      const id = setTimeout(() => {
+        setStep("pin-unlock");
+      }, 0);
+      return () => clearTimeout(id);
+    }
   }, [step, splashDone, authReady, pinConfigured, resetToken]);
 
   useEffect(() => {
@@ -154,12 +160,22 @@ export default function Startup({
           setSubmitting(true);
           try {
             await api.setupPin(next);
-          } catch {
-            // Offline fallback
+          } catch (err) {
+            if (err.code === "PIN_ALREADY_CONFIGURED") {
+              setSubmitting(false);
+              setPinConfigured(true);
+              changeStep("pin-unlock");
+              setError(
+                "Your permanent PIN is already set. Enter your existing PIN or use Forgot PIN to reset it.",
+              );
+              return;
+            }
+            // Offline fallback: save locally so Store syncs it to Neon when server connects
           } finally {
             setSubmitting(false);
           }
           localStorage.setItem("pw-pin-hash", "configured");
+          localStorage.setItem("pw-pin-code", next);
           pinRef.current = next;
           pending.current = "";
           setPinConfigured(true);
@@ -178,6 +194,7 @@ export default function Startup({
           try {
             await api.resetPinWithToken({ token: resetToken, pin: next });
             localStorage.setItem("pw-pin-hash", "configured");
+            localStorage.setItem("pw-pin-code", next);
             pinRef.current = next;
             pending.current = "";
             setPinConfigured(true);
@@ -202,6 +219,8 @@ export default function Startup({
         setSubmitting(true);
         try {
           await api.verifyPin(next);
+          localStorage.setItem("pw-pin-hash", "configured");
+          localStorage.setItem("pw-pin-code", next);
           pinRef.current = next;
           setPinVerified(true);
           setCode("");
@@ -223,8 +242,12 @@ export default function Startup({
           }
         }
 
-        // Offline fallback check
-        if (pinRef.current && next === pinRef.current) {
+        // Offline fallback check against permanent stored PIN across browser sessions
+        const savedLocalPin =
+          pinRef.current || localStorage.getItem("pw-pin-code");
+        if (savedLocalPin && next === savedLocalPin) {
+          pinRef.current = next;
+          setPinVerified(true);
           setCode("");
           onEnter();
         } else {

@@ -46,7 +46,7 @@ export async function runSeed() {
   try {
     await client.query("BEGIN");
 
-    // Remove any previously seeded sample records and reset PIN locks so workspace starts clean
+    // Reset only isolated test accounts; NEVER delete or overwrite the real owner ('user-jon') or their permanent PIN in app_locks
     for (const table of [
       "app_locks",
       "tasks",
@@ -65,7 +65,7 @@ export async function runSeed() {
       "user_achievements",
     ]) {
       await client.query(
-        `DELETE FROM ${table} WHERE user_id IN ('user-jon', 'user-alex')`,
+        `DELETE FROM ${table} WHERE user_id IN ('user-test-a', 'user-test-b', 'user-alex')`,
       );
     }
 
@@ -139,8 +139,20 @@ export async function runSeed() {
     );
     await seedUserWorkspace(client, "user-alex", initialData);
 
+    const testAPass = hashSecret("personal-space-2026");
+    await client.query(
+      `INSERT INTO users (id, email, display_name, bio, password_hash, timezone, theme, quiet_mode, email_verified_at)
+       VALUES ('user-test-a', 'test-a@example.com', 'Test Owner A', 'Isolated test user A.', $1, 'Asia/Manila', 'light', FALSE, NOW())
+       ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email, password_hash = EXCLUDED.password_hash`,
+      [testAPass],
+    );
+    await seedUserWorkspace(client, "user-test-a", initialData);
+
     await client.query("COMMIT");
-    return { usersSeeded: ["jonvincent.din@gmail.com", "alex@example.com"], sampleDataRemoved: true };
+    return {
+      usersSeeded: ["jonvincent.din@gmail.com", "test-a@example.com", "alex@example.com"],
+      sampleDataRemoved: true,
+    };
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     throw err;
