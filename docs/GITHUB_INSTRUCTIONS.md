@@ -2,7 +2,7 @@
 
 ## Contributors
 - Do not include AI as a contributor, author, or co-author.
-- Use **Kyle Angelo C. Castro** as the contributor and commit author.
+- Use **Jon Vincent Din** (`jonvincentdin`, `jonvincent.din@gmail.com`) as the contributor and commit author.
 
 ## Commits
 - Commit message naming convention: `<content-type>: <short description>`
