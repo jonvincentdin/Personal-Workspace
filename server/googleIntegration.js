@@ -12,8 +12,26 @@ const serverEnvPath = path.resolve(__dirname, ".env");
 
 export function reloadEnv() {
   const prevNodeEnv = process.env.NODE_ENV;
-  dotenv.config({ path: serverEnvPath, override: true, quiet: true });
-  dotenv.config({ path: rootEnvPath, override: true, quiet: true });
+  const rootParsed = fs.existsSync(rootEnvPath)
+    ? dotenv.parse(fs.readFileSync(rootEnvPath, "utf8"))
+    : {};
+  const serverParsed = fs.existsSync(serverEnvPath)
+    ? dotenv.parse(fs.readFileSync(serverEnvPath, "utf8"))
+    : {};
+
+  const allKeys = new Set([
+    ...Object.keys(rootParsed),
+    ...Object.keys(serverParsed),
+  ]);
+  for (const key of allKeys) {
+    const serverVal = (serverParsed[key] ?? "").trim();
+    const rootVal = (rootParsed[key] ?? "").trim();
+    const chosen = serverVal !== "" ? serverVal : rootVal;
+    if (chosen !== "" || !(key in process.env)) {
+      process.env[key] = chosen;
+    }
+  }
+
   if (prevNodeEnv === "test" || process.env.VITEST) {
     process.env.NODE_ENV = "test";
   }
@@ -74,19 +92,26 @@ export function getAiConfig() {
   }
 
   const defaultModelByProvider = {
-    gemini: "gemini-2.5-flash",
+    gemini: "gemini-3.5-flash",
     openai: "gpt-4o-mini",
     groq: "llama-3.3-70b-versatile",
-    openrouter: "google/gemini-2.5-flash",
+    openrouter: "google/gemini-3.5-flash",
     anthropic: "claude-3-5-haiku-latest",
     ollama: process.env.OLLAMA_MODEL || "llama3.2",
   };
 
-  const model = (
+  let rawModel = (
     process.env.AI_MODEL ||
     defaultModelByProvider[provider] ||
-    "gemini-2.5-flash"
+    "gemini-3.5-flash"
   ).trim();
+  if (
+    provider === "gemini" &&
+    (rawModel === "gemini-2.5-flash" || rawModel === "gemini-3.8-flash")
+  ) {
+    rawModel = "gemini-3.5-flash";
+  }
+  const model = rawModel;
 
   const configured = Boolean(
     (apiKey && !apiKey.includes("<")) ||
@@ -183,31 +208,58 @@ export async function generateCompanionResponse({
   let rawText;
 
   if (cfg.provider === "gemini") {
-    const endpoint =
-      cfg.baseUrl ||
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: "user", parts: [{ text }] }],
-        generationConfig: {
-          temperature: 0.4,
-          responseMimeType: "application/json",
-        },
-      }),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(
+    const candidateModels = Array.from(
+      new Set([
+        cfg.model.replace(/^models\//, ""),
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-3.1-flash-lite",
+      ]),
+    );
+    let lastError = null;
+    for (const candidateModel of candidateModels) {
+      const endpoint =
+        cfg.baseUrl ||
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: "user", parts: [{ text }] }],
+          generationConfig: {
+            temperature: 0.4,
+            responseMimeType: "application/json",
+          },
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        rawText =
+          json?.candidates?.[0]?.content?.parts
+            ?.map((p) => p.text || "")
+            .join("") || "";
+        cfg.model = candidateModel;
+        lastError = null;
+        break;
+      }
+      lastError = new Error(
         json?.error?.message || `Gemini API error (${res.status})`,
       );
+      // Only stop retrying if the API key itself is invalid (400/401/403 key error)
+      if (
+        res.status === 401 ||
+        res.status === 403 ||
+        /API_KEY_INVALID|API key not valid/i.test(lastError.message)
+      ) {
+        break;
+      }
     }
-    rawText =
-      json?.candidates?.[0]?.content?.parts
-        ?.map((p) => p.text || "")
-        .join("") || "";
+    if (lastError) {
+      throw lastError;
+    }
   } else if (cfg.provider === "anthropic") {
     const endpoint = cfg.baseUrl || "https://api.anthropic.com/v1/messages";
     const res = await fetch(endpoint, {
