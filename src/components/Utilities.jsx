@@ -257,6 +257,7 @@ export function Settings({ onLock, onReplay }) {
     pendingSyncCount,
     pushToServer,
     providers,
+    fetchServerWorkspace,
     setAuthUser,
     setServerConnected,
   } = useStore();
@@ -267,6 +268,12 @@ export function Settings({ onLock, onReplay }) {
   const [sync, setSync] = useState(false);
   const [connect, setConnect] = useState(null);
   const [account, setAccount] = useState("");
+  const [googleModal, setGoogleModal] = useState(false);
+  const [googleForm, setGoogleForm] = useState({
+    clientId: "",
+    clientSecret: "",
+    redirectUri: "http://localhost:3001/api/v1/integrations/google/callback",
+  });
   const settings = data.settings;
 
   const setting = (key, value) =>
@@ -629,9 +636,28 @@ export function Settings({ onLock, onReplay }) {
                 Manage your connected workspace integrations and mailboxes.
               </p>
               <div className="pw-notice">
-                External integrations require server-side OAuth credentials (
-                <code>GOOGLE_CLIENT_ID</code> / <code>NOTION_CLIENT_ID</code>).
-                No third-party passwords are ever collected.
+                External integrations use Google OAuth 2.0 (
+                <code>GOOGLE_CLIENT_ID</code> / <code>GOOGLE_CLIENT_SECRET</code>
+                ). Callback URI:{" "}
+                <code>
+                  {providers.googleRedirectUri ||
+                    "http://localhost:3001/api/v1/integrations/google/callback"}
+                </code>
+              </div>
+              <div className="pw-setting-row">
+                <div>
+                  <strong>Google OAuth 2.0 Credentials</strong>
+                  <p>
+                    {providers.googleOAuthConfigured
+                      ? `Configured (${providers.googleClientIdPreview || "Ready"}) · Ready for Gmail & Google Drive OAuth`
+                      : "Not configured yet · Paste your Google Cloud Client ID & Secret here or in .env"}
+                  </p>
+                </div>
+                <Button kind="primary" onClick={() => setGoogleModal(true)}>
+                  {providers.googleOAuthConfigured
+                    ? "Update Google OAuth"
+                    : "Configure Google OAuth"}
+                </Button>
               </div>
               {[
                 [
@@ -679,13 +705,14 @@ export function Settings({ onLock, onReplay }) {
                   </div>
                   <Button
                     disabled={settings.offline}
-                    onClick={() => {
-                      if (data.connections[key])
+                    onClick={async () => {
+                      if (data.connections[key]) {
+                        await api.disconnectIntegration(key).catch(() => {});
                         commit("Connection removed", (d) => ({
                           ...d,
                           connections: { ...d.connections, [key]: false },
                         }));
-                      else setConnect(key);
+                      } else setConnect(key);
                     }}
                   >
                     {data.connections[key] ? "Disconnect" : "Connect"}
@@ -1012,7 +1039,11 @@ export function Settings({ onLock, onReplay }) {
               kind="primary"
               onClick={async () => {
                 try {
-                  await api.connectIntegration(connect);
+                  const res = await api.connectIntegration(connect);
+                  if (res?.data?.authUrl) {
+                    window.location.href = res.data.authUrl;
+                    return;
+                  }
                   commit("Integration connected", (d) => ({
                     ...d,
                     connections: { ...d.connections, [connect]: true },
@@ -1023,9 +1054,76 @@ export function Settings({ onLock, onReplay }) {
                 setConnect(null);
               }}
             >
-              Verify OAuth configuration
+              Continue to OAuth
             </Button>
           </div>
+        </Modal>
+      )}
+      {googleModal && (
+        <Modal
+          title="Configure Google OAuth 2.0"
+          onClose={() => setGoogleModal(false)}
+          wide
+        >
+          <div className="pw-notice">
+            In Google Cloud Console → <strong>APIs & Services → Credentials</strong>,
+            create an <strong>OAuth 2.0 Client ID (Web application)</strong> and
+            add this Authorized redirect URI:
+            <br />
+            <code>http://localhost:3001/api/v1/integrations/google/callback</code>
+          </div>
+          <form
+            className="pw-form"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              try {
+                await api.saveGoogleConfig(googleForm);
+                await fetchServerWorkspace();
+                notify(
+                  "Google OAuth credentials saved to server .env! You can now connect Gmail and Google Drive.",
+                );
+                setGoogleModal(false);
+              } catch (err) {
+                notify(err.message);
+              }
+            }}
+          >
+            <Field
+              label="GOOGLE_CLIENT_ID"
+              value={googleForm.clientId}
+              onChange={(e) =>
+                setGoogleForm({ ...googleForm, clientId: e.target.value })
+              }
+              placeholder="1234567890-abcdefg.apps.googleusercontent.com"
+              required
+            />
+            <Field
+              label="GOOGLE_CLIENT_SECRET"
+              type="password"
+              value={googleForm.clientSecret}
+              onChange={(e) =>
+                setGoogleForm({ ...googleForm, clientSecret: e.target.value })
+              }
+              placeholder="GOCSPX-..."
+              required
+            />
+            <Field
+              label="GOOGLE_REDIRECT_URI"
+              value={googleForm.redirectUri}
+              onChange={(e) =>
+                setGoogleForm({ ...googleForm, redirectUri: e.target.value })
+              }
+              required
+            />
+            <div className="pw-form-actions">
+              <Button type="button" onClick={() => setGoogleModal(false)}>
+                Cancel
+              </Button>
+              <Button kind="primary" type="submit">
+                Save Google OAuth configuration
+              </Button>
+            </div>
+          </form>
         </Modal>
       )}
     </>

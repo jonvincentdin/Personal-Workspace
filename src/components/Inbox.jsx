@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useParams } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
 import {
   Mail,
   ArrowLeft,
@@ -25,11 +25,13 @@ import {
 
 export default function Inbox() {
   const { view } = useParams();
-  const { data, commit, notify, providers } = useStore();
+  const navigate = useNavigate();
+  const { data, commit, notify, providers, serverConnected } = useStore();
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState(null);
   const [attachment, setAttachment] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [liveMessages, setLiveMessages] = useState([]);
 
   const account = view?.startsWith("gmail-account-")
     ? Number(view.split("-").at(-1))
@@ -40,7 +42,25 @@ export default function Inbox() {
         ([k, v]) => k.startsWith("gmail") && v,
       );
 
-  const rows = emails.filter(
+  const loadMessages = useCallback(async () => {
+    if (!serverConnected || data.settings.offline || !connected) return;
+    try {
+      setLoading(true);
+      const res = await api.getMailMessages();
+      setLiveMessages(res.data || []);
+    } catch {
+      // Keep cached
+    } finally {
+      setLoading(false);
+    }
+  }, [serverConnected, data.settings.offline, connected]);
+
+  useEffect(() => {
+    loadMessages();
+  }, [loadMessages]);
+
+  const sourceMessages = liveMessages.length ? liveMessages : emails;
+  const rows = sourceMessages.filter(
     (m) =>
       (!account || m.account === account) &&
       (view !== "unread" || m.unread) &&
@@ -60,22 +80,20 @@ export default function Inbox() {
         ? "Attachments"
         : "All Inboxes";
 
-  function refresh() {
+  async function refresh() {
     if (data.settings.offline) {
       notify("Offline mode: only cached messages are available.");
       return;
     }
     if (!providers.googleOAuthConfigured) {
       notify(
-        "Gmail OAuth (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) is not configured on the server.",
+        "Google OAuth is not configured yet. Opening Settings → Connected Apps.",
       );
+      navigate("/settings");
       return;
     }
-    setLoading(true);
-    setTimeout(() => {
-      setLoading(false);
-      notify("Inbox refreshed");
-    }, 450);
+    await loadMessages();
+    notify("Inbox refreshed from Gmail API");
   }
 
   return (
@@ -123,6 +141,9 @@ export default function Inbox() {
           <Button
             onClick={async () => {
               if (connected) {
+                await api
+                  .disconnectIntegration("gmail" + account)
+                  .catch(() => {});
                 commit("Account disconnected", (d) => ({
                   ...d,
                   connections: {
@@ -134,7 +155,11 @@ export default function Inbox() {
                 return;
               }
               try {
-                await api.connectIntegration("gmail" + account);
+                const res = await api.connectIntegration("gmail" + account);
+                if (res?.data?.authUrl) {
+                  window.location.href = res.data.authUrl;
+                  return;
+                }
                 commit("Account connected", (d) => ({
                   ...d,
                   connections: {

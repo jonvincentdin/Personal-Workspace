@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { query, withTransaction } from "../db/pool.js";
 import { TODAY } from "../src/data/fixtures.js";
+import { getGoogleConfig } from "./googleIntegration.js";
 
 export function mapTaskRow(r) {
   return {
@@ -198,10 +199,13 @@ export function mapNotificationRow(r) {
 }
 
 export function getProviderConfigStatus() {
+  const google = getGoogleConfig();
   return {
-    googleOAuthConfigured: Boolean(
-      process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET,
-    ),
+    googleOAuthConfigured: google.configured,
+    googleRedirectUri: google.redirectUri,
+    googleClientIdPreview: google.configured
+      ? `${google.clientId.slice(0, 14)}…`
+      : "",
     notionOAuthConfigured: Boolean(
       process.env.NOTION_CLIENT_ID && process.env.NOTION_CLIENT_SECRET,
     ),

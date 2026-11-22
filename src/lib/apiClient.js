@@ -76,6 +76,12 @@ export const api = {
 
   connectIntegration: (provider) =>
     apiRequest(`/integrations/${provider}/connect`, { method: "POST" }),
+  disconnectIntegration: (provider) =>
+    apiRequest(`/integrations/${provider}`, { method: "DELETE" }),
+  saveGoogleConfig: (payload) =>
+    apiRequest("/integrations/google/config", { method: "POST", body: payload }),
+  getMailMessages: () => apiRequest("/mail/messages"),
+  getDriveFiles: () => apiRequest("/drive/files"),
   uploadFile: (payload) =>
     apiRequest("/files", { method: "POST", body: payload }),
 };

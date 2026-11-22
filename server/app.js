@@ -28,6 +28,14 @@ import {
   mapMealRow,
   mapMeasurementRow,
 } from "./workspaceRepository.js";
+import {
+  createGoogleAuthUrl,
+  consumeOAuthState,
+  exchangeGoogleCodeForTokens,
+  saveGoogleCredentialsToEnv,
+  fetchGmailMessagesForUser,
+  fetchGoogleDriveFilesForUser,
+} from "./googleIntegration.js";
 import { initialData, TODAY } from "../src/data/fixtures.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2319,7 +2327,7 @@ export function createApp() {
   );
 
   // ============================================================================
-  // EXTERNAL INTEGRATIONS (Honest OAuth Boundary)
+  // EXTERNAL INTEGRATIONS (Google OAuth 2.0, Gmail Read-Only, Google Drive)
   // ============================================================================
 
   app.get("/api/v1/integrations/status", requireAuth, async (req, res) => {
@@ -2336,36 +2344,178 @@ export function createApp() {
     });
   });
 
+  // Save Google OAuth Client ID and Client Secret directly to server .env files
+  app.post("/api/v1/integrations/google/config", requireAuth, async (req, res) => {
+    try {
+      const clientId = String(req.body?.clientId || "").trim();
+      const clientSecret = String(req.body?.clientSecret || "").trim();
+      const redirectUri = String(
+        req.body?.redirectUri ||
+          "http://localhost:3001/api/v1/integrations/google/callback",
+      ).trim();
+
+      if (!clientId || !clientSecret) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "Both Google OAuth Client ID and Client Secret are required.",
+        );
+      }
+      saveGoogleCredentialsToEnv({ clientId, clientSecret, redirectUri });
+      return res.json({
+        data: {
+          configured: true,
+          providers: getProviderConfigStatus(),
+        },
+      });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
   app.post(
     "/api/v1/integrations/:provider/connect",
     requireAuth,
     async (req, res) => {
-      const provider = req.params.provider;
-      const providers = getProviderConfigStatus();
-      if (
-        (provider.startsWith("gmail") || provider === "drive") &&
-        !providers.googleOAuthConfigured
-      ) {
-        return res.status(503).json({
-          error: {
-            code: "OAUTH_NOT_CONFIGURED",
-            message:
-              "Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured on the server. Displaying clearly labeled sample/local data only.",
-          },
-        });
+      try {
+        const provider = req.params.provider;
+        const providers = getProviderConfigStatus();
+        if (provider.startsWith("gmail") || provider === "drive") {
+          if (!providers.googleOAuthConfigured) {
+            return res.status(503).json({
+              error: {
+                code: "OAUTH_NOT_CONFIGURED",
+                message:
+                  "Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured yet. Click 'Configure Google OAuth' in Settings -> Connected Apps or add them to .env.",
+              },
+            });
+          }
+          const authUrl = createGoogleAuthUrl({
+            userId: req.userId,
+            accountKey: provider,
+          });
+          return res.json({
+            data: {
+              provider,
+              authUrl,
+            },
+          });
+        }
+        if (provider === "notion" && !providers.notionOAuthConfigured) {
+          return res.status(503).json({
+            error: {
+              code: "OAUTH_NOT_CONFIGURED",
+              message:
+                "Notion OAuth credentials (NOTION_CLIENT_ID / NOTION_CLIENT_SECRET) are not configured on the server.",
+            },
+          });
+        }
+        return res.json({ data: { connected: true, provider } });
+      } catch (err) {
+        return sendError(res, 500, "INTERNAL_ERROR", err.message);
       }
-      if (provider === "notion" && !providers.notionOAuthConfigured) {
-        return res.status(503).json({
-          error: {
-            code: "OAUTH_NOT_CONFIGURED",
-            message:
-              "Notion OAuth credentials (NOTION_CLIENT_ID / NOTION_CLIENT_SECRET) are not configured on the server.",
-          },
-        });
-      }
-      return res.json({ data: { connected: true, provider } });
     },
   );
+
+  app.delete(
+    "/api/v1/integrations/:provider",
+    requireAuth,
+    async (req, res) => {
+      const accountKey = req.params.provider;
+      await query(
+        "DELETE FROM connected_accounts WHERE user_id = $1 AND account_key = $2",
+        [req.userId, accountKey],
+      );
+      return res.json({ data: { disconnected: true, provider: accountKey } });
+    },
+  );
+
+  // Google OAuth 2.0 Callback
+  app.get("/api/v1/integrations/google/callback", async (req, res) => {
+    try {
+      const { code, state, error } = req.query;
+      const frontendOrigin =
+        process.env.FRONTEND_ORIGIN || "http://localhost:5173";
+
+      if (error) {
+        return res.redirect(
+          `${frontendOrigin}/#/settings?oauth_error=${encodeURIComponent(String(error))}`,
+        );
+      }
+      const stateData = consumeOAuthState(String(state || ""));
+      if (!stateData || !code) {
+        return res.redirect(
+          `${frontendOrigin}/#/settings?oauth_error=invalid_or_expired_state`,
+        );
+      }
+
+      const { tokens, profile } = await exchangeGoogleCodeForTokens(
+        String(code),
+      );
+      const isDrive = stateData.accountKey === "drive";
+      const expiresAt = new Date(
+        Date.now() + Number(tokens.expires_in || 3600) * 1000,
+      );
+
+      await query(
+        `INSERT INTO connected_accounts (
+          id, user_id, provider, account_key, account_label, account_email,
+          scopes, status, token_encrypted, last_refresh_at, expires_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,'connected',$8,NOW(),$9,NOW())
+        ON CONFLICT (user_id, account_key) DO UPDATE SET
+          account_email = EXCLUDED.account_email,
+          scopes = EXCLUDED.scopes,
+          status = 'connected',
+          token_encrypted = EXCLUDED.token_encrypted,
+          last_refresh_at = NOW(),
+          expires_at = EXCLUDED.expires_at,
+          updated_at = NOW()`,
+        [
+          crypto.randomUUID(),
+          stateData.userId,
+          isDrive ? "google_drive" : "gmail",
+          stateData.accountKey,
+          profile.name || stateData.accountKey,
+          profile.email || "",
+          stateData.scopes,
+          encryptVaultValue(JSON.stringify(tokens)),
+          expiresAt,
+        ],
+      );
+
+      const targetHash = isDrive
+        ? "/workspace/google-drive"
+        : "/inbox/all-inboxes";
+      return res.redirect(`${frontendOrigin}/#${targetHash}`);
+    } catch (err) {
+      const frontendOrigin =
+        process.env.FRONTEND_ORIGIN || "http://localhost:5173";
+      return res.redirect(
+        `${frontendOrigin}/#/settings?oauth_error=${encodeURIComponent(err.message)}`,
+      );
+    }
+  });
+
+  // Live Gmail Read-Only Threads & Messages
+  app.get("/api/v1/mail/messages", requireAuth, async (req, res) => {
+    try {
+      const messages = await fetchGmailMessagesForUser(req.userId);
+      return res.json({ data: messages });
+    } catch (err) {
+      return sendError(res, 500, "GMAIL_FETCH_ERROR", err.message);
+    }
+  });
+
+  // Live Google Drive Files
+  app.get("/api/v1/drive/files", requireAuth, async (req, res) => {
+    try {
+      const files = await fetchGoogleDriveFilesForUser(req.userId);
+      return res.json({ data: files });
+    } catch (err) {
+      return sendError(res, 500, "DRIVE_FETCH_ERROR", err.message);
+    }
+  });
 
   return app;
 }
