@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { X, Send, ArrowRight, Check, RotateCcw, RefreshCw } from "lucide-react";
 import { useStore } from "./Store";
 import { TODAY, uid } from "../data/fixtures";
+import { api } from "../lib/apiClient";
 import { Button, IconButton, Badge, Field, Select, Mascot } from "./ui";
 
 export default function Assistant() {
@@ -10,11 +11,13 @@ export default function Assistant() {
     assistant,
     setAssistant,
     data,
+    setData,
     commit,
     undo,
     activeWorkout,
     setActiveWorkout,
     notify,
+    serverConnected,
   } = useStore();
   const navigate = useNavigate();
   const [text, setText] = useState("");
@@ -31,27 +34,52 @@ export default function Assistant() {
   if (!assistant) return null;
   const dog = assistant;
   const name = dog === "badi" ? "Badi" : "Max";
-  function request(value) {
+
+  async function request(value) {
     if (!value.trim() || thinking) return;
     setMessages((m) => [...m, { role: "user", text: value }]);
     setText("");
     setProposal(null);
     setResult(null);
     setThinking(true);
+
+    if (serverConnected && !data.settings.offline) {
+      try {
+        const res = await api.proposeAssistantAction({
+          text: value,
+          companion: dog,
+        });
+        setThinking(false);
+        setMessages((m) => [
+          ...m,
+          { role: "assistant", text: res.data.reply },
+        ]);
+        if (res.data.proposal) {
+          setProposal(res.data.proposal);
+        }
+        return;
+      } catch {
+        // Fallback to local deterministic parser
+      }
+    }
+
     timeout.current = setTimeout(() => {
       setThinking(false);
       if (/workout|exercise|badi/i.test(value)) {
+        const firstPreset = data.presets.find((p) => !p.archived);
         setMessages((m) => [
           ...m,
           {
             role: "assistant",
-            text: "Let’s make a little time for movement. Here’s your saved workout. Review it before we start.",
+            text: firstPreset
+              ? "Let’s make a little time for movement. Here’s your saved workout. Review it before we start."
+              : "You don’t have a saved workout preset yet. Confirm below to open Workout Presets and create one.",
           },
         ]);
         setProposal({
           type: "workout",
-          title: "Home Workout",
-          presetId: data.presets.find((p) => !p.archived)?.id,
+          title: firstPreset?.title || "Home Workout",
+          presetId: firstPreset?.id || "",
         });
       } else if (/japan|trip|goal|bucket/i.test(value)) {
         setMessages((m) => [
@@ -72,7 +100,7 @@ export default function Assistant() {
             "Learn everyday Japanese",
           ],
         });
-      } else if (/task|csit|review|weekday|study|recurr/i.test(value)) {
+      } else if (/task|csit|review|weekday|study|recurr|add/i.test(value)) {
         setMessages((m) => [
           ...m,
           {
@@ -97,10 +125,64 @@ export default function Assistant() {
             text: "I’m your workspace companion. Try “Add Review CSIT340 notes every weekday at 7 PM for 45 minutes”, “Help me plan a Japan trip”, or “Start my Home Workout”. You can always use the workspace controls, too.",
           },
         ]);
-    }, 650);
+    }, 350);
   }
-  function confirm() {
+
+  async function confirm() {
     const p = proposal;
+    if (p.type === "workout") {
+      if (activeWorkout) {
+        notify("A workout is already active. Finish or resume it first.");
+        return;
+      }
+      const preset = data.presets.find((item) => item.id === p.presetId);
+      if (!preset) {
+        notify("Create a workout preset first.");
+        navigate("/lifestyle/workout-presets");
+        setProposal(null);
+        return;
+      }
+      setActiveWorkout({
+        preset: structuredClone(preset),
+        startedAt: Date.now(),
+        pausedMs: 0,
+        sets: {},
+      });
+      notify("Badi started a workout session");
+      setResult({
+        title: "Your workout is ready",
+        path: "/lifestyle/workouts",
+        workout: true,
+        proposalId: p.id,
+      });
+    } else if (p.id && serverConnected && !data.settings.offline) {
+      try {
+        const res = await api.confirmAssistantAction(p.id, p);
+        if (res.data?.workspace) {
+          setData((prev) => ({ ...prev, ...res.data.workspace }));
+        }
+        setResult({
+          title:
+            p.type === "task"
+              ? "Task saved to Neon workspace"
+              : "Goal and linked task saved to Neon",
+          path: p.type === "task" ? "/plan/tasks" : "/goals/bucket-list",
+          proposalId: p.id,
+        });
+        setProposal(null);
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: "All set. Your change is saved to Neon and can be undone anytime.",
+          },
+        ]);
+        return;
+      } catch {
+        // Fallback to local commit below
+      }
+    }
+
     if (p.type === "task") {
       const task = {
         id: uid(),
@@ -113,11 +195,11 @@ export default function Assistant() {
         checklist: [],
       };
       commit(
-        "Max added a task to your local workspace",
+        "Max added a task to your workspace",
         (d) => ({ ...d, tasks: [...d.tasks, task] }),
         "/plan/tasks",
       );
-      setResult({ title: "Task added on this device", path: "/plan/tasks" });
+      setResult({ title: "Task added", path: "/plan/tasks" });
     } else if (p.type === "goal") {
       const goal = {
         id: uid(),
@@ -146,35 +228,13 @@ export default function Assistant() {
         goalId: goal.id,
       };
       commit(
-        "Max added a local goal and linked research task",
+        "Max added a goal and linked research task",
         (d) => ({ ...d, goals: [...d.goals, goal], tasks: [...d.tasks, task] }),
         "/goals/bucket-list",
       );
       setResult({
-        title: "Goal and linked task added locally",
+        title: "Goal and linked task added",
         path: "/goals/bucket-list",
-      });
-    } else {
-      if (activeWorkout) {
-        notify("A workout is already active. Finish or resume it first.");
-        return;
-      }
-      const preset = data.presets.find((item) => item.id === p.presetId);
-      if (!preset) {
-        notify("Choose an available preset first.");
-        return;
-      }
-      setActiveWorkout({
-        preset: structuredClone(preset),
-        startedAt: Date.now(),
-        pausedMs: 0,
-        sets: {},
-      });
-      notify("Badi started a local workout session");
-      setResult({
-        title: "Your workout is ready",
-        path: "/lifestyle/workouts",
-        workout: true,
       });
     }
     setProposal(null);
@@ -186,6 +246,7 @@ export default function Assistant() {
       },
     ]);
   }
+
   return (
     <aside className="pw-assistant" aria-label={`${name} companion`}>
       <header>
@@ -213,7 +274,7 @@ export default function Assistant() {
         </IconButton>
       </header>
       <div className="pw-assistant-meta">
-        <Badge>On-device companion</Badge>
+        <Badge>Assistant commands / suggested actions</Badge>
         <button
           onClick={() => {
             setAssistant(dog === "max" ? "badi" : "max");
@@ -227,14 +288,14 @@ export default function Assistant() {
       </div>
       <div className="pw-assistant-transcript">
         <div className="pw-assistant-greeting">
-          <h3>Hi, Jon. A little help?</h3>
+          <h3>Hi, {(data.profile.name || "Jon").split(" ")[0]}. A little help?</h3>
           <p>
             {dog === "badi"
               ? "We can start a workout, or make a little space for your wellbeing."
               : "Let’s turn a thought into a small, doable next step."}
           </p>
           <small>
-            Private on-device suggestions. Nothing leaves your workspace.
+            Deterministic command parser · Proposals require your confirmation.
           </small>
         </div>
         <div className="pw-quick-prompts">
@@ -362,19 +423,23 @@ export default function Assistant() {
             {proposal.type === "workout" && (
               <Select
                 label="Saved preset"
-                options={data.presets
-                  .filter((p) => !p.archived)
-                  .map((p) => ({
-                    value: p.id,
-                    label: `${p.title} · ${p.duration} min`,
-                  }))}
+                options={
+                  data.presets.filter((p) => !p.archived).length
+                    ? data.presets
+                        .filter((p) => !p.archived)
+                        .map((p) => ({
+                          value: p.id,
+                          label: `${p.title} · ${p.duration} min`,
+                        }))
+                    : [{ value: "", label: "No presets yet (open presets)" }]
+                }
                 value={proposal.presetId}
                 onChange={(e) =>
                   setProposal({ ...proposal, presetId: e.target.value })
                 }
               />
             )}
-            <p>Changes are saved locally to your workspace after confirmation.</p>
+            <p>Changes are persisted to your workspace after confirmation.</p>
             <div className="pw-row-wrap">
               <Button
                 onClick={() => {
@@ -418,15 +483,33 @@ export default function Assistant() {
               <Button
                 kind="text"
                 icon={RotateCcw}
-                onClick={() => {
-                  if (result.workout) setActiveWorkout(null);
-                  else undo();
+                onClick={async () => {
+                  if (result.workout) {
+                    setActiveWorkout(null);
+                  } else if (
+                    result.proposalId &&
+                    serverConnected &&
+                    !data.settings.offline
+                  ) {
+                    try {
+                      const res = await api.undoAssistantAction(
+                        result.proposalId,
+                      );
+                      if (res.data?.workspace) {
+                        setData((prev) => ({ ...prev, ...res.data.workspace }));
+                      }
+                    } catch {
+                      undo();
+                    }
+                  } else {
+                    undo();
+                  }
                   setResult(null);
                   setMessages((m) => [
                     ...m,
                     {
                       role: "assistant",
-                      text: "Undone. The local change has been removed.",
+                      text: "Undone. The change has been reversed.",
                     },
                   ]);
                 }}
@@ -469,7 +552,7 @@ export default function Assistant() {
           <Send size={18} />
         </IconButton>
         <small>
-          On-device companion · Actions require your confirmation
+          Deterministic companion · Actions require your confirmation
         </small>
       </form>
     </aside>

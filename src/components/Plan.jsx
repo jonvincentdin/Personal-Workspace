@@ -594,24 +594,25 @@ function Calendar({ onTask, onNew }) {
           path: "/goals/bucket-list",
         }),
       );
-    rows.push(
-      {
+    const firstPreset = data.presets.find((p) => !p.archived);
+    if (firstPreset) {
+      rows.push({
         id: "workout",
         date: TODAY,
         time: "17:30",
-        title: "Home Workout",
+        title: firstPreset.title,
         type: "Workout",
         path: "/lifestyle/workouts",
-      },
-      {
-        id: "measure",
-        date: `2026-11-${String(data.settings.measurementDay).padStart(2, "0")}`,
-        time: "08:00",
-        title: "Height & weight check-in",
-        type: "Reminder",
-        path: "/lifestyle/measurements",
-      },
-    );
+      });
+    }
+    rows.push({
+      id: "measure",
+      date: `${TODAY.slice(0, 7)}-${String(data.settings.measurementDay).padStart(2, "0")}`,
+      time: "08:00",
+      title: "Height & weight check-in",
+      type: "Reminder",
+      path: "/lifestyle/measurements",
+    });
     return rows.filter((e) => filter === "All" || e.type === filter);
   }, [data, filter]);
   const open = (e) =>
@@ -949,23 +950,39 @@ function Calendar({ onTask, onNew }) {
           >
             <CalendarDays size={16} /> Unscheduled{" "}
             <Badge>
-              {data.tasks.filter((t) => !t.date && !t.archived).length}
+              {data.tasks.filter((t) => !t.date && !t.archived).length +
+                data.goals.filter((g) => !g.date && !g.archived).length}
             </Badge>
             <ChevronRight size={16} />
           </button>
-          {unscheduled &&
-            data.tasks
-              .filter((t) => !t.date && !t.archived)
-              .map((t) => (
-                <button
-                  className="pw-plain-row"
-                  onClick={() => onTask(t)}
-                  key={t.id}
-                >
-                  {t.title}
-                  <Plus size={14} />
-                </button>
-              ))}
+          {unscheduled && (
+            <>
+              {data.tasks
+                .filter((t) => !t.date && !t.archived)
+                .map((t) => (
+                  <button
+                    className="pw-plain-row"
+                    onClick={() => onTask(t)}
+                    key={t.id}
+                  >
+                    {t.title}
+                    <Plus size={14} />
+                  </button>
+                ))}
+              {data.goals
+                .filter((g) => !g.date && !g.archived)
+                .map((g) => (
+                  <button
+                    className="pw-plain-row"
+                    onClick={() => navigate("/goals/bucket-list")}
+                    key={g.id}
+                  >
+                    {g.title} (Goal)
+                    <ArrowRight size={14} />
+                  </button>
+                ))}
+            </>
+          )}
           <small className="pw-timezone">
             Asia/Manila · Calendar: Nov 2026
           </small>

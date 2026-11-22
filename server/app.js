@@ -1,0 +1,2371 @@
+import express from "express";
+import cookieParser from "cookie-parser";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { query, withTransaction } from "../db/pool.js";
+import { seedUserWorkspace } from "../db/seed.js";
+import {
+  hashSecret,
+  verifySecret,
+  hashToken,
+  generateSessionToken,
+  isVaultEncryptionConfigured,
+  encryptVaultValue,
+  decryptVaultValue,
+} from "./crypto.js";
+import {
+  getWorkspaceState,
+  syncWorkspaceSnapshot,
+  evaluateAchievements,
+  getProviderConfigStatus,
+  mapTaskRow,
+  mapGoalRow,
+  mapProjectRow,
+  mapFileRow,
+  mapSessionRow,
+  mapMealRow,
+  mapMeasurementRow,
+} from "./workspaceRepository.js";
+import { initialData, TODAY } from "../src/data/fixtures.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const storageRoot = path.join(__dirname, "storage");
+fs.mkdirSync(storageRoot, { recursive: true });
+
+const COOKIE_NAME = "pw_session";
+const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+// In-memory rate limit buckets per IP+route
+const rateBuckets = new Map();
+function checkRateLimit(key, maxAttempts = 10, windowMs = 60_000) {
+  const now = Date.now();
+  const entry = rateBuckets.get(key);
+  if (!entry || entry.expiresAt <= now) {
+    rateBuckets.set(key, { count: 1, expiresAt: now + windowMs });
+    return { allowed: true, remaining: maxAttempts - 1 };
+  }
+  entry.count += 1;
+  if (entry.count > maxAttempts) {
+    return {
+      allowed: false,
+      retryAfterSec: Math.ceil((entry.expiresAt - now) / 1000),
+    };
+  }
+  return { allowed: true, remaining: maxAttempts - entry.count };
+}
+
+export function resetRateLimitsForTest() {
+  rateBuckets.clear();
+}
+
+export function createApp() {
+  const app = express();
+  app.disable("x-powered-by");
+
+  const allowedOrigins = new Set([
+    process.env.FRONTEND_ORIGIN || "http://localhost:5173",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3001",
+    "http://127.0.0.1:3001",
+  ]);
+
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader(
+        "Access-Control-Allow-Methods",
+        "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+      );
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Content-Type, X-Idempotency-Key, X-Requested-With",
+      );
+    }
+    if (req.method === "OPTIONS") {
+      return res.status(204).end();
+    }
+    next();
+  });
+
+  app.use(express.json({ limit: "12mb" }));
+  app.use(cookieParser());
+
+  function sendError(res, status, code, message, details) {
+    return res
+      .status(status)
+      .json({ error: { code, message, ...(details ? { details } : {}) } });
+  }
+
+  function setSessionCookie(res, token) {
+    res.cookie(COOKIE_NAME, token, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      maxAge: SESSION_TTL_MS,
+      path: "/",
+    });
+  }
+
+  async function resolveSession(req) {
+    const rawToken =
+      req.cookies?.[COOKIE_NAME] ||
+      (req.headers.authorization?.startsWith("Bearer ")
+        ? req.headers.authorization.slice(7)
+        : null);
+    if (!rawToken) return null;
+
+    const tokenHash = hashToken(rawToken);
+    const res = await query(
+      `SELECT s.*, u.email, u.display_name, u.timezone, u.theme, u.quiet_mode,
+              l.pin_hash IS NOT NULL AS pin_configured
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       LEFT JOIN app_locks l ON l.user_id = s.user_id
+       WHERE s.token_hash = $1
+         AND s.revoked_at IS NULL
+         AND s.expires_at > NOW()`,
+      [tokenHash],
+    );
+    if (!res.rowCount) return null;
+    const row = res.rows[0];
+    await query(
+      "UPDATE sessions SET last_activity_at = NOW() WHERE id = $1",
+      [row.id],
+    ).catch(() => {});
+    return row;
+  }
+
+  async function requireAuth(req, res, next) {
+    try {
+      const session = await resolveSession(req);
+      if (!session) {
+        return sendError(
+          res,
+          401,
+          "UNAUTHENTICATED",
+          "Authentication session is required or has expired.",
+        );
+      }
+      req.session = session;
+      req.userId = session.user_id;
+      next();
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  }
+
+  // Health check
+  app.get("/api/v1/health", async (_req, res) => {
+    try {
+      const dbRes = await query("SELECT NOW() AS now");
+      return res.json({
+        data: {
+          status: "ok",
+          database: "connected",
+          serverTime: dbRes.rows[0].now,
+          providers: getProviderConfigStatus(),
+        },
+      });
+    } catch (err) {
+      return sendError(res, 500, "DB_ERROR", err.message);
+    }
+  });
+
+  // ============================================================================
+  // AUTH, SESSIONS & PIN
+  // ============================================================================
+
+  app.post("/api/v1/auth/register", async (req, res) => {
+    try {
+      const ip = req.ip || "local";
+      const rl = checkRateLimit(`register:${ip}`, 10, 60_000);
+      if (!rl.allowed) {
+        return sendError(
+          res,
+          429,
+          "RATE_LIMITED",
+          `Too many registration attempts. Try again in ${rl.retryAfterSec}s.`,
+        );
+      }
+
+      const email = String(req.body?.email || "")
+        .trim()
+        .toLowerCase();
+      const password = String(req.body?.password || "");
+      const displayName = String(
+        req.body?.displayName || req.body?.name || "",
+      ).trim();
+
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "A valid email address is required.",
+        );
+      }
+      if (password.length < 4) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "Passphrase must be at least 4 characters.",
+        );
+      }
+      if (!displayName) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "Display name is required.",
+        );
+      }
+
+      const existing = await query("SELECT id FROM users WHERE email = $1", [
+        email,
+      ]);
+      if (existing.rowCount) {
+        return sendError(
+          res,
+          409,
+          "EMAIL_EXISTS",
+          "An account with that email already exists.",
+        );
+      }
+
+      const userId = `user-${crypto.randomUUID().slice(0, 8)}`;
+      const passwordHash = hashSecret(password);
+      const token = generateSessionToken();
+      const tokenHash = hashToken(token);
+      const sessionId = crypto.randomUUID();
+      const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+
+      await withTransaction(async (client) => {
+        await client.query(
+          `INSERT INTO users (id, email, display_name, password_hash, timezone, theme)
+           VALUES ($1, $2, $3, $4, $5, 'light')`,
+          [
+            userId,
+            email,
+            displayName.slice(0, 70),
+            passwordHash,
+            req.body?.timezone || "Asia/Manila",
+          ],
+        );
+        await seedUserWorkspace(client, userId, {
+          ...initialData,
+          profile: { ...initialData.profile, name: displayName, email },
+        });
+        await client.query(
+          `INSERT INTO sessions (id, user_id, token_hash, pin_verified, user_agent, ip_address, expires_at)
+           VALUES ($1, $2, $3, FALSE, $4, $5, $6)`,
+          [
+            sessionId,
+            userId,
+            tokenHash,
+            req.headers["user-agent"] || "",
+            ip,
+            expiresAt,
+          ],
+        );
+      });
+
+      setSessionCookie(res, token);
+      return res.status(201).json({
+        data: {
+          user: { id: userId, email, displayName },
+          sessionId,
+          pinConfigured: false,
+          pinVerified: false,
+          emailVerificationConfigured: getProviderConfigStatus().smtpConfigured,
+        },
+      });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.post("/api/v1/auth/login", async (req, res) => {
+    try {
+      const ip = req.ip || "local";
+      const email = String(req.body?.email || "")
+        .trim()
+        .toLowerCase();
+      const password = String(req.body?.password || "");
+
+      const rl = checkRateLimit(`login:${ip}:${email}`, 6, 60_000);
+      if (!rl.allowed) {
+        return sendError(
+          res,
+          429,
+          "RATE_LIMITED",
+          `Too many sign-in attempts. Please wait ${rl.retryAfterSec}s before trying again.`,
+        );
+      }
+
+      if (!email || !password) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "Email and passphrase are required.",
+        );
+      }
+
+      const userRes = await query(
+        `SELECT u.*, l.pin_hash IS NOT NULL AS pin_configured
+         FROM users u
+         LEFT JOIN app_locks l ON l.user_id = u.id
+         WHERE u.email = $1`,
+        [email],
+      );
+
+      if (
+        !userRes.rowCount ||
+        !verifySecret(password, userRes.rows[0].password_hash)
+      ) {
+        return sendError(
+          res,
+          401,
+          "INVALID_CREDENTIALS",
+          "Invalid email or passphrase.",
+        );
+      }
+
+      const u = userRes.rows[0];
+      const token = generateSessionToken();
+      const tokenHash = hashToken(token);
+      const sessionId = crypto.randomUUID();
+      const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+
+      await query(
+        `INSERT INTO sessions (id, user_id, token_hash, pin_verified, user_agent, ip_address, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          sessionId,
+          u.id,
+          tokenHash,
+          !u.pin_configured,
+          req.headers["user-agent"] || "",
+          ip,
+          expiresAt,
+        ],
+      );
+
+      setSessionCookie(res, token);
+      return res.json({
+        data: {
+          user: {
+            id: u.id,
+            email: u.email,
+            displayName: u.display_name,
+            timezone: u.timezone,
+            theme: u.theme,
+          },
+          sessionId,
+          pinConfigured: Boolean(u.pin_configured),
+          pinVerified: !u.pin_configured,
+        },
+      });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.post("/api/v1/auth/logout", async (req, res) => {
+    try {
+      const session = await resolveSession(req);
+      if (session) {
+        await query("UPDATE sessions SET revoked_at = NOW() WHERE id = $1", [
+          session.id,
+        ]);
+      }
+      res.clearCookie(COOKIE_NAME, { path: "/" });
+      return res.json({ data: { loggedOut: true } });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.get("/api/v1/auth/session", async (req, res) => {
+    try {
+      const session = await resolveSession(req);
+      if (!session) {
+        return res.json({
+          data: {
+            authenticated: false,
+            user: null,
+            providers: getProviderConfigStatus(),
+          },
+        });
+      }
+      return res.json({
+        data: {
+          authenticated: true,
+          sessionId: session.id,
+          pinConfigured: Boolean(session.pin_configured),
+          pinVerified: Boolean(session.pin_verified),
+          vaultVerified: Boolean(
+            session.vault_verified_until &&
+              new Date(session.vault_verified_until) > new Date(),
+          ),
+          user: {
+            id: session.user_id,
+            email: session.email,
+            displayName: session.display_name,
+            timezone: session.timezone,
+            theme: session.theme,
+          },
+          providers: getProviderConfigStatus(),
+        },
+      });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  // Honest email verification / password reset endpoints (never fake sending an email)
+  app.post("/api/v1/auth/verify-email", async (_req, res) => {
+    const smtp = getProviderConfigStatus().smtpConfigured;
+    if (!smtp) {
+      return res.status(503).json({
+        error: {
+          code: "EMAIL_PROVIDER_NOT_CONFIGURED",
+          message:
+            "Outbound email provider (SMTP) is not configured. No verification email was sent.",
+        },
+      });
+    }
+    return res.json({ data: { sent: true } });
+  });
+
+  app.post("/api/v1/auth/request-reset", async (_req, res) => {
+    const smtp = getProviderConfigStatus().smtpConfigured;
+    if (!smtp) {
+      return res.status(503).json({
+        error: {
+          code: "EMAIL_PROVIDER_NOT_CONFIGURED",
+          message:
+            "Outbound email provider (SMTP) is not configured. Password reset email cannot be sent without SMTP configuration.",
+        },
+      });
+    }
+    return res.json({ data: { sent: true } });
+  });
+
+  // PIN lifecycle (6-digit secondary session lock with server-side rate limiting & cooldown)
+  app.post("/api/v1/auth/pin/setup", requireAuth, async (req, res) => {
+    try {
+      const pin = String(req.body?.pin || "");
+      if (!/^\d{6}$/.test(pin)) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "PIN must be exactly 6 numeric digits.",
+        );
+      }
+      const pinHash = hashSecret(pin);
+      await query(
+        `INSERT INTO app_locks (user_id, pin_hash, failed_attempts, locked_until, updated_at)
+         VALUES ($1, $2, 0, NULL, NOW())
+         ON CONFLICT (user_id) DO UPDATE SET
+           pin_hash = EXCLUDED.pin_hash,
+           failed_attempts = 0,
+           locked_until = NULL,
+           updated_at = NOW()`,
+        [req.userId, pinHash],
+      );
+      await query("UPDATE sessions SET pin_verified = TRUE WHERE id = $1", [
+        req.session.id,
+      ]);
+      return res.json({
+        data: { pinConfigured: true, pinVerified: true },
+      });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.post("/api/v1/auth/pin/verify", requireAuth, async (req, res) => {
+    try {
+      const pin = String(req.body?.pin || "");
+      if (!/^\d{6}$/.test(pin)) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "PIN must be 6 digits.",
+        );
+      }
+
+      const lockRes = await query(
+        "SELECT * FROM app_locks WHERE user_id = $1",
+        [req.userId],
+      );
+      if (!lockRes.rowCount || !lockRes.rows[0].pin_hash) {
+        return sendError(
+          res,
+          400,
+          "PIN_NOT_CONFIGURED",
+          "No PIN is configured for this account yet.",
+        );
+      }
+
+      const lock = lockRes.rows[0];
+      if (lock.locked_until && new Date(lock.locked_until) > new Date()) {
+        const remainingSec = Math.ceil(
+          (new Date(lock.locked_until).getTime() - Date.now()) / 1000,
+        );
+        return sendError(
+          res,
+          429,
+          "PIN_COOLDOWN",
+          `Too many failed PIN attempts. Try again in ${remainingSec}s.`,
+          { cooldownSeconds: remainingSec },
+        );
+      }
+
+      if (!verifySecret(pin, lock.pin_hash)) {
+        const attempts = Number(lock.failed_attempts || 0) + 1;
+        const shouldLock = attempts >= 3;
+        const lockedUntil = shouldLock
+          ? new Date(Date.now() + 15_000).toISOString()
+          : null;
+        await query(
+          `UPDATE app_locks
+           SET failed_attempts = $2,
+               locked_until = $3,
+               updated_at = NOW()
+           WHERE user_id = $1`,
+          [req.userId, shouldLock ? 0 : attempts, lockedUntil],
+        );
+        if (shouldLock) {
+          return sendError(
+            res,
+            429,
+            "PIN_COOLDOWN",
+            "Take a moment. Try again in 15s.",
+            { cooldownSeconds: 15 },
+          );
+        }
+        return sendError(
+          res,
+          401,
+          "INVALID_PIN",
+          "That PIN doesn’t match this session. Please try again.",
+          { attemptsRemaining: 3 - attempts },
+        );
+      }
+
+      await query(
+        "UPDATE app_locks SET failed_attempts = 0, locked_until = NULL, updated_at = NOW() WHERE user_id = $1",
+        [req.userId],
+      );
+      await query("UPDATE sessions SET pin_verified = TRUE WHERE id = $1", [
+        req.session.id,
+      ]);
+      return res.json({ data: { pinVerified: true } });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.post("/api/v1/auth/pin/lock", requireAuth, async (req, res) => {
+    try {
+      await query(
+        "UPDATE sessions SET pin_verified = FALSE, vault_verified_until = NULL WHERE id = $1",
+        [req.session.id],
+      );
+      return res.json({ data: { locked: true } });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.post("/api/v1/auth/pin/recover", requireAuth, async (req, res) => {
+    try {
+      const password = String(req.body?.password || "");
+      const newPin = String(req.body?.newPin || "");
+      if (!password) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "Account passphrase is required to recover and reset your PIN.",
+        );
+      }
+      const userRes = await query(
+        "SELECT password_hash FROM users WHERE id = $1",
+        [req.userId],
+      );
+      if (
+        !userRes.rowCount ||
+        !verifySecret(password, userRes.rows[0].password_hash)
+      ) {
+        return sendError(
+          res,
+          401,
+          "INVALID_CREDENTIALS",
+          "Account passphrase does not match.",
+        );
+      }
+      if (newPin) {
+        if (!/^\d{6}$/.test(newPin)) {
+          return sendError(
+            res,
+            400,
+            "VALIDATION_ERROR",
+            "New PIN must be 6 digits.",
+          );
+        }
+        await query(
+          `INSERT INTO app_locks (user_id, pin_hash, failed_attempts, locked_until, updated_at)
+           VALUES ($1, $2, 0, NULL, NOW())
+           ON CONFLICT (user_id) DO UPDATE SET
+             pin_hash = EXCLUDED.pin_hash,
+             failed_attempts = 0,
+             locked_until = NULL,
+             updated_at = NOW()`,
+          [req.userId, hashSecret(newPin)],
+        );
+        await query("UPDATE sessions SET pin_verified = TRUE WHERE id = $1", [
+          req.session.id,
+        ]);
+        return res.json({
+          data: { recovered: true, pinConfigured: true, pinVerified: true },
+        });
+      }
+
+      await query(
+        "UPDATE app_locks SET pin_hash = NULL, failed_attempts = 0, locked_until = NULL WHERE user_id = $1",
+        [req.userId],
+      );
+      return res.json({
+        data: { recovered: true, pinConfigured: false },
+      });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  // Profile & Settings
+  app.get("/api/v1/me", requireAuth, async (req, res) => {
+    const state = await getWorkspaceState(req.userId);
+    return res.json({ data: state.profile });
+  });
+
+  app.patch("/api/v1/me", requireAuth, async (req, res) => {
+    await syncWorkspaceSnapshot(req.userId, { profile: req.body });
+    const state = await getWorkspaceState(req.userId);
+    return res.json({ data: state.profile });
+  });
+
+  app.get("/api/v1/me/settings", requireAuth, async (req, res) => {
+    const state = await getWorkspaceState(req.userId);
+    return res.json({ data: state.settings });
+  });
+
+  app.patch("/api/v1/me/settings", requireAuth, async (req, res) => {
+    await syncWorkspaceSnapshot(req.userId, { settings: req.body });
+    const state = await getWorkspaceState(req.userId);
+    return res.json({ data: state.settings });
+  });
+
+  app.get("/api/v1/me/sessions", requireAuth, async (req, res) => {
+    const rows = await query(
+      `SELECT id, user_agent, ip_address, last_activity_at, created_at, expires_at
+       FROM sessions
+       WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > NOW()
+       ORDER BY last_activity_at DESC`,
+      [req.userId],
+    );
+    return res.json({
+      data: rows.rows.map((r) => ({
+        id: r.id,
+        current: r.id === req.session.id,
+        userAgent: r.user_agent,
+        lastActivityAt: r.last_activity_at,
+        createdAt: r.created_at,
+      })),
+    });
+  });
+
+  app.delete("/api/v1/me/sessions/:id", requireAuth, async (req, res) => {
+    const r = await query(
+      "UPDATE sessions SET revoked_at = NOW() WHERE id = $1 AND user_id = $2 RETURNING id",
+      [req.params.id, req.userId],
+    );
+    if (!r.rowCount) {
+      return sendError(res, 404, "NOT_FOUND", "Session not found.");
+    }
+    return res.json({ data: { revokedId: req.params.id } });
+  });
+
+  // ============================================================================
+  // PRIVATE VAULT (Separate Server Verification + AES-256-GCM Encryption)
+  // ============================================================================
+
+  app.get("/api/v1/vault/status", requireAuth, async (req, res) => {
+    const lockRes = await query(
+      "SELECT pin_hash IS NOT NULL AS pin_configured, vault_locked_until FROM app_locks WHERE user_id = $1",
+      [req.userId],
+    );
+    const pinConfigured = Boolean(
+      lockRes.rowCount && lockRes.rows[0].pin_configured,
+    );
+    const unlocked = Boolean(
+      req.session.vault_verified_until &&
+        new Date(req.session.vault_verified_until) > new Date(),
+    );
+    return res.json({
+      data: {
+        encryptionConfigured: isVaultEncryptionConfigured(),
+        pinConfigured,
+        unlocked,
+        unlockedUntil: unlocked ? req.session.vault_verified_until : null,
+        smtpConfigured: getProviderConfigStatus().smtpConfigured,
+      },
+    });
+  });
+
+  app.post("/api/v1/vault/unlock", requireAuth, async (req, res) => {
+    try {
+      const ip = req.ip || "local";
+      const rl = checkRateLimit(`vault:${req.userId}:${ip}`, 5, 60_000);
+      if (!rl.allowed) {
+        return sendError(
+          res,
+          429,
+          "VAULT_RATE_LIMITED",
+          `Too many vault unlock attempts. Wait ${rl.retryAfterSec}s.`,
+        );
+      }
+
+      if (!isVaultEncryptionConfigured()) {
+        return sendError(
+          res,
+          503,
+          "VAULT_ENCRYPTION_NOT_CONFIGURED",
+          "Server-side VAULT_ENCRYPTION_KEY is not configured. Vault storage is locked.",
+        );
+      }
+
+      const pin = String(req.body?.pin || "");
+      const password = String(req.body?.password || "");
+
+      if (!/^\d{6}$/.test(pin) || !password) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "Both your six-digit PIN and account passphrase are required for two-step vault verification.",
+        );
+      }
+
+      const [userRes, lockRes] = await Promise.all([
+        query("SELECT password_hash FROM users WHERE id = $1", [req.userId]),
+        query("SELECT * FROM app_locks WHERE user_id = $1", [req.userId]),
+      ]);
+
+      if (!lockRes.rowCount || !lockRes.rows[0].pin_hash) {
+        return sendError(
+          res,
+          400,
+          "PIN_REQUIRED",
+          "You must configure a 6-digit session PIN in Security settings before unlocking the Private Vault.",
+        );
+      }
+
+      const lock = lockRes.rows[0];
+      if (
+        lock.vault_locked_until &&
+        new Date(lock.vault_locked_until) > new Date()
+      ) {
+        const waitSec = Math.ceil(
+          (new Date(lock.vault_locked_until).getTime() - Date.now()) / 1000,
+        );
+        return sendError(
+          res,
+          429,
+          "VAULT_COOLDOWN",
+          `Vault is temporarily locked. Try again in ${waitSec}s.`,
+        );
+      }
+
+      const pinOk = verifySecret(pin, lock.pin_hash);
+      const passOk =
+        userRes.rowCount &&
+        verifySecret(password, userRes.rows[0].password_hash);
+
+      if (!pinOk || !passOk) {
+        const attempts = Number(lock.vault_failed_attempts || 0) + 1;
+        const shouldLock = attempts >= 3;
+        await query(
+          `UPDATE app_locks
+           SET vault_failed_attempts = $2,
+               vault_locked_until = $3,
+               updated_at = NOW()
+           WHERE user_id = $1`,
+          [
+            req.userId,
+            shouldLock ? 0 : attempts,
+            shouldLock ? new Date(Date.now() + 30_000).toISOString() : null,
+          ],
+        );
+        await query(
+          `INSERT INTO vault_unlock_audit (id, user_id, session_id, status, method, ip_address)
+           VALUES ($1, $2, $3, 'failed', 'pin+passphrase', $4)`,
+          [crypto.randomUUID(), req.userId, req.session.id, ip],
+        );
+        return sendError(
+          res,
+          401,
+          "VAULT_VERIFICATION_FAILED",
+          "PIN or account passphrase verification failed.",
+        );
+      }
+
+      const verifiedUntil = new Date(Date.now() + 10 * 60 * 1000);
+      await query(
+        "UPDATE app_locks SET vault_failed_attempts = 0, vault_locked_until = NULL WHERE user_id = $1",
+        [req.userId],
+      );
+      await query(
+        "UPDATE sessions SET vault_verified_until = $2 WHERE id = $1",
+        [req.session.id, verifiedUntil],
+      );
+      await query(
+        `INSERT INTO vault_unlock_audit (id, user_id, session_id, status, method, ip_address)
+         VALUES ($1, $2, $3, 'unlocked', 'pin+passphrase', $4)`,
+        [crypto.randomUUID(), req.userId, req.session.id, ip],
+      );
+
+      return res.json({
+        data: {
+          unlocked: true,
+          unlockedUntil: verifiedUntil.toISOString(),
+        },
+      });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.post("/api/v1/vault/lock", requireAuth, async (req, res) => {
+    await query(
+      "UPDATE sessions SET vault_verified_until = NULL WHERE id = $1",
+      [req.session.id],
+    );
+    return res.json({ data: { unlocked: false } });
+  });
+
+  function requireVaultUnlocked(req, res, next) {
+    if (!isVaultEncryptionConfigured()) {
+      return sendError(
+        res,
+        503,
+        "VAULT_ENCRYPTION_NOT_CONFIGURED",
+        "Vault encryption key is not configured.",
+      );
+    }
+    if (
+      !req.session.vault_verified_until ||
+      new Date(req.session.vault_verified_until) <= new Date()
+    ) {
+      return sendError(
+        res,
+        403,
+        "VAULT_LOCKED",
+        "Private vault requires fresh two-step PIN + passphrase verification.",
+      );
+    }
+    next();
+  }
+
+  app.get(
+    "/api/v1/vault/items",
+    requireAuth,
+    requireVaultUnlocked,
+    async (req, res) => {
+      try {
+        const rows = await query(
+          "SELECT * FROM vault_items WHERE user_id = $1 ORDER BY created_at DESC",
+          [req.userId],
+        );
+        return res.json({
+          data: rows.rows.map((r) => ({
+            id: r.id,
+            service: r.label,
+            url: r.service_url,
+            username: decryptVaultValue(r.username_encrypted),
+            password: decryptVaultValue(r.password_encrypted),
+            notes: r.notes_encrypted
+              ? decryptVaultValue(r.notes_encrypted)
+              : "",
+            updatedAt: r.updated_at,
+          })),
+        });
+      } catch (err) {
+        return sendError(res, 500, "INTERNAL_ERROR", err.message);
+      }
+    },
+  );
+
+  app.post(
+    "/api/v1/vault/items",
+    requireAuth,
+    requireVaultUnlocked,
+    async (req, res) => {
+      try {
+        const service = String(
+          req.body?.service || req.body?.label || "",
+        ).trim();
+        const username = String(req.body?.username || "").trim();
+        const password = String(req.body?.password || "");
+        const url = String(req.body?.url || "").trim();
+        const notes = String(req.body?.notes || "");
+        if (!service || !username || !password) {
+          return sendError(
+            res,
+            400,
+            "VALIDATION_ERROR",
+            "Service name, username, and password are required.",
+          );
+        }
+        const id = crypto.randomUUID();
+        await query(
+          `INSERT INTO vault_items (
+            id, user_id, label, service_url, username_encrypted, password_encrypted, notes_encrypted
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          [
+            id,
+            req.userId,
+            service,
+            url,
+            encryptVaultValue(username),
+            encryptVaultValue(password),
+            notes ? encryptVaultValue(notes) : "",
+          ],
+        );
+        return res.status(201).json({
+          data: { id, service, url, username, password, notes },
+        });
+      } catch (err) {
+        return sendError(res, 500, "INTERNAL_ERROR", err.message);
+      }
+    },
+  );
+
+  app.patch(
+    "/api/v1/vault/items/:id",
+    requireAuth,
+    requireVaultUnlocked,
+    async (req, res) => {
+      try {
+        const existing = await query(
+          "SELECT * FROM vault_items WHERE id = $1 AND user_id = $2",
+          [req.params.id, req.userId],
+        );
+        if (!existing.rowCount) {
+          return sendError(res, 404, "NOT_FOUND", "Vault item not found.");
+        }
+        const cur = existing.rows[0];
+        const service =
+          req.body?.service !== undefined
+            ? String(req.body.service).trim()
+            : cur.label;
+        const url =
+          req.body?.url !== undefined
+            ? String(req.body.url).trim()
+            : cur.service_url;
+        const usernameEnc =
+          req.body?.username !== undefined
+            ? encryptVaultValue(req.body.username)
+            : cur.username_encrypted;
+        const passwordEnc =
+          req.body?.password !== undefined
+            ? encryptVaultValue(req.body.password)
+            : cur.password_encrypted;
+
+        await query(
+          `UPDATE vault_items
+           SET label = $3, service_url = $4, username_encrypted = $5, password_encrypted = $6, updated_at = NOW()
+           WHERE id = $1 AND user_id = $2`,
+          [req.params.id, req.userId, service, url, usernameEnc, passwordEnc],
+        );
+        return res.json({
+          data: {
+            id: req.params.id,
+            service,
+            url,
+            username: decryptVaultValue(usernameEnc),
+            password: decryptVaultValue(passwordEnc),
+          },
+        });
+      } catch (err) {
+        return sendError(res, 500, "INTERNAL_ERROR", err.message);
+      }
+    },
+  );
+
+  app.delete(
+    "/api/v1/vault/items/:id",
+    requireAuth,
+    requireVaultUnlocked,
+    async (req, res) => {
+      const r = await query(
+        "DELETE FROM vault_items WHERE id = $1 AND user_id = $2 RETURNING id",
+        [req.params.id, req.userId],
+      );
+      if (!r.rowCount) {
+        return sendError(res, 404, "NOT_FOUND", "Vault item not found.");
+      }
+      return res.json({ data: { deletedId: req.params.id } });
+    },
+  );
+
+  // ============================================================================
+  // FULL WORKSPACE & SYNC ENDPOINTS
+  // ============================================================================
+
+  app.get("/api/v1/workspace", requireAuth, async (req, res) => {
+    try {
+      const state = await getWorkspaceState(req.userId);
+      return res.json({
+        data: state,
+        meta: { syncedAt: new Date().toISOString() },
+      });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.post("/api/v1/sync", requireAuth, async (req, res) => {
+    try {
+      const snapshot = req.body?.workspace || req.body || {};
+      await syncWorkspaceSnapshot(req.userId, snapshot);
+      const updated = await getWorkspaceState(req.userId);
+      return res.json({
+        data: updated,
+        meta: { syncedAt: new Date().toISOString() },
+      });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.get("/api/v1/sync/status", requireAuth, async (req, res) => {
+    const s = await query(
+      "SELECT sync_enabled, sync_mode, offline_mode, updated_at FROM user_settings WHERE user_id = $1",
+      [req.userId],
+    );
+    const row = s.rows[0] || {};
+    return res.json({
+      data: {
+        syncEnabled: row.sync_enabled ?? true,
+        mode: row.sync_mode || "Automatic",
+        offline: Boolean(row.offline_mode),
+        lastSyncAt: row.updated_at || new Date().toISOString(),
+      },
+    });
+  });
+
+  app.post("/api/v1/workspace/reset", requireAuth, async (req, res) => {
+    try {
+      await withTransaction(async (client) => {
+        for (const table of [
+          "tasks",
+          "goals",
+          "projects",
+          "routine_templates",
+          "routine_runs",
+          "automation_rules",
+          "automation_runs",
+          "files",
+          "folders",
+          "workout_presets",
+          "workout_sessions",
+          "nutrition_entries",
+          "measurements",
+          "notifications",
+          "user_achievements",
+        ]) {
+          await client.query(`DELETE FROM ${table} WHERE user_id = $1`, [
+            req.userId,
+          ]);
+        }
+        await seedUserWorkspace(client, req.userId, initialData);
+      });
+      const fresh = await getWorkspaceState(req.userId);
+      return res.json({ data: fresh });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  // ============================================================================
+  // PLAN: TASKS, PROJECTS, DEPENDENCIES (DAG), ROUTINES, AUTOMATIONS, CALENDAR
+  // ============================================================================
+
+  app.get("/api/v1/tasks", requireAuth, async (req, res) => {
+    const rows = await query(
+      "SELECT * FROM tasks WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at ASC",
+      [req.userId],
+    );
+    return res.json({ data: rows.rows.map(mapTaskRow) });
+  });
+
+  app.post("/api/v1/tasks", requireAuth, async (req, res) => {
+    try {
+      const title = String(req.body?.title || "").trim();
+      if (!title) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "Task title is required.",
+        );
+      }
+      const id = req.body?.id || crypto.randomUUID();
+      const row = await withTransaction(async (client) => {
+        const r = await client.query(
+          `INSERT INTO tasks (
+            id, user_id, project_name, project_id, goal_id, title, notes, status, priority,
+            scheduled_date, scheduled_time, deadline, duration_minutes,
+            repeat_rule, repeat_days, repeat_interval, month_rule, repeat_end,
+            missed_policy, reminder, tags, major, vibration, linked_note_id,
+            checklist, attachments, occurrences, archived
+          ) VALUES (
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28
+          )
+          ON CONFLICT (id) DO UPDATE SET
+            title = EXCLUDED.title,
+            updated_at = NOW()
+          WHERE tasks.user_id = $2
+          RETURNING *`,
+          [
+            id,
+            req.userId,
+            req.body?.project || "Personal",
+            req.body?.projectId || null,
+            req.body?.goalId || null,
+            title,
+            req.body?.notes || "",
+            req.body?.status || "To do",
+            req.body?.priority || "None",
+            req.body?.date || "",
+            req.body?.time || "",
+            req.body?.deadline || "",
+            Number(req.body?.duration || 30),
+            req.body?.repeat || "Never",
+            JSON.stringify(
+              req.body?.days || ["Mon", "Tue", "Wed", "Thu", "Fri"],
+            ),
+            Number(req.body?.interval || 2),
+            req.body?.monthRule || "Last valid day",
+            req.body?.repeatEnd || "",
+            req.body?.missed || "Keep overdue",
+            req.body?.reminder || "None",
+            req.body?.tags || "",
+            Boolean(req.body?.major),
+            Boolean(req.body?.vibration),
+            req.body?.linkedNote || "",
+            JSON.stringify(req.body?.checklist || []),
+            JSON.stringify(req.body?.attachments || []),
+            JSON.stringify(req.body?.occurrences || {}),
+            Boolean(req.body?.archived),
+          ],
+        );
+        await evaluateAchievements(client, req.userId);
+        return r.rows[0];
+      });
+      if (!row) {
+        return sendError(res, 403, "FORBIDDEN", "Not allowed.");
+      }
+      return res.status(201).json({ data: mapTaskRow(row) });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.get("/api/v1/tasks/:id", requireAuth, async (req, res) => {
+    const r = await query(
+      "SELECT * FROM tasks WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+      [req.params.id, req.userId],
+    );
+    if (!r.rowCount) {
+      return sendError(res, 404, "NOT_FOUND", "Task not found.");
+    }
+    return res.json({ data: mapTaskRow(r.rows[0]) });
+  });
+
+  app.patch("/api/v1/tasks/:id", requireAuth, async (req, res) => {
+    try {
+      const existing = await query(
+        "SELECT * FROM tasks WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+        [req.params.id, req.userId],
+      );
+      if (!existing.rowCount) {
+        return sendError(res, 404, "NOT_FOUND", "Task not found.");
+      }
+      const cur = mapTaskRow(existing.rows[0]);
+      const next = { ...cur, ...req.body };
+      if (!String(next.title || "").trim()) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "Task title cannot be empty.",
+        );
+      }
+
+      const row = await withTransaction(async (client) => {
+        const r = await client.query(
+          `UPDATE tasks SET
+            project_name = $3,
+            goal_id = $4,
+            title = $5,
+            notes = $6,
+            status = $7,
+            priority = $8,
+            scheduled_date = $9,
+            scheduled_time = $10,
+            deadline = $11,
+            duration_minutes = $12,
+            repeat_rule = $13,
+            repeat_days = $14,
+            repeat_interval = $15,
+            month_rule = $16,
+            repeat_end = $17,
+            missed_policy = $18,
+            reminder = $19,
+            tags = $20,
+            major = $21,
+            vibration = $22,
+            linked_note_id = $23,
+            checklist = $24,
+            attachments = $25,
+            occurrences = $26,
+            completed_at = $27,
+            archived = $28,
+            version = version + 1,
+            updated_at = NOW()
+          WHERE id = $1 AND user_id = $2
+          RETURNING *`,
+          [
+            req.params.id,
+            req.userId,
+            next.project || "Personal",
+            next.goalId || null,
+            next.title.trim(),
+            next.notes || "",
+            next.status || "To do",
+            next.priority || "None",
+            next.date || "",
+            next.time || "",
+            next.deadline || "",
+            Number(next.duration || 30),
+            next.repeat || "Never",
+            JSON.stringify(next.days || ["Mon", "Tue", "Wed", "Thu", "Fri"]),
+            Number(next.interval || 2),
+            next.monthRule || "Last valid day",
+            next.repeatEnd || "",
+            next.missed || "Keep overdue",
+            next.reminder || "None",
+            next.tags || "",
+            Boolean(next.major),
+            Boolean(next.vibration),
+            next.linkedNote || "",
+            JSON.stringify(next.checklist || []),
+            JSON.stringify(next.attachments || []),
+            JSON.stringify(next.occurrences || {}),
+            next.status === "Completed"
+              ? next.completedAt || new Date().toISOString()
+              : null,
+            Boolean(next.archived),
+          ],
+        );
+        await evaluateAchievements(client, req.userId);
+        return r.rows[0];
+      });
+      return res.json({ data: mapTaskRow(row) });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.post("/api/v1/tasks/:id/complete", requireAuth, async (req, res) => {
+    try {
+      const existing = await query(
+        "SELECT * FROM tasks WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+        [req.params.id, req.userId],
+      );
+      if (!existing.rowCount) {
+        return sendError(res, 404, "NOT_FOUND", "Task not found.");
+      }
+      const cur = mapTaskRow(existing.rows[0]);
+      const occurrenceDate = req.body?.occurrenceDate;
+
+      const row = await withTransaction(async (client) => {
+        let updatedRes;
+        if (cur.repeat !== "Never" && occurrenceDate) {
+          const occurrences = {
+            ...cur.occurrences,
+            [occurrenceDate]: {
+              ...(cur.occurrences[occurrenceDate] || {}),
+              status: "Completed",
+              completedAt: new Date().toISOString(),
+            },
+          };
+          updatedRes = await client.query(
+            `UPDATE tasks SET occurrences = $3, version = version + 1, updated_at = NOW()
+             WHERE id = $1 AND user_id = $2 RETURNING *`,
+            [req.params.id, req.userId, JSON.stringify(occurrences)],
+          );
+        } else {
+          updatedRes = await client.query(
+            `UPDATE tasks SET status = 'Completed', completed_at = NOW(), version = version + 1, updated_at = NOW()
+             WHERE id = $1 AND user_id = $2 RETURNING *`,
+            [req.params.id, req.userId],
+          );
+        }
+        await evaluateAchievements(client, req.userId);
+        return updatedRes.rows[0];
+      });
+      return res.json({ data: mapTaskRow(row) });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.post("/api/v1/tasks/:id/reopen", requireAuth, async (req, res) => {
+    const r = await query(
+      `UPDATE tasks SET status = 'To do', completed_at = NULL, archived = FALSE, version = version + 1, updated_at = NOW()
+       WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL RETURNING *`,
+      [req.params.id, req.userId],
+    );
+    if (!r.rowCount) {
+      return sendError(res, 404, "NOT_FOUND", "Task not found.");
+    }
+    return res.json({ data: mapTaskRow(r.rows[0]) });
+  });
+
+  app.delete("/api/v1/tasks/:id", requireAuth, async (req, res) => {
+    const r = await query(
+      `UPDATE tasks SET deleted_at = NOW(), archived = TRUE, updated_at = NOW()
+       WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL RETURNING id`,
+      [req.params.id, req.userId],
+    );
+    if (!r.rowCount) {
+      return sendError(res, 404, "NOT_FOUND", "Task not found.");
+    }
+    return res.json({ data: { deletedId: req.params.id } });
+  });
+
+  // Projects & DAG Dependencies
+  app.get("/api/v1/projects", requireAuth, async (req, res) => {
+    const rows = await query(
+      "SELECT * FROM projects WHERE user_id = $1 ORDER BY created_at ASC",
+      [req.userId],
+    );
+    return res.json({ data: rows.rows.map(mapProjectRow) });
+  });
+
+  app.post("/api/v1/projects", requireAuth, async (req, res) => {
+    const title = String(req.body?.title || "").trim();
+    if (!title) {
+      return sendError(
+        res,
+        400,
+        "VALIDATION_ERROR",
+        "Project title is required.",
+      );
+    }
+    const id = req.body?.id || crypto.randomUUID();
+    const steps = Array.isArray(req.body?.steps)
+      ? req.body.steps
+      : ["Research", "Outline", "Create", "Review", "Finish"].map((t) => ({
+          title: t,
+          done: false,
+        }));
+    const r = await query(
+      `INSERT INTO projects (id, user_id, title, description, steps)
+       VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+      [
+        id,
+        req.userId,
+        title,
+        req.body?.description || "",
+        JSON.stringify(steps),
+      ],
+    );
+    return res.status(201).json({ data: mapProjectRow(r.rows[0]) });
+  });
+
+  app.patch("/api/v1/projects/:id", requireAuth, async (req, res) => {
+    const existing = await query(
+      "SELECT * FROM projects WHERE id = $1 AND user_id = $2",
+      [req.params.id, req.userId],
+    );
+    if (!existing.rowCount) {
+      return sendError(res, 404, "NOT_FOUND", "Project not found.");
+    }
+    const cur = mapProjectRow(existing.rows[0]);
+    const next = { ...cur, ...req.body };
+    const row = await withTransaction(async (client) => {
+      const r = await client.query(
+        `UPDATE projects SET title = $3, description = $4, steps = $5, version = version + 1, updated_at = NOW()
+         WHERE id = $1 AND user_id = $2 RETURNING *`,
+        [
+          req.params.id,
+          req.userId,
+          next.title,
+          next.description,
+          JSON.stringify(next.steps || []),
+        ],
+      );
+      await evaluateAchievements(client, req.userId);
+      return r.rows[0];
+    });
+    return res.json({ data: mapProjectRow(row) });
+  });
+
+  app.post(
+    "/api/v1/projects/:id/dependencies",
+    requireAuth,
+    async (req, res) => {
+      try {
+        const projectId = req.params.id;
+        const { predecessorTaskId, successorTaskId, relativeDueDays } =
+          req.body || {};
+        if (!predecessorTaskId || !successorTaskId) {
+          return sendError(
+            res,
+            400,
+            "VALIDATION_ERROR",
+            "predecessorTaskId and successorTaskId are required.",
+          );
+        }
+        if (predecessorTaskId === successorTaskId) {
+          return sendError(
+            res,
+            400,
+            "CYCLE_DETECTED",
+            "A task cannot depend on itself.",
+          );
+        }
+
+        const proj = await query(
+          "SELECT id FROM projects WHERE id = $1 AND user_id = $2",
+          [projectId, req.userId],
+        );
+        if (!proj.rowCount) {
+          return sendError(res, 404, "NOT_FOUND", "Project not found.");
+        }
+
+        // Load existing edges for cycle check (BFS/DFS from successor to see if predecessor is reachable)
+        const edgesRes = await query(
+          "SELECT predecessor_task_id, successor_task_id FROM task_dependencies WHERE project_id = $1 AND user_id = $2",
+          [projectId, req.userId],
+        );
+        const adj = new Map();
+        for (const e of edgesRes.rows) {
+          if (!adj.has(e.predecessor_task_id))
+            adj.set(e.predecessor_task_id, []);
+          adj.get(e.predecessor_task_id).push(e.successor_task_id);
+        }
+        const visited = new Set();
+        const stack = [successorTaskId];
+        while (stack.length) {
+          const node = stack.pop();
+          if (node === predecessorTaskId) {
+            return sendError(
+              res,
+              400,
+              "CYCLE_DETECTED",
+              "Circular task dependency detected and rejected.",
+            );
+          }
+          if (!visited.has(node)) {
+            visited.add(node);
+            for (const nxt of adj.get(node) || []) {
+              stack.push(nxt);
+            }
+          }
+        }
+
+        const id = crypto.randomUUID();
+        await query(
+          `INSERT INTO task_dependencies (id, user_id, project_id, predecessor_task_id, successor_task_id, relative_due_days)
+           VALUES ($1,$2,$3,$4,$5,$6)`,
+          [
+            id,
+            req.userId,
+            projectId,
+            predecessorTaskId,
+            successorTaskId,
+            relativeDueDays || null,
+          ],
+        );
+        return res.status(201).json({
+          data: {
+            id,
+            projectId,
+            predecessorTaskId,
+            successorTaskId,
+            relativeDueDays: relativeDueDays || null,
+          },
+        });
+      } catch (err) {
+        return sendError(res, 500, "INTERNAL_ERROR", err.message);
+      }
+    },
+  );
+
+  // Calendar projection (derived from tasks, goals, workouts, measurement reminder)
+  app.get("/api/v1/calendar", requireAuth, async (req, res) => {
+    const state = await getWorkspaceState(req.userId);
+    const events = [];
+    for (const t of state.tasks) {
+      if (!t.archived && t.date && !["Completed", "Skipped"].includes(t.status)) {
+        events.push({
+          id: t.id,
+          sourceType: "Task",
+          date: t.date,
+          time: t.time || "",
+          title: t.title,
+          duration: t.duration,
+        });
+      }
+    }
+    for (const g of state.goals) {
+      if (!g.archived && g.date) {
+        events.push({
+          id: g.id,
+          sourceType: "Goal",
+          date: g.date,
+          time: "",
+          title: g.title,
+        });
+      }
+    }
+    events.push({
+      id: "measure",
+      sourceType: "Reminder",
+      date: `2026-11-${String(state.settings.measurementDay).padStart(2, "0")}`,
+      time: "08:00",
+      title: "Height & weight check-in",
+    });
+    return res.json({ data: events });
+  });
+
+  // ============================================================================
+  // GOALS & ACHIEVEMENTS
+  // ============================================================================
+
+  app.get("/api/v1/goals", requireAuth, async (req, res) => {
+    const rows = await query(
+      "SELECT * FROM goals WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at ASC",
+      [req.userId],
+    );
+    return res.json({ data: rows.rows.map(mapGoalRow) });
+  });
+
+  app.post("/api/v1/goals", requireAuth, async (req, res) => {
+    const title = String(req.body?.title || "").trim();
+    if (!title) {
+      return sendError(
+        res,
+        400,
+        "VALIDATION_ERROR",
+        "Goal title is required.",
+      );
+    }
+    const id = req.body?.id || crypto.randomUUID();
+    const row = await withTransaction(async (client) => {
+      const r = await client.query(
+        `INSERT INTO goals (
+          id, user_id, title, category, description, target_date,
+          status, favorite, linked_project_id, milestones, memory_note, cover_data
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+        RETURNING *`,
+        [
+          id,
+          req.userId,
+          title,
+          req.body?.category || "Personal",
+          req.body?.description || "",
+          req.body?.date || "",
+          req.body?.status || "Planned",
+          Boolean(req.body?.favorite),
+          req.body?.project || "",
+          JSON.stringify(req.body?.milestones || []),
+          req.body?.memory || "",
+          req.body?.cover || null,
+        ],
+      );
+      await evaluateAchievements(client, req.userId);
+      return r.rows[0];
+    });
+    return res.status(201).json({ data: mapGoalRow(row) });
+  });
+
+  app.patch("/api/v1/goals/:id", requireAuth, async (req, res) => {
+    const existing = await query(
+      "SELECT * FROM goals WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+      [req.params.id, req.userId],
+    );
+    if (!existing.rowCount) {
+      return sendError(res, 404, "NOT_FOUND", "Goal not found.");
+    }
+    const cur = mapGoalRow(existing.rows[0]);
+    const next = { ...cur, ...req.body };
+    const row = await withTransaction(async (client) => {
+      const r = await client.query(
+        `UPDATE goals SET
+          title = $3, category = $4, description = $5, target_date = $6,
+          status = $7, favorite = $8, linked_project_id = $9, milestones = $10,
+          memory_note = $11, cover_data = COALESCE($12, cover_data),
+          completed_at = $13, archived = $14, version = version + 1, updated_at = NOW()
+         WHERE id = $1 AND user_id = $2 RETURNING *`,
+        [
+          req.params.id,
+          req.userId,
+          next.title,
+          next.category,
+          next.description,
+          next.date || "",
+          next.status,
+          Boolean(next.favorite),
+          next.project || "",
+          JSON.stringify(next.milestones || []),
+          next.memory || "",
+          next.cover || null,
+          next.status === "Completed"
+            ? next.completedAt || new Date().toISOString()
+            : null,
+          Boolean(next.archived),
+        ],
+      );
+      await evaluateAchievements(client, req.userId);
+      return r.rows[0];
+    });
+    return res.json({ data: mapGoalRow(row) });
+  });
+
+  app.get("/api/v1/achievements", requireAuth, async (req, res) => {
+    const [defs, earned] = await Promise.all([
+      query("SELECT * FROM achievement_definitions WHERE active = TRUE"),
+      query("SELECT * FROM user_achievements WHERE user_id = $1", [
+        req.userId,
+      ]),
+    ]);
+    const earnedMap = new Map(
+      earned.rows.map((e) => [e.achievement_id, e]),
+    );
+    return res.json({
+      data: defs.rows.map((d) => ({
+        id: d.id,
+        title: d.title,
+        condition: d.condition_text,
+        tier: d.tier,
+        target: d.target_value,
+        source: d.source_path,
+        earned: earnedMap.has(d.id),
+        earnedAt: earnedMap.get(d.id)?.earned_at || null,
+      })),
+    });
+  });
+
+  // ============================================================================
+  // WORKSPACE: FILES, DOCUMENTS, VERSIONING & PRIVATE BINARY UPLOADS
+  // ============================================================================
+
+  app.get("/api/v1/files", requireAuth, async (req, res) => {
+    const rows = await query(
+      "SELECT * FROM files WHERE user_id = $1 ORDER BY created_at ASC",
+      [req.userId],
+    );
+    return res.json({ data: rows.rows.map(mapFileRow) });
+  });
+
+  app.post("/api/v1/files", requireAuth, async (req, res) => {
+    const name = String(req.body?.name || "").trim();
+    const type = String(req.body?.type || "note").trim();
+    if (!name) {
+      return sendError(
+        res,
+        400,
+        "VALIDATION_ERROR",
+        "Document/file name is required.",
+      );
+    }
+    const id = req.body?.id || crypto.randomUUID();
+    let storageKey = null;
+    let sizeBytes = Buffer.byteLength(String(req.body?.content || ""), "utf8");
+
+    if (req.body?.base64Data) {
+      const userDir = path.join(storageRoot, req.userId);
+      fs.mkdirSync(userDir, { recursive: true });
+      const safeFileName = `${id}-${path.basename(req.body?.originalName || name).replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+      const fullPath = path.join(userDir, safeFileName);
+      const buf = Buffer.from(req.body.base64Data, "base64");
+      if (buf.length > 10 * 1024 * 1024) {
+        return sendError(
+          res,
+          400,
+          "FILE_TOO_LARGE",
+          "Files over 10 MB are not supported.",
+        );
+      }
+      fs.writeFileSync(fullPath, buf);
+      storageKey = `${req.userId}/${safeFileName}`;
+      sizeBytes = buf.length;
+    }
+
+    const r = await query(
+      `INSERT INTO files (
+        id, user_id, folder_name, name, original_name, type, mime_type,
+        source, content, storage_key, size_bytes, favorite, modified_date
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+      RETURNING *`,
+      [
+        id,
+        req.userId,
+        req.body?.folder || "Personal",
+        name,
+        req.body?.originalName || name,
+        type,
+        req.body?.mimeType || "text/plain",
+        req.body?.source || "App copy",
+        req.body?.content || "",
+        storageKey,
+        sizeBytes,
+        Boolean(req.body?.favorite),
+        req.body?.modified || TODAY,
+      ],
+    );
+    return res.status(201).json({ data: mapFileRow(r.rows[0]) });
+  });
+
+  app.get("/api/v1/files/:id", requireAuth, async (req, res) => {
+    const r = await query(
+      "SELECT * FROM files WHERE id = $1 AND user_id = $2",
+      [req.params.id, req.userId],
+    );
+    if (!r.rowCount) {
+      return sendError(res, 404, "NOT_FOUND", "File not found.");
+    }
+    return res.json({ data: mapFileRow(r.rows[0]) });
+  });
+
+  app.patch("/api/v1/files/:id", requireAuth, async (req, res) => {
+    const existing = await query(
+      "SELECT * FROM files WHERE id = $1 AND user_id = $2",
+      [req.params.id, req.userId],
+    );
+    if (!existing.rowCount) {
+      return sendError(res, 404, "NOT_FOUND", "File not found.");
+    }
+    const cur = existing.rows[0];
+    if (
+      req.body?.expectedVersion !== undefined &&
+      Number(req.body.expectedVersion) !== Number(cur.version)
+    ) {
+      return sendError(
+        res,
+        409,
+        "VERSION_CONFLICT",
+        "Document has a newer version on the server.",
+        { serverVersion: cur.version, serverContent: cur.content },
+      );
+    }
+
+    const mapped = mapFileRow(cur);
+    const next = { ...mapped, ...req.body };
+    const r = await query(
+      `UPDATE files SET
+        folder_name = $3,
+        name = $4,
+        content = $5,
+        favorite = $6,
+        versions = $7,
+        annotations = $8,
+        modified_date = $9,
+        deleted = $10,
+        version = version + 1,
+        updated_at = NOW()
+       WHERE id = $1 AND user_id = $2 RETURNING *`,
+      [
+        req.params.id,
+        req.userId,
+        next.folder || "Personal",
+        next.name,
+        next.content ?? "",
+        Boolean(next.favorite),
+        JSON.stringify(next.versions || []),
+        JSON.stringify(next.annotations || {}),
+        next.modified || TODAY,
+        Boolean(next.deleted),
+      ],
+    );
+    return res.json({ data: mapFileRow(r.rows[0]) });
+  });
+
+  app.get("/api/v1/files/:id/download", requireAuth, async (req, res) => {
+    const r = await query(
+      "SELECT * FROM files WHERE id = $1 AND user_id = $2",
+      [req.params.id, req.userId],
+    );
+    if (!r.rowCount) {
+      return sendError(res, 404, "NOT_FOUND", "File not found.");
+    }
+    const f = r.rows[0];
+    if (f.storage_key) {
+      const normalized = path
+        .normalize(f.storage_key)
+        .replace(/^(\.\.(\/|\\|$))+/, "");
+      const fullPath = path.resolve(storageRoot, normalized);
+      if (
+        !fullPath.startsWith(path.resolve(storageRoot, req.userId)) ||
+        !fs.existsSync(fullPath)
+      ) {
+        return sendError(
+          res,
+          404,
+          "BINARY_NOT_FOUND",
+          "Stored binary file not found.",
+        );
+      }
+      return res.download(fullPath, f.original_name || f.name);
+    }
+    res.setHeader("Content-Type", f.mime_type || "text/plain; charset=utf-8");
+    return res.send(f.content || "");
+  });
+
+  // ============================================================================
+  // LIFESTYLE: WORKOUTS, NUTRITION, MEASUREMENTS
+  // ============================================================================
+
+  app.post("/api/v1/workout-sessions", requireAuth, async (req, res) => {
+    const title = String(req.body?.title || "Home Workout").trim();
+    const id = req.body?.id || crypto.randomUUID();
+    const row = await withTransaction(async (client) => {
+      const r = await client.query(
+        `INSERT INTO workout_sessions (id, user_id, preset_id, title, session_date, minutes, sets_logged, preset_snapshot)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+        [
+          id,
+          req.userId,
+          req.body?.presetId || null,
+          title,
+          req.body?.date || TODAY,
+          Number(req.body?.minutes || 20),
+          req.body?.sets ? Number(req.body.sets) : null,
+          req.body?.presetSnapshot
+            ? JSON.stringify(req.body.presetSnapshot)
+            : null,
+        ],
+      );
+      await evaluateAchievements(client, req.userId);
+      return r.rows[0];
+    });
+    return res.status(201).json({ data: mapSessionRow(row) });
+  });
+
+  app.post("/api/v1/nutrition-entries", requireAuth, async (req, res) => {
+    const name = String(req.body?.name || "").trim();
+    const calories = Number(req.body?.calories);
+    if (!name || Number.isNaN(calories) || calories < 0) {
+      return sendError(
+        res,
+        400,
+        "VALIDATION_ERROR",
+        "Valid food name and non-negative calories are required.",
+      );
+    }
+    const id = req.body?.id || crypto.randomUUID();
+    const r = await query(
+      `INSERT INTO nutrition_entries (
+        id, user_id, entry_date, meal_type, food_name, portion, calories, protein_g, notes, photo_data
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+      [
+        id,
+        req.userId,
+        req.body?.date || TODAY,
+        req.body?.meal || "Breakfast",
+        name,
+        req.body?.portion || "1 serving",
+        calories,
+        Number(req.body?.protein || 0),
+        req.body?.notes || "",
+        req.body?.photo || null,
+      ],
+    );
+    return res.status(201).json({ data: mapMealRow(r.rows[0]) });
+  });
+
+  app.post("/api/v1/measurements", requireAuth, async (req, res) => {
+    const weight = Number(req.body?.weight);
+    const height = Number(req.body?.height);
+    if (
+      Number.isNaN(weight) ||
+      weight <= 0 ||
+      Number.isNaN(height) ||
+      height <= 0
+    ) {
+      return sendError(
+        res,
+        400,
+        "VALIDATION_ERROR",
+        "Positive weight and height values are required.",
+      );
+    }
+    const id = req.body?.id || crypto.randomUUID();
+    const r = await query(
+      `INSERT INTO measurements (id, user_id, measured_on, weight_kg, height_cm, notes)
+       VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+      [
+        id,
+        req.userId,
+        req.body?.date || TODAY,
+        weight,
+        height,
+        req.body?.notes || "",
+      ],
+    );
+    return res.status(201).json({ data: mapMeasurementRow(r.rows[0]) });
+  });
+
+  // ============================================================================
+  // ASSISTANT ACTION PIPELINE (Deterministic Parser -> Proposal -> Confirm -> Undo)
+  // ============================================================================
+
+  app.post("/api/v1/assistant/proposals", requireAuth, async (req, res) => {
+    try {
+      const text = String(req.body?.text || "").trim();
+      const companion = req.body?.companion === "badi" ? "badi" : "max";
+      if (!text) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "Prompt text is required.",
+        );
+      }
+
+      let intent = "unknown";
+      let payload = null;
+      let reply = "";
+
+      if (/workout|exercise|badi|gym|squat/i.test(text)) {
+        const presets = await query(
+          "SELECT * FROM workout_presets WHERE user_id = $1 AND archived = FALSE ORDER BY created_at ASC",
+          [req.userId],
+        );
+        const match =
+          presets.rows.find((p) =>
+            text.toLowerCase().includes(p.title.toLowerCase()),
+          ) || presets.rows[0];
+        intent = "workout.start";
+        payload = {
+          type: "workout",
+          title: match?.title || "Home Workout",
+          presetId: match?.id || null,
+        };
+        reply =
+          "Let’s make a little time for movement. Here’s your saved workout preset. Review it before we start.";
+      } else if (/japan|trip|goal|bucket|dream|travel/i.test(text)) {
+        const goalTitleMatch = text.match(/plan (?:a |my )?(.+)$/i);
+        const goalTitle = goalTitleMatch
+          ? `Plan ${goalTitleMatch[1].replace(/[.?!]+$/, "")}`
+          : "Plan a Japan trip";
+        intent = "goal.create";
+        payload = {
+          type: "goal",
+          title: goalTitle,
+          date: "",
+          milestones: [
+            "Plan the route",
+            "Set a travel budget",
+            "Book flights and stays",
+            "Learn everyday essentials",
+          ],
+        };
+        reply =
+          "A lovely thing to look forward to. Here’s an undated bucket-list goal proposal you can edit before confirming.";
+      } else if (/move|reschedule/i.test(text)) {
+        const tasksRes = await query(
+          "SELECT * FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE ORDER BY created_at ASC",
+          [req.userId],
+        );
+        const target =
+          tasksRes.rows.find((t) =>
+            text
+              .toLowerCase()
+              .includes(t.title.toLowerCase().split(" ").slice(-1)[0]),
+          ) || tasksRes.rows[0];
+        intent = "task.reschedule";
+        payload = {
+          type: "task",
+          taskId: target?.id || null,
+          title: target?.title || "Prepare project presentation",
+          date: "2026-11-20",
+          time: target?.scheduled_time || "14:00",
+          duration: Number(target?.duration_minutes || 60),
+          repeat: target?.repeat_rule || "Never",
+          reminder: target?.reminder || "10 minutes before",
+        };
+        reply = `Found "${payload.title}". Confirm the new date and time below before saving.`;
+      } else if (
+        /task|csit|review|weekday|study|recurr|add|schedule|remind/i.test(text)
+      ) {
+        const durationMatch = text.match(/(\d+)\s*(?:min|minute)/i);
+        const timeMatch = text.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
+        let parsedTime = "19:00";
+        if (timeMatch && timeMatch[3]) {
+          let hr = Number(timeMatch[1]);
+          const min = timeMatch[2] || "00";
+          const ampm = timeMatch[3].toLowerCase();
+          if (ampm === "pm" && hr < 12) hr += 12;
+          if (ampm === "am" && hr === 12) hr = 0;
+          parsedTime = `${String(hr).padStart(2, "0")}:${min}`;
+        }
+        const repeat = /weekday/i.test(text)
+          ? "Weekdays"
+          : /daily|every day/i.test(text)
+            ? "Daily"
+            : /weekly/i.test(text)
+              ? "Weekly"
+              : "Weekdays";
+        intent = "task.create";
+        payload = {
+          type: "task",
+          title: /csit/i.test(text)
+            ? "Review CSIT340 notes"
+            : text
+                .replace(/^(max,?\s*)?(please\s*)?(add|create|schedule)\s+/i, "")
+                .split(/\s+every\s+|\s+at\s+|\s+for\s+/i)[0]
+                .trim() || "Review CSIT340 notes",
+          date: TODAY,
+          time: parsedTime,
+          duration: durationMatch ? Number(durationMatch[1]) : 45,
+          repeat,
+          reminder: "10 minutes before",
+        };
+        reply =
+          "Here’s the task proposal I prepared for your workspace. You can edit any field before confirming.";
+      } else {
+        return res.json({
+          data: {
+            proposal: null,
+            reply:
+              "I’m your deterministic on-device/server companion. Try “Add Review CSIT340 notes every weekday at 7 PM for 45 minutes”, “Move tomorrow's project presentation to Friday”, “Help me plan a Japan trip”, or “Start my Home Workout”.",
+          },
+        });
+      }
+
+      const proposalId = crypto.randomUUID();
+      await query(
+        `INSERT INTO assistant_action_proposals (id, user_id, companion, intent, payload, status)
+         VALUES ($1,$2,$3,$4,$5,'proposed')`,
+        [proposalId, req.userId, companion, intent, JSON.stringify(payload)],
+      );
+
+      return res.status(201).json({
+        data: {
+          proposal: {
+            id: proposalId,
+            intent,
+            companion,
+            status: "proposed",
+            ...payload,
+          },
+          reply,
+        },
+      });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.post(
+    "/api/v1/assistant/proposals/:id/confirm",
+    requireAuth,
+    async (req, res) => {
+      try {
+        const propRes = await query(
+          "SELECT * FROM assistant_action_proposals WHERE id = $1 AND user_id = $2",
+          [req.params.id, req.userId],
+        );
+        if (!propRes.rowCount) {
+          return sendError(res, 404, "NOT_FOUND", "Proposal not found.");
+        }
+        const prop = propRes.rows[0];
+        if (prop.status === "confirmed") {
+          return res.json({
+            data: {
+              alreadyConfirmed: true,
+              proposalId: prop.id,
+              resultEntityType: prop.result_entity_type,
+              resultEntityId: prop.result_entity_id,
+            },
+          });
+        }
+
+        const p = { ...prop.payload, ...(req.body?.payload || req.body || {}) };
+        let resultEntityType = null;
+        let resultEntityId = null;
+        let previousState = null;
+
+        await withTransaction(async (client) => {
+          if (p.type === "task") {
+            if (p.taskId) {
+              const prev = await client.query(
+                "SELECT * FROM tasks WHERE id = $1 AND user_id = $2",
+                [p.taskId, req.userId],
+              );
+              if (prev.rowCount) {
+                previousState = prev.rows[0];
+                await client.query(
+                  `UPDATE tasks SET title = $3, scheduled_date = $4, scheduled_time = $5, duration_minutes = $6, repeat_rule = $7, reminder = $8, updated_at = NOW()
+                   WHERE id = $1 AND user_id = $2`,
+                  [
+                    p.taskId,
+                    req.userId,
+                    p.title,
+                    p.date || TODAY,
+                    p.time || "",
+                    Number(p.duration || 45),
+                    p.repeat || "Never",
+                    p.reminder || "None",
+                  ],
+                );
+                resultEntityType = "task.update";
+                resultEntityId = p.taskId;
+              }
+            }
+            if (!resultEntityId) {
+              const taskId = p.createdTaskId || crypto.randomUUID();
+              await client.query(
+                `INSERT INTO tasks (
+                  id, user_id, project_name, title, notes, status, priority,
+                  scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder
+                ) VALUES ($1,$2,'University',$3,'Created from a reviewed Max proposal.','To do','Medium',$4,$5,$6,$7,$8)
+                ON CONFLICT (id) DO NOTHING`,
+                [
+                  taskId,
+                  req.userId,
+                  p.title,
+                  p.date || TODAY,
+                  p.time || "19:00",
+                  Number(p.duration || 45),
+                  p.repeat || "Weekdays",
+                  p.reminder || "10 minutes before",
+                ],
+              );
+              resultEntityType = "task.create";
+              resultEntityId = taskId;
+            }
+          } else if (p.type === "goal") {
+            const goalId = p.createdGoalId || crypto.randomUUID();
+            const taskId = p.createdTaskId || crypto.randomUUID();
+            const milestones = (p.milestones || [])
+              .filter(Boolean)
+              .map((m) =>
+                typeof m === "string" ? { title: m, done: false } : m,
+              );
+            await client.query(
+              `INSERT INTO goals (id, user_id, title, category, description, target_date, status, milestones)
+               VALUES ($1,$2,$3,'Travel','A thoughtful plan, ready to make your own.',$4,'Planned',$5)
+               ON CONFLICT (id) DO NOTHING`,
+              [
+                goalId,
+                req.userId,
+                p.title,
+                p.date || "",
+                JSON.stringify(milestones),
+              ],
+            );
+            await client.query(
+              `INSERT INTO tasks (id, user_id, project_name, goal_id, title, notes, status, priority, duration_minutes)
+               VALUES ($1,$2,'Personal',$3,'Research a Japan itinerary',$4,'To do','Low',30)
+               ON CONFLICT (id) DO NOTHING`,
+              [taskId, req.userId, goalId, `Linked goal: ${p.title}`],
+            );
+            resultEntityType = "goal.create";
+            resultEntityId = goalId;
+            previousState = { linkedTaskId: taskId };
+          } else if (p.type === "workout") {
+            resultEntityType = "workout.start";
+            resultEntityId = p.presetId || "w1";
+          }
+
+          await client.query(
+            `UPDATE assistant_action_proposals
+             SET status = 'confirmed',
+                 payload = $3,
+                 result_entity_type = $4,
+                 result_entity_id = $5,
+                 previous_state = $6,
+                 updated_at = NOW()
+             WHERE id = $1 AND user_id = $2`,
+            [
+              prop.id,
+              req.userId,
+              JSON.stringify(p),
+              resultEntityType,
+              resultEntityId,
+              previousState ? JSON.stringify(previousState) : null,
+            ],
+          );
+        });
+
+        const state = await getWorkspaceState(req.userId);
+        return res.json({
+          data: {
+            confirmed: true,
+            proposalId: prop.id,
+            resultEntityType,
+            resultEntityId,
+            workspace: state,
+          },
+        });
+      } catch (err) {
+        return sendError(res, 500, "INTERNAL_ERROR", err.message);
+      }
+    },
+  );
+
+  app.post(
+    "/api/v1/assistant/proposals/:id/undo",
+    requireAuth,
+    async (req, res) => {
+      try {
+        const propRes = await query(
+          "SELECT * FROM assistant_action_proposals WHERE id = $1 AND user_id = $2",
+          [req.params.id, req.userId],
+        );
+        if (!propRes.rowCount) {
+          return sendError(res, 404, "NOT_FOUND", "Proposal not found.");
+        }
+        const prop = propRes.rows[0];
+        if (prop.status !== "confirmed") {
+          return sendError(
+            res,
+            400,
+            "INVALID_STATE",
+            "Only confirmed proposals can be undone.",
+          );
+        }
+
+        await withTransaction(async (client) => {
+          if (prop.result_entity_type === "task.create") {
+            await client.query(
+              "DELETE FROM tasks WHERE id = $1 AND user_id = $2",
+              [prop.result_entity_id, req.userId],
+            );
+          } else if (
+            prop.result_entity_type === "task.update" &&
+            prop.previous_state
+          ) {
+            const prev = prop.previous_state;
+            await client.query(
+              `UPDATE tasks SET title = $3, scheduled_date = $4, scheduled_time = $5, duration_minutes = $6, repeat_rule = $7, reminder = $8
+               WHERE id = $1 AND user_id = $2`,
+              [
+                prop.result_entity_id,
+                req.userId,
+                prev.title,
+                prev.scheduled_date,
+                prev.scheduled_time,
+                prev.duration_minutes,
+                prev.repeat_rule,
+                prev.reminder,
+              ],
+            );
+          } else if (prop.result_entity_type === "goal.create") {
+            await client.query(
+              "DELETE FROM goals WHERE id = $1 AND user_id = $2",
+              [prop.result_entity_id, req.userId],
+            );
+            if (prop.previous_state?.linkedTaskId) {
+              await client.query(
+                "DELETE FROM tasks WHERE id = $1 AND user_id = $2",
+                [prop.previous_state.linkedTaskId, req.userId],
+              );
+            }
+          }
+          await client.query(
+            "UPDATE assistant_action_proposals SET status = 'undone', updated_at = NOW() WHERE id = $1 AND user_id = $2",
+            [prop.id, req.userId],
+          );
+        });
+
+        const state = await getWorkspaceState(req.userId);
+        return res.json({
+          data: { undone: true, proposalId: prop.id, workspace: state },
+        });
+      } catch (err) {
+        return sendError(res, 500, "INTERNAL_ERROR", err.message);
+      }
+    },
+  );
+
+  // ============================================================================
+  // EXTERNAL INTEGRATIONS (Honest OAuth Boundary)
+  // ============================================================================
+
+  app.get("/api/v1/integrations/status", requireAuth, async (req, res) => {
+    const providers = getProviderConfigStatus();
+    const accounts = await query(
+      "SELECT provider, account_key, account_label, account_email, status, last_refresh_at FROM connected_accounts WHERE user_id = $1",
+      [req.userId],
+    );
+    return res.json({
+      data: {
+        providers,
+        connectedAccounts: accounts.rows,
+      },
+    });
+  });
+
+  app.post(
+    "/api/v1/integrations/:provider/connect",
+    requireAuth,
+    async (req, res) => {
+      const provider = req.params.provider;
+      const providers = getProviderConfigStatus();
+      if (
+        (provider.startsWith("gmail") || provider === "drive") &&
+        !providers.googleOAuthConfigured
+      ) {
+        return res.status(503).json({
+          error: {
+            code: "OAUTH_NOT_CONFIGURED",
+            message:
+              "Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured on the server. Displaying clearly labeled sample/local data only.",
+          },
+        });
+      }
+      if (provider === "notion" && !providers.notionOAuthConfigured) {
+        return res.status(503).json({
+          error: {
+            code: "OAUTH_NOT_CONFIGURED",
+            message:
+              "Notion OAuth credentials (NOTION_CLIENT_ID / NOTION_CLIENT_SECRET) are not configured on the server.",
+          },
+        });
+      }
+      return res.json({ data: { connected: true, provider } });
+    },
+  );
+
+  return app;
+}

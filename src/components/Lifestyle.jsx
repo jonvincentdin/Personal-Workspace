@@ -29,14 +29,17 @@ import {
   Progress,
   Mascot,
   Segments,
+  Empty,
 } from "./ui";
 
 function calculateStreak(sessions, trainingDays, today = TODAY) {
+  if (!sessions.length) return { current: 0, best: 0 };
   const dates = new Set(sessions.map((s) => s.date));
   let count = 0,
     best = 0,
     current = 0;
-  const start = new Date("2026-01-01T12:00");
+  const sortedDates = [...dates].sort();
+  const start = new Date(sortedDates[0] + "T12:00");
   const end = new Date(today + "T12:00");
   for (const d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
     const iso = d.toISOString().slice(0, 10);
@@ -50,6 +53,7 @@ function calculateStreak(sessions, trainingDays, today = TODAY) {
   }
   return { current, best };
 }
+
 function PresetForm({ preset, onClose }) {
   const { add, update } = useStore();
   const [form, setForm] = useState(
@@ -207,6 +211,7 @@ function PresetForm({ preset, onClose }) {
     </Modal>
   );
 }
+
 export function ActiveWorkout() {
   const { activeWorkout, setActiveWorkout, add, notify } = useStore();
   const [now, setNow] = useState(() => Date.now());
@@ -237,7 +242,7 @@ export function ActiveWorkout() {
       <h2>{w.preset.title}</h2>
       <p>Take your time. Every little bit counts.</p>
       <Progress
-        value={(logged / total) * 100}
+        value={total ? (logged / total) * 100 : 0}
         label={`${logged} of ${total} sets logged`}
       />
       {rest > 0 && (
@@ -323,7 +328,7 @@ export function ActiveWorkout() {
         >
           <p>
             You logged {logged} of {total} sets in {Math.floor(elapsed / 60)}{" "}
-            minutes. Save this session to your local history?
+            minutes. Save this session to your workout history?
           </p>
           <div className="pw-notice">
             Streaks count at most one qualifying completion per scheduled
@@ -346,13 +351,14 @@ export function ActiveWorkout() {
                 add(
                   "sessions",
                   {
+                    presetId: w.preset.id,
                     title: w.preset.title,
                     date: TODAY,
-                    minutes: Math.round(elapsed / 6) / 10,
+                    minutes: Math.max(1, Math.round(elapsed / 6) / 10),
                     sets: logged,
                     presetSnapshot: structuredClone(w.preset),
                   },
-                  "Workout saved · local streak and achievements updated",
+                  "Workout saved · streak and achievements updated",
                   "/lifestyle/streaks",
                 );
                 setActiveWorkout(null);
@@ -367,12 +373,14 @@ export function ActiveWorkout() {
     </section>
   );
 }
+
 function Workouts({ presetsOnly = false }) {
   const { data, activeWorkout, setActiveWorkout, add, update } = useStore();
   const [edit, setEdit] = useState(null);
   const [creating, setCreating] = useState(false);
   const [tab, setTab] = useState("Planned");
   const navigate = useNavigate();
+  const activePresets = data.presets.filter((p) => !p.archived);
   return (
     <>
       <PageTitle
@@ -396,10 +404,9 @@ function Workouts({ presetsOnly = false }) {
         />
       )}
       {presetsOnly || tab === "Planned" ? (
-        <div className="pw-workout-list">
-          {data.presets
-            .filter((p) => !p.archived)
-            .map((p) => (
+        activePresets.length ? (
+          <div className="pw-workout-list">
+            {activePresets.map((p) => (
               <section className="pw-workout-preset" key={p.id}>
                 <div className="pw-workout-preset-main">
                   <div className="pw-workout-line-icon">
@@ -464,8 +471,22 @@ function Workouts({ presetsOnly = false }) {
                 </div>
               </section>
             ))}
-        </div>
-      ) : (
+          </div>
+        ) : (
+          <Empty
+            title="No workout presets yet."
+            text="Create a workout preset to start tracking your sessions."
+          >
+            <Button
+              kind="primary"
+              icon={Plus}
+              onClick={() => setCreating(true)}
+            >
+              Create preset
+            </Button>
+          </Empty>
+        )
+      ) : data.sessions.length ? (
         <div className="pw-list-surface">
           {data.sessions.map((s) => (
             <div className="pw-setting-row" key={s.id}>
@@ -480,6 +501,11 @@ function Workouts({ presetsOnly = false }) {
             </div>
           ))}
         </div>
+      ) : (
+        <Empty
+          title="No completed workouts yet."
+          text="Start a workout preset to log your first session."
+        />
       )}
       {(edit || creating) && (
         <PresetForm
@@ -493,6 +519,7 @@ function Workouts({ presetsOnly = false }) {
     </>
   );
 }
+
 function MealForm({ meal, date, onClose }) {
   const { add, update } = useStore();
   const [form, setForm] = useState(
@@ -526,16 +553,10 @@ function MealForm({ meal, date, onClose }) {
               "meals",
               meal.id,
               item,
-              "Meal updated locally",
+              "Meal updated",
               "/lifestyle/nutrition",
             );
-          else
-            add(
-              "meals",
-              item,
-              "Meal saved on this device",
-              "/lifestyle/nutrition",
-            );
+          else add("meals", item, "Meal saved", "/lifestyle/nutrition");
           onClose();
         }}
       >
@@ -625,8 +646,9 @@ function MealForm({ meal, date, onClose }) {
     </Modal>
   );
 }
+
 function Nutrition() {
-  const { data, commit } = useStore();
+  const { data, commit, serverConnected } = useStore();
   const [date, setDate] = useState(TODAY);
   const [edit, setEdit] = useState(null);
   const [creating, setCreating] = useState(false);
@@ -667,7 +689,9 @@ function Nutrition() {
         <Badge>
           {data.settings.offline
             ? "Offline diary · on this device"
-            : "Saved on this device"}
+            : serverConnected
+              ? "Synced with Neon"
+              : "Saved on this device"}
         </Badge>
       </div>
       <div className="pw-nutrition-summary">
@@ -694,9 +718,7 @@ function Nutrition() {
             value={Math.min((total / target) * 100, 100)}
             label="Diary reference"
           />
-          <small>
-            Personal nutrition log for your daily reference.
-          </small>
+          <small>Personal nutrition log for your daily reference.</small>
         </div>
       </div>
       <div className="pw-meal-groups">
@@ -768,6 +790,7 @@ function Nutrition() {
     </>
   );
 }
+
 function Measurements() {
   const { data, add, commit } = useStore();
   const [units, setUnits] = useState("Metric");
@@ -777,6 +800,7 @@ function Measurements() {
   const latest = [...data.measurements].sort((a, b) =>
     b.date.localeCompare(a.date),
   )[0];
+
   function save() {
     const weight =
       units === "Metric" ? Number(form.weight) : Number(form.weight) / 2.20462;
@@ -789,12 +813,13 @@ function Measurements() {
         weight: Math.round(weight * 100) / 100,
         height: Math.round(height * 100) / 100,
       },
-      "Height and weight recorded locally",
+      "Height and weight recorded",
       "/lifestyle/measurements",
     );
     setCreating(false);
     setUnchanged(false);
   }
+
   return (
     <>
       <PageTitle
@@ -807,14 +832,16 @@ function Measurements() {
           onClick={() => {
             setForm({
               date: TODAY,
-              weight:
-                units === "Metric"
+              weight: latest
+                ? units === "Metric"
                   ? latest.weight
-                  : (latest.weight * 2.20462).toFixed(1),
-              height:
-                units === "Metric"
+                  : (latest.weight * 2.20462).toFixed(1)
+                : "",
+              height: latest
+                ? units === "Metric"
                   ? latest.height
-                  : (latest.height / 2.54).toFixed(1),
+                  : (latest.height / 2.54).toFixed(1)
+                : "",
             });
             setCreating(true);
           }}
@@ -830,66 +857,83 @@ function Measurements() {
         />
         <span className="pw-muted">Monthly review · Height and weight</span>
       </div>
-      <div className="pw-measurement-current">
-        <section>
-          <span>Latest weight</span>
-          <strong>
-            {units === "Metric"
-              ? latest.weight
-              : (latest.weight * 2.20462).toFixed(1)}{" "}
-            <small>{units === "Metric" ? "kg" : "lb"}</small>
-          </strong>
-          <p>Recorded {latest.date}</p>
-        </section>
-        <section>
-          <span>Latest height</span>
-          <strong>
-            {units === "Metric"
-              ? latest.height
-              : (latest.height / 2.54).toFixed(1)}{" "}
-            <small>{units === "Metric" ? "cm" : "in"}</small>
-          </strong>
-          <p>No change is a valid check-in.</p>
-        </section>
-      </div>
-      <div className="pw-measurement-chart">
-        <h2>A little perspective</h2>
-        <div
-          className="pw-measurement-bars"
-          role="img"
-          aria-label="Weight history, in kilograms"
-        >
-          {data.measurements.map((m) => (
-            <div key={m.id}>
-              <span>{m.weight} kg</span>
-              <div
-                style={{
-                  height: `${Math.max(10, (m.weight / Math.max(...data.measurements.map((v) => v.weight))) * 120)}px`,
-                }}
-              />
-              <small>{m.date.slice(5)}</small>
-            </div>
-          ))}
-        </div>
-        <p className="pw-muted">
-          Weight in kg · Baseline 0 kg. Heights are recorded in the history
-          below.
-        </p>
-      </div>
-      <div className="pw-list-surface">
-        {[...data.measurements]
-          .sort((a, b) => b.date.localeCompare(a.date))
-          .map((m) => (
-            <div className="pw-setting-row" key={m.id}>
-              <strong>{m.date}</strong>
-              <span>
+      {latest ? (
+        <>
+          <div className="pw-measurement-current">
+            <section>
+              <span>Latest weight</span>
+              <strong>
                 {units === "Metric"
-                  ? `${m.weight} kg · ${m.height} cm`
-                  : `${(m.weight * 2.20462).toFixed(1)} lb · ${(m.height / 2.54).toFixed(1)} in`}
-              </span>
+                  ? latest.weight
+                  : (latest.weight * 2.20462).toFixed(1)}{" "}
+                <small>{units === "Metric" ? "kg" : "lb"}</small>
+              </strong>
+              <p>Recorded {latest.date}</p>
+            </section>
+            <section>
+              <span>Latest height</span>
+              <strong>
+                {units === "Metric"
+                  ? latest.height
+                  : (latest.height / 2.54).toFixed(1)}{" "}
+                <small>{units === "Metric" ? "cm" : "in"}</small>
+              </strong>
+              <p>No change is a valid check-in.</p>
+            </section>
+          </div>
+          <div className="pw-measurement-chart">
+            <h2>A little perspective</h2>
+            <div
+              className="pw-measurement-bars"
+              role="img"
+              aria-label="Weight history, in kilograms"
+            >
+              {data.measurements.map((m) => (
+                <div key={m.id}>
+                  <span>{m.weight} kg</span>
+                  <div
+                    style={{
+                      height: `${Math.max(
+                        10,
+                        (m.weight /
+                          Math.max(
+                            ...data.measurements.map((v) => v.weight),
+                            1,
+                          )) *
+                          120,
+                      )}px`,
+                    }}
+                  />
+                  <small>{m.date.slice(5)}</small>
+                </div>
+              ))}
             </div>
-          ))}
-      </div>
+            <p className="pw-muted">
+              Weight in kg · Baseline 0 kg. Heights are recorded in the history
+              below.
+            </p>
+          </div>
+          <div className="pw-list-surface">
+            {[...data.measurements]
+              .sort((a, b) => b.date.localeCompare(a.date))
+              .map((m) => (
+                <div className="pw-setting-row" key={m.id}>
+                  <strong>{m.date}</strong>
+                  <span>
+                    {units === "Metric"
+                      ? `${m.weight} kg · ${m.height} cm`
+                      : `${(m.weight * 2.20462).toFixed(1)} lb · ${(m.height / 2.54).toFixed(1)} in`}
+                  </span>
+                </div>
+              ))}
+          </div>
+        </>
+      ) : (
+        <Empty
+          title="No measurements recorded yet."
+          text="Add your first height and weight check-in whenever you’re ready."
+        />
+      )}
       <div className="pw-reminder-setting">
         <Ruler size={20} />
         <div>
@@ -958,6 +1002,7 @@ function Measurements() {
                     ? Number(form.height)
                     : Number(form.height) * 2.54;
                 if (
+                  latest &&
                   Math.abs(w - latest.weight) < 0.1 &&
                   Math.abs(h - latest.height) < 0.1
                 )
@@ -1000,6 +1045,7 @@ function Measurements() {
     </>
   );
 }
+
 function Streaks() {
   const { data, commit } = useStore();
   const { current, best } = calculateStreak(
@@ -1034,14 +1080,16 @@ function Streaks() {
       <h2>This week</h2>
       <div className="pw-week-activity">
         {days.map((day, i) => {
-          const date = `2026-11-${16 + i}`;
+          const d = new Date(TODAY + "T12:00");
+          d.setDate(d.getDate() - ((d.getDay() + 6) % 7) + i);
+          const date = d.toISOString().slice(0, 10);
           const done = data.sessions.some((s) => s.date === date);
           const training = data.settings.trainingDays.includes(day);
           return (
             <div key={day} className={done ? "done" : !training ? "rest" : ""}>
               <span>{day}</span>
               <strong>
-                {done ? <Check size={22} /> : !training ? "Rest" : 16 + i}
+                {done ? <Check size={22} /> : !training ? "Rest" : d.getDate()}
               </strong>
               <small>
                 {done ? "Completed" : training ? "Training" : "Planned rest"}
@@ -1074,28 +1122,35 @@ function Streaks() {
           ))}
         </div>
         <h3>Session history</h3>
-        {[...data.sessions].reverse().map((s) => (
-          <div className="pw-setting-row" key={s.id}>
-            <div>
-              <strong>{s.title}</strong>
-              <p>
-                {s.date} · {s.minutes} min
-              </p>
+        {data.sessions.length ? (
+          [...data.sessions].reverse().map((s) => (
+            <div className="pw-setting-row" key={s.id}>
+              <div>
+                <strong>{s.title}</strong>
+                <p>
+                  {s.date} · {s.minutes} min
+                </p>
+              </div>
+              <Badge>
+                {data.settings.trainingDays.includes(
+                  new Date(s.date + "T12:00").toLocaleDateString("en-US", {
+                    weekday: "short",
+                  }),
+                )
+                  ? "Training day"
+                  : "Extra workout"}
+              </Badge>
             </div>
-            <Badge>
-              {data.settings.trainingDays.includes(
-                new Date(s.date + "T12:00").toLocaleDateString("en-US", {
-                  weekday: "short",
-                }),
-              )
-                ? "Training day"
-                : "Extra workout"}
-            </Badge>
-          </div>
-        ))}
+          ))
+        ) : (
+          <p className="pw-muted">No workout sessions logged yet.</p>
+        )}
       </section>
       {preview && (
-        <Modal title="Update your training rhythm" onClose={() => setPreview(null)}>
+        <Modal
+          title="Update your training rhythm"
+          onClose={() => setPreview(null)}
+        >
           <p>
             Future training days: {preview.join(", ") || "None"}. Historical
             logs stay unchanged.
@@ -1110,7 +1165,7 @@ function Streaks() {
               kind="primary"
               onClick={() => {
                 commit(
-                  "Training schedule updated locally",
+                  "Training schedule updated",
                   (d) => ({
                     ...d,
                     settings: { ...d.settings, trainingDays: preview },
@@ -1128,12 +1183,14 @@ function Streaks() {
     </>
   );
 }
+
 function Overview() {
   const { data, setAssistant, setActiveWorkout, activeWorkout } = useStore();
   const navigate = useNavigate();
   const total = data.meals
     .filter((m) => m.date === TODAY)
     .reduce((n, m) => n + Number(m.calories), 0);
+  const firstPreset = data.presets.find((p) => !p.archived);
   return (
     <>
       <PageTitle
@@ -1162,23 +1219,38 @@ function Overview() {
           <h2>
             {activeWorkout
               ? "Your session is ready to resume."
-              : "Home Workout"}
+              : firstPreset
+                ? firstPreset.title
+                : "Create your first workout preset"}
           </h2>
-          <p>20 min · No equipment · At your pace</p>
+          <p>
+            {firstPreset
+              ? `${firstPreset.duration} min · ${firstPreset.equipment} · At your pace`
+              : "Build a custom home or gym preset to get started."}
+          </p>
           <Button
             icon={Play}
             onClick={() => {
-              if (!activeWorkout)
+              if (activeWorkout) {
+                navigate("/lifestyle/workouts");
+              } else if (firstPreset) {
                 setActiveWorkout({
-                  preset: structuredClone(data.presets[0]),
+                  preset: structuredClone(firstPreset),
                   startedAt: Date.now(),
                   pausedMs: 0,
                   sets: {},
                 });
-              navigate("/lifestyle/workouts");
+                navigate("/lifestyle/workouts");
+              } else {
+                navigate("/lifestyle/workout-presets");
+              }
             }}
           >
-            {activeWorkout ? "Resume session" : "Start workout"}
+            {activeWorkout
+              ? "Resume session"
+              : firstPreset
+                ? "Start workout"
+                : "Open workout presets"}
           </Button>
         </section>
         <section>
@@ -1220,6 +1292,7 @@ function Overview() {
     </>
   );
 }
+
 export default function Lifestyle() {
   const { view } = useParams();
   return view === "workouts" ? (

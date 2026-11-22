@@ -1,0 +1,83 @@
+# Personal Workspace
+
+A calm, minimalist personal planning, goals, multi-format document editing, lifestyle, and read-only inbox application backed by **Neon Postgres** and **Express**.
+
+## Architecture Overview
+
+```text
+Browser (React 19 + Vite + HashRouter)
+  ├── src/App.jsx                     # Primary workspace shell, navigation rail, context nav, global utilities
+  ├── src/components/Store.jsx        # Workspace state store with Neon sync engine & local offline fallback
+  ├── src/components/Startup.jsx      # Splash intro, authentication, 6-digit PIN setup/unlock/recovery
+  ├── src/components/Plan.jsx         # Calendar (Month/Week/Day/Agenda), Tasks, Projects (DAG chains), Routines, Automations, History
+  ├── src/components/Goals.jsx        # Bucket List, In Progress, Milestones, Completed memories, Achievements trophy cabinet
+  ├── src/components/Workspace.jsx    # Notes Library, Recent Documents, Open Documents, App Drive, Google Drive boundary, Trash
+  ├── src/components/Editors.jsx      # 9 dedicated ONLYOFFICE-inspired editors (Note, DOCX, XLSX, TXT, MD, CSV/TSV, JSON, PDF, Image)
+  ├── src/components/Lifestyle.jsx    # Overview, Workouts, Workout Presets, Nutrition diary, Measurements, Planned-day Streaks
+  ├── src/components/Inbox.jsx        # Read-only multi-account Gmail viewer boundary
+  ├── src/components/Assistant.jsx    # Max & Badi companion panel with deterministic intent parser -> editable proposal -> confirm -> Undo
+  ├── src/components/Utilities.jsx    # Command Search (Ctrl+K), Notifications drawer, 9-section Settings, AES-256-GCM Private Vault
+  └── src/lib/apiClient.js            # Same-origin credentials fetch client (/api/v1)
+        │
+        ▼
+Server (Node.js + Express + Neon Postgres)
+  ├── server/app.js                   # REST API (/api/v1), session auth, rate limiting, DAG validation, vault encryption
+  ├── server/workspaceRepository.js   # Owner-scoped relational queries, transactional sync, idempotent achievement engine
+  ├── server/crypto.js                # scrypt password/PIN hashing, SHA-256 token hashing, AES-256-GCM vault encryption
+  ├── db/migrations/001_initial_schema.sql
+  ├── db/migrate.js                   # Tracked SQL migration runner
+  └── db/seed.js                      # Clean database initializer (no sample records)
+```
+
+## Quick Start
+
+### 1. Install dependencies
+
+```bash
+npm install
+```
+
+### 2. Configure environment variables
+
+Copy `.env.example` to `.env` and `server/.env` (never commit real connection strings or secrets):
+
+```bash
+cp .env.example .env
+cp server/.env.example server/.env
+```
+
+### 3. Run database migrations and initialize accounts
+
+```bash
+npm run db:migrate
+npm run db:seed
+```
+
+### 4. Start development servers (Frontend + Express API)
+
+```bash
+npm run dev
+```
+
+- Frontend (Vite): `http://localhost:5173` (proxies `/api` to `http://localhost:3001`)
+- Backend API (Express): `http://localhost:3001/api/v1/health`
+
+## Available Scripts
+
+| Command | Description |
+|---|---|
+| `npm run dev` | Starts both the Express API server (`:3001`) and Vite dev server (`:5173`) |
+| `npm run dev:client` | Starts only the Vite frontend server |
+| `npm run dev:server` | Starts only the Express API server |
+| `npm run build` | Builds the production frontend bundle into `dist/` |
+| `npm run lint` | Runs ESLint across frontend, backend, database, and test files |
+| `npm run test` | Runs the Vitest automated integration, security, isolation, and editor test suite |
+| `npm run db:migrate` | Applies tracked SQL migrations in `db/migrations/` to the Neon development branch |
+| `npm run db:seed` | Initializes default accounts and achievement definitions with zero sample data |
+
+## Security & Honest External Integration Boundaries
+
+- **Server-only secrets:** `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `SESSION_SECRET`, and `VAULT_ENCRYPTION_KEY` live exclusively in ignored server `.env` files and are verified absent from `src/` and `dist/`.
+- **Session & PIN separation:** Account login uses `scrypt` password verification and HTTP-only session cookies (`pw_session`). The 6-digit PIN is a server-verified secondary session lock with a 3-attempt, 15-second cooldown (`429 PIN_COOLDOWN`) and passphrase-verified recovery.
+- **Private Vault:** Locked behind a separate two-step verification gate (6-digit session PIN + fresh account passphrase re-verification) with server-side **AES-256-GCM** encryption (`VAULT_ENCRYPTION_KEY`) and 10-minute session TTL.
+- **External Providers (Gmail, Google Drive, Notion, SMTP):** When OAuth (`GOOGLE_CLIENT_ID`, `NOTION_CLIENT_ID`) or SMTP (`SMTP_HOST`) credentials are not configured on the server, the UI and API report an honest `Setup required / OAuth not configured` state and never fake provider connections or outbound emails.
