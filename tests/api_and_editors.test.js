@@ -47,9 +47,9 @@ describe("Personal Workspace — Neon Postgres API, Security, Isolation & Editor
   it("authenticates two separate users and enforces strict owner isolation across tasks, goals, and files", async () => {
     const jonLogin = await jonAgent
       .post("/api/v1/auth/login")
-      .send({ email: "jonvincent.din@gmail.com", password: "personal-space-2026" });
+      .send({ email: "test-a@example.com", password: "personal-space-2026" });
     expect(jonLogin.status).toBe(200);
-    expect(jonLogin.body.data.user.email).toBe("jonvincent.din@gmail.com");
+    expect(jonLogin.body.data.user.email).toBe("test-a@example.com");
 
     const alexLogin = await alexAgent
       .post("/api/v1/auth/login")
@@ -227,6 +227,13 @@ describe("Personal Workspace — Neon Postgres API, Security, Isolation & Editor
       .post("/api/v1/auth/pin/setup")
       .send({ pin: "246810" });
     expect(setupPin.status).toBe(200);
+
+    // Once set, permanent PIN cannot be overwritten via /api/v1/auth/pin/setup
+    const overwriteAttempt = await jonAgent
+      .post("/api/v1/auth/pin/setup")
+      .send({ pin: "999999" });
+    expect(overwriteAttempt.status).toBe(409);
+    expect(overwriteAttempt.body.error.code).toBe("PIN_ALREADY_CONFIGURED");
 
     // Wrong PIN 3 times triggers 429 PIN_COOLDOWN
     const bad1 = await jonAgent

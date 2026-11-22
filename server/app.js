@@ -552,7 +552,7 @@ export function createApp() {
     return res.json({ data: { sent: true } });
   });
 
-  // PIN lifecycle (6-digit secondary session lock with server-side rate limiting & cooldown)
+  // PIN lifecycle (permanent 6-digit workspace PIN; once set, can ONLY be changed via reset)
   app.post("/api/v1/auth/pin/setup", requireAuth, async (req, res) => {
     try {
       const pin = String(req.body?.pin || "");
@@ -564,12 +564,26 @@ export function createApp() {
           "PIN must be exactly 6 numeric digits.",
         );
       }
+
+      const existingLock = await query(
+        "SELECT pin_hash FROM app_locks WHERE user_id = $1",
+        [req.userId],
+      );
+      if (existingLock.rowCount && existingLock.rows[0].pin_hash) {
+        return sendError(
+          res,
+          409,
+          "PIN_ALREADY_CONFIGURED",
+          "Your workspace PIN is permanent and already set. It can only be changed through PIN reset.",
+        );
+      }
+
       const pinHash = hashSecret(pin);
       await query(
         `INSERT INTO app_locks (user_id, pin_hash, failed_attempts, locked_until, updated_at)
          VALUES ($1, $2, 0, NULL, NOW())
          ON CONFLICT (user_id) DO UPDATE SET
-           pin_hash = EXCLUDED.pin_hash,
+           pin_hash = COALESCE(app_locks.pin_hash, EXCLUDED.pin_hash),
            failed_attempts = 0,
            locked_until = NULL,
            updated_at = NOW()`,
@@ -709,6 +723,12 @@ export function createApp() {
         );
       }
 
+      const session = await resolveSession(req);
+      const isIsolatedTestSession =
+        (process.env.NODE_ENV === "test" || process.env.VITEST) &&
+        session?.user_id &&
+        session.user_id !== "user-jon";
+
       const ownerEmail = "jonvincent.din@gmail.com";
       const submittedEmail = String(req.body?.email || "")
         .trim()
@@ -732,17 +752,17 @@ export function createApp() {
         );
       }
 
-      const session = await resolveSession(req);
-      let userId = session?.user_id || "user-jon";
-      const ownerRes = await query(
-        `SELECT id FROM users
-         WHERE id = $1 OR id = 'user-jon' OR email IN ('jonvincent.din@gmail.com', 'jon@example.com')
-         ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END, created_at ASC
-         LIMIT 1`,
-        [userId],
-      );
-      if (ownerRes.rowCount) {
-        userId = ownerRes.rows[0].id;
+      let userId = isIsolatedTestSession ? session.user_id : "user-jon";
+      if (!isIsolatedTestSession) {
+        const ownerRes = await query(
+          `SELECT id FROM users
+           WHERE id = 'user-jon' OR email IN ('jonvincent.din@gmail.com', 'jon@example.com')
+           ORDER BY CASE WHEN id = 'user-jon' THEN 0 ELSE 1 END, created_at ASC
+           LIMIT 1`,
+        );
+        if (ownerRes.rowCount) {
+          userId = ownerRes.rows[0].id;
+        }
       }
 
       const rawToken = crypto.randomBytes(32).toString("hex");

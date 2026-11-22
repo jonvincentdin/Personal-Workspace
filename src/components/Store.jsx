@@ -72,10 +72,22 @@ export function StoreProvider({ children }) {
       if (s?.providers) setProviders(s.providers);
       if (s?.authenticated) {
         setAuthUser(s.user);
-        const hasServerPin = Boolean(s.pinConfigured);
-        setPinConfigured(hasServerPin);
-        if (!hasServerPin) {
-          localStorage.removeItem("pw-pin-hash");
+        let hasServerPin = Boolean(s.pinConfigured);
+        const savedLocalPin = localStorage.getItem("pw-pin-code");
+        // If user set their permanent PIN while server was offline, sync it once to Neon instead of wiping it
+        if (!hasServerPin && savedLocalPin && /^\d{6}$/.test(savedLocalPin)) {
+          try {
+            await api.setupPin(savedLocalPin);
+            hasServerPin = true;
+          } catch {
+            // Keep local permanent PIN intact
+          }
+        }
+        const effectivePinConfigured =
+          hasServerPin || Boolean(localStorage.getItem("pw-pin-hash"));
+        setPinConfigured(effectivePinConfigured);
+        if (hasServerPin) {
+          localStorage.setItem("pw-pin-hash", "configured");
         }
         setPinVerified(Boolean(s.pinVerified));
         setServerConnected(true);
