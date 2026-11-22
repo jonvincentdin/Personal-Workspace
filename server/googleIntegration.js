@@ -235,24 +235,34 @@ async function callKosmosLocalAi({
     },
   ];
 
-  // Try explicit URL if path is already included, plus standard local AI routes (OpenAI v1, Ollama /api/chat, custom /chat, /api/generate)
+  // Try explicit URL if path is already included, plus standard local AI routes.
+  // When an image is attached, prefer Kosmos native `/api/chat` with `attachments: [{ name, kind: "image", mime_type, data_url }]`
+  // before falling back to OpenAI `/v1/chat/completions`.
   const hasCustomPath = /\/(v1|api|chat|generate|completions)/i.test(
     cleanBase.replace(/^https?:\/\/[^/]+/, ""),
   );
   const endpoints = hasCustomPath
     ? [cleanBase]
-    : [
-        `${cleanBase}/v1/chat/completions`,
-        `${cleanBase}/api/chat`,
-        `${cleanBase}/chat`,
-        `${cleanBase}/api/generate`,
-      ];
+    : image?.dataUrl
+      ? [
+          `${cleanBase}/api/chat`,
+          `${cleanBase}/v1/chat/completions`,
+          `${cleanBase}/chat`,
+          `${cleanBase}/api/generate`,
+        ]
+      : [
+          `${cleanBase}/v1/chat/completions`,
+          `${cleanBase}/api/chat`,
+          `${cleanBase}/chat`,
+          `${cleanBase}/api/generate`,
+        ];
 
   let lastErr = null;
   for (const endpoint of endpoints) {
     try {
       const isGenerate = endpoint.endsWith("/generate");
       const isOpenAiRoute = endpoint.includes("/v1/");
+      const isKosmosApiChat = endpoint.endsWith("/api/chat");
       const body = isGenerate
         ? {
             model: model || "kosmos",
@@ -261,16 +271,43 @@ async function callKosmosLocalAi({
             ...(image?.base64 ? { images: [image.base64] } : {}),
             stream: false,
           }
-        : {
-            model: model || "kosmos",
-            messages: isOpenAiRoute ? openAiMessages : ollamaMessages,
-            prompt: text,
-            text,
-            system: systemPrompt,
-            ...(image?.base64 ? { images: [image.base64], image: image.dataUrl } : {}),
-            temperature: 0.4,
-            stream: false,
-          };
+        : isKosmosApiChat
+          ? {
+              model: model || "kosmos",
+              message: `${systemPrompt}\n\nUser request: ${text}`,
+              messages: ollamaMessages,
+              use_web: false,
+              stream: false,
+              ...(image?.dataUrl
+                ? {
+                    attachments: [
+                      {
+                        name: image.name || "attached-image.png",
+                        size: image.base64
+                          ? Math.floor((image.base64.length * 3) / 4)
+                          : 0,
+                        content: "",
+                        kind: "image",
+                        mime_type: image.mimeType || "image/png",
+                        data_url: image.dataUrl,
+                      },
+                    ],
+                    images: [image.base64],
+                  }
+                : {}),
+            }
+          : {
+              model: model || "kosmos",
+              messages: isOpenAiRoute ? openAiMessages : ollamaMessages,
+              prompt: text,
+              text,
+              system: systemPrompt,
+              ...(image?.base64
+                ? { images: [image.base64], image: image.dataUrl }
+                : {}),
+              temperature: 0.4,
+              stream: false,
+            };
 
       const res = await fetch(endpoint, {
         method: "POST",
