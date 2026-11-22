@@ -1,26 +1,26 @@
-# Personal Space — Implementation Status & Control Audit
+# Personal Workspace — Implementation Status & Control Audit
 
-**Edition:** 2026-11-22 · **Repository:** `e:\Github\Personal-Space`
+**Edition:** 2026-11-22 · **Repository:** `e:\Github\Personal-Space` (Personal Workspace)
 
 ## Phase 0 — Existing Project Audit Inventory
 
-- **Actual `PersonalSpace` / root component import/export path:** `src/4 - personal-workspace/PersonalWorkspace.jsx` (default export `PersonalWorkspace`, mounted by `src/App.jsx` -> `src/main.jsx`).
-- **Existing entry point:** `index.html` -> `src/main.jsx` -> `src/App.jsx` -> `src/4 - personal-workspace/PersonalWorkspace.jsx`.
+- **Actual `PersonalSpace` / root component import/export path:** `src/App.jsx` (default export `PersonalWorkspace`, mounted by `src/main.jsx`; moved out of `src/4 - personal-workspace/PersonalWorkspace.jsx`).
+- **Existing entry point:** `index.html` -> `src/main.jsx` -> `src/App.jsx`.
 - **Existing component count and names (29 components across 11 modules):**
-  - `src/4 - personal-workspace/PersonalWorkspace.jsx`: `ErrorBoundary`, `Application`, `MessageIcon`, `PersonalWorkspace` (default)
-  - `src/4 - personal-workspace/components/Store.jsx`: `StoreProvider`, `useStore`
-  - `src/4 - personal-workspace/components/ui.jsx`: `Icon`, `Button`, `IconButton`, `Badge`, `Field`, `Select`, `Segments`, `PageTitle`, `SearchField`, `Empty`, `Modal`, `Confirm`, `Toggle`, `Progress`, `Mascot`, `Disclosure`, `InlineAdd`, `download`
-  - `src/4 - personal-workspace/components/Startup.jsx`: `Brand`, `Startup` (default)
-  - `src/4 - personal-workspace/components/Plan.jsx`: `TaskDialog`, `TaskRow`, `Calendar`, `Tasks`, `Projects`, `Routines`, `Automations`, `History`, `Plan` (default)
-  - `src/4 - personal-workspace/components/Goals.jsx`: `GoalForm`, `GoalCard`, `Achievements`, `Goals` (default)
-  - `src/4 - personal-workspace/components/Workspace.jsx`: `NewDocument`, `GoogleDrive`, `Workspace` (default)
-  - `src/4 - personal-workspace/components/Editors.jsx`: `RichTools`, `RichCanvas`, `PlainTextEditor`, `Source`, `MarkdownPreview`, `MarkdownEditor`, `JsonEditor`, `SpreadsheetEditor`, `PDFEditor`, `ImageEditor`, `Editors` (default)
-  - `src/4 - personal-workspace/components/Lifestyle.jsx`: `PresetForm`, `ActiveWorkout`, `Workouts`, `MealForm`, `Nutrition`, `Measurements`, `Streaks`, `Overview`, `Lifestyle` (default)
-  - `src/4 - personal-workspace/components/Inbox.jsx`: `Inbox` (default)
-  - `src/4 - personal-workspace/components/Assistant.jsx`: `Assistant` (default)
-  - `src/4 - personal-workspace/components/Utilities.jsx`: `CommandSearch`, `Notifications`, `Settings`, `PrivateVault`
+  - `src/App.jsx`: `ErrorBoundary`, `Application`, `MessageIcon`, `PersonalWorkspace` (default)
+  - `src/components/Store.jsx`: `StoreProvider`, `useStore`
+  - `src/components/ui.jsx`: `Icon`, `Button`, `IconButton`, `Badge`, `Field`, `Select`, `Segments`, `PageTitle`, `SearchField`, `Empty`, `Modal`, `Confirm`, `Toggle`, `Progress`, `Mascot`, `Disclosure`, `InlineAdd`, `download`
+  - `src/components/Startup.jsx`: `Brand`, `Startup` (default)
+  - `src/components/Plan.jsx`: `TaskDialog`, `TaskRow`, `Calendar`, `Tasks`, `Projects`, `Routines`, `Automations`, `History`, `Plan` (default)
+  - `src/components/Goals.jsx`: `GoalForm`, `GoalCard`, `Achievements`, `Goals` (default)
+  - `src/components/Workspace.jsx`: `NewDocument`, `GoogleDrive`, `Workspace` (default)
+  - `src/components/Editors.jsx`: `RichTools`, `RichCanvas`, `PlainTextEditor`, `Source`, `MarkdownPreview`, `MarkdownEditor`, `JsonEditor`, `SpreadsheetEditor`, `PDFEditor`, `ImageEditor`, `Editors` (default)
+  - `src/components/Lifestyle.jsx`: `PresetForm`, `ActiveWorkout`, `Workouts`, `MealForm`, `Nutrition`, `Measurements`, `Streaks`, `Overview`, `Lifestyle` (default)
+  - `src/components/Inbox.jsx`: `Inbox` (default)
+  - `src/components/Assistant.jsx`: `Assistant` (default)
+  - `src/components/Utilities.jsx`: `CommandSearch`, `Notifications`, `Settings`, `PrivateVault`
 - **Existing scripts/package manager:** `npm` (`package-lock.json`), scripts: `dev` (`vite`), `build` (`vite build`), `lint` (`eslint .`), `preview` (`vite preview`). Baseline `npm run lint` and `npm run build` pass with exit code `0`.
-- **Existing route and provider approach:** `HashRouter` in `PersonalWorkspace.jsx` wrapping `StoreProvider` (`Store.jsx`). Routes:
+- **Existing route and provider approach:** `HashRouter` in `src/App.jsx` wrapping `StoreProvider` (`src/components/Store.jsx`). Routes:
   - `/plan/:view` (`calendar`, `tasks`, `projects`, `routines`, `automations`, `history`)
   - `/goals/:view` (`bucket-list`, `in-progress`, `milestones`, `completed`, `achievements`)
   - `/workspace/editor/:id` (9 dedicated editors: `note`, `docx`, `xlsx`, `txt`, `md`, `csv`, `json`, `pdf`, `image`)
@@ -28,7 +28,7 @@
   - `/lifestyle/:view` (`overview`, `workouts`, `workout-presets`, `nutrition`, `measurements`, `streaks`)
   - `/inbox/:view` (`all-inboxes`, `gmail-account-1`, `gmail-account-2`, `unread`, `attachments`)
   - `/settings` (9 sections: Profile, Appearance & Accessibility, Notifications & Vibration, Offline & Sync, Connected Apps, Companions & AI, Lifestyle Preferences, Security, Data & Storage)
-- **Existing mascot asset paths and missing files:** All 80+ original Max & Badi assets exist under `src/4 - personal-workspace/assets/`, including:
+- **Existing mascot asset paths and missing files:** All 80+ original Max & Badi assets exist under `src/assets/`, including:
   - `animations/splash-screen/max-badi_splash_intro_desktop_01.{webp,gif}`, `max-badi_splash_intro_mobile_01.{webp,gif}`, `max-badi_splash_poster_{desktop,mobile}_01.png`
   - `animations/helper-loops/{max,badi}_helper_idle_loop_01.{webp,gif}`
   - `duo/duo_welcome_01.png`, `duo/duo_celebration_01.png`
