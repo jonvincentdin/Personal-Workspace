@@ -19,6 +19,7 @@ import {
 import { zipSync, strToU8 } from "fflate";
 import { useStore } from "./Store";
 import { formats, TODAY, uid } from "../data/fixtures";
+import { api } from "../lib/apiClient";
 import {
   Button,
   IconButton,
@@ -35,13 +36,17 @@ import {
 } from "./ui";
 
 export function NewDocument({ onClose }) {
-  const { add, setOpenDocs } = useStore();
+  const { data, add, setOpenDocs } = useStore();
   const navigate = useNavigate();
   const [type, setType] = useState(null);
   const [name, setName] = useState("");
   const [folder, setFolder] = useState("Personal");
   const [template, setTemplate] = useState("Blank");
   const selected = formats.find((f) => f.type === type);
+  const folderOptions = Array.from(
+    new Set(["Personal", "Projects", "Travel", ...(data.folders || [])]),
+  );
+
   function create(e) {
     e.preventDefault();
     let content =
@@ -51,7 +56,7 @@ export function NewDocument({ onClose }) {
             ["", ""],
           ])
         : type === "json"
-          ? "{}"
+          ? "{\n  \n}"
           : type === "csv"
             ? "Name,Value\n,"
             : type === "note" || type === "docx"
@@ -73,8 +78,9 @@ export function NewDocument({ onClose }) {
         source: "App copy",
         content,
         modified: TODAY,
+        lastOpenedAt: new Date().toISOString(),
       },
-      "Document created locally",
+      "Document created",
       "/workspace/notes-library",
     );
     setOpenDocs((v) => [...v, file.id]);
@@ -128,7 +134,7 @@ export function NewDocument({ onClose }) {
           <div className="pw-form-grid">
             <Select
               label="Folder"
-              options={["Personal", "Projects", "Travel"]}
+              options={folderOptions}
               value={folder}
               onChange={(e) => setFolder(e.target.value)}
             />
@@ -157,33 +163,22 @@ export function NewDocument({ onClose }) {
     </Modal>
   );
 }
+
 function GoogleDrive() {
-  const { data, commit, add, notify } = useStore();
-  const navigate = useNavigate();
-  const [error, setError] = useState(false);
-  const [selected, setSelected] = useState(false);
-  const files = [
-    {
-      name: "Japan itinerary",
-      type: "docx",
-      content: "<h1>Japan itinerary</h1><p>Tokyo → Kyoto → Osaka</p>",
-    },
-    {
-      name: "Travel expenses",
-      type: "xlsx",
-      content: JSON.stringify([
-        ["Category", "Amount"],
-        ["Rail pass", "15000"],
-      ]),
-    },
-  ];
+  const { data, commit, notify, providers } = useStore();
   return (
     <>
       <PageTitle
         title="Google Drive"
         description="Selected files, with their source kept clear."
       >
-        <Badge>Connected Drive</Badge>
+        <Badge>
+          {providers.googleOAuthConfigured
+            ? data.connections.drive
+              ? "Connected Drive"
+              : "Not connected"
+            : "OAuth setup required"}
+        </Badge>
       </PageTitle>
       <div className="pw-connection-banner">
         <Cloud size={30} />
@@ -191,28 +186,34 @@ function GoogleDrive() {
           <h2>
             {data.connections.drive
               ? "Selected-file Drive connection"
-              : "Bring a few ideas along."}
+              : "Bring selected Google Drive files along."}
           </h2>
           <p>
-            {data.connections.drive
-              ? "jon@example.com · Selected files only."
-              : "Connect selected files from your Google Drive workspace."}
+            {providers.googleOAuthConfigured
+              ? "Connect selected files through Google Picker / OAuth."
+              : "Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured on the server."}
           </p>
         </div>
         <Button
           kind="primary"
           disabled={data.settings.offline}
-          onClick={() => {
-            commit(
-              data.connections.drive
-                ? "Google Drive disconnected"
-                : "Google Drive connected",
-              (d) => ({
+          onClick={async () => {
+            if (data.connections.drive) {
+              commit("Google Drive disconnected", (d) => ({
                 ...d,
-                connections: { ...d.connections, drive: !d.connections.drive },
-              }),
-            );
-            setError(false);
+                connections: { ...d.connections, drive: false },
+              }));
+              return;
+            }
+            try {
+              await api.connectIntegration("drive");
+              commit("Google Drive connected", (d) => ({
+                ...d,
+                connections: { ...d.connections, drive: true },
+              }));
+            } catch (err) {
+              notify(err.message);
+            }
           }}
         >
           {data.connections.drive ? "Disconnect Drive" : "Connect Drive"}
@@ -224,83 +225,34 @@ function GoogleDrive() {
           unavailable.
         </div>
       )}
-      {data.connections.drive && (
-        <>
-          <div className="pw-toolbar">
-            <Button icon={Plus} onClick={() => setSelected(true)}>
-              Select files
-            </Button>
-          </div>
-          {error ? (
-            <Empty
-              title="Drive permission expired."
-              text="Reconnect your account to continue accessing selected files."
-            >
-              <Button onClick={() => setError(false)}>Reconnect Drive</Button>
-            </Empty>
-          ) : selected ? (
-            <div className="pw-list-surface">
-              {files.map((f) => (
-                <div className="pw-file-row" key={f.name}>
-                  <span className={`pw-file-icon ${f.type}`}>
-                    <FileText size={20} />
-                  </span>
-                  <div className="pw-file-name">
-                    <strong>{f.name}</strong>
-                    <small>Google Drive original · read-only</small>
-                  </div>
-                  <Badge>{f.type.toUpperCase()}</Badge>
-                  <Button
-                    icon={Copy}
-                    onClick={() => {
-                      if (data.settings.offline) {
-                        notify("Uncached file unavailable offline");
-                        return;
-                      }
-                      const file = add(
-                        "files",
-                        {
-                          ...f,
-                          id: uid(),
-                          folder: "Travel",
-                          source: "Imported Google Drive copy",
-                          modified: TODAY,
-                        },
-                        "File imported as a separate local copy",
-                        "/workspace/notes-library",
-                      );
-                      navigate("/workspace/editor/" + file.id);
-                    }}
-                  >
-                    Import copy
-                  </Button>
-                  <Button
-                    kind="text"
-                    onClick={() =>
-                      notify(
-                        "Original source file is stored in Google Drive.",
-                      )
-                    }
-                  >
-                    Source details
-                  </Button>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <Empty
-              title="Choose what belongs here."
-              text="Only the files you explicitly select appear in this workspace."
-            />
-          )}
-        </>
-      )}
+      <Empty
+        title={
+          providers.googleOAuthConfigured
+            ? "No Google Drive files selected yet."
+            : "Google Drive integration not configured."
+        }
+        text={
+          providers.googleOAuthConfigured
+            ? "Use Google Picker to authorize specific files."
+            : "Configure GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in server/.env to enable real Google Drive selected-file OAuth."
+        }
+      />
     </>
   );
 }
+
 export default function Workspace() {
   const { view } = useParams();
-  const { data, update, add, commit, openDocs, drafts, notify } = useStore();
+  const {
+    data,
+    update,
+    add,
+    commit,
+    openDocs,
+    drafts,
+    notify,
+    serverConnected,
+  } = useStore();
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const [folder, setFolder] = useState("All folders");
@@ -316,9 +268,20 @@ export default function Workspace() {
   const [upload, setUpload] = useState(null);
   const [favorites, setFavorites] = useState(false);
   const [folderNew, setFolderNew] = useState(false);
-  const [customFolders, setCustomFolders] = useState([]);
   const input = useRef(null);
+
   if (view === "google-drive") return <GoogleDrive />;
+
+  const allFolders = Array.from(
+    new Set([
+      "Personal",
+      "Projects",
+      "Travel",
+      ...(data.folders || []),
+      ...data.files.map((f) => f.folder).filter(Boolean),
+    ]),
+  );
+
   const trash = view === "trash";
   let files = data.files.filter(
     (f) =>
@@ -330,11 +293,22 @@ export default function Workspace() {
   );
   if (view === "open-documents")
     files = files.filter((f) => openDocs.includes(f.id));
-  files.sort((a, b) =>
-    sort === "Name A–Z"
-      ? a.name.localeCompare(b.name)
-      : b.modified.localeCompare(a.modified),
-  );
+  if (view === "recent-documents") {
+    files = [...files]
+      .sort((a, b) =>
+        (b.lastOpenedAt || b.modified || "").localeCompare(
+          a.lastOpenedAt || a.modified || "",
+        ),
+      )
+      .slice(0, 12);
+  } else {
+    files.sort((a, b) =>
+      sort === "Name A–Z"
+        ? a.name.localeCompare(b.name)
+        : (b.modified || "").localeCompare(a.modified || ""),
+    );
+  }
+
   const title =
     view === "recent-documents"
       ? "Recent Documents"
@@ -345,6 +319,7 @@ export default function Workspace() {
           : trash
             ? "Trash"
             : "Notes Library";
+
   async function importFiles(list) {
     const chosen = [...list];
     if (!chosen.length) return;
@@ -359,7 +334,7 @@ export default function Workspace() {
         continue;
       }
       const ext = f.name.split(".").pop().toLowerCase();
-      const type =
+      const fileType =
         ext === "png" || ext === "jpg" || ext === "jpeg" || ext === "webp"
           ? "image"
           : ext === "tsv"
@@ -367,16 +342,17 @@ export default function Workspace() {
             : ["txt", "md", "json", "csv", "docx", "xlsx", "pdf"].includes(ext)
               ? ext
               : null;
-      if (!type) {
+      if (!fileType) {
         notify(`${f.name}: unsupported type. Original file unchanged.`);
         continue;
       }
       let content = "";
-      if (["txt", "md", "json", "csv"].includes(type)) content = await f.text();
-      if (type === "docx")
+      if (["txt", "md", "json", "csv"].includes(fileType))
+        content = await f.text();
+      if (fileType === "docx")
         content =
           "<h1>Imported Word file</h1><p>This document has been imported into your workspace library.</p>";
-      if (type === "xlsx")
+      if (fileType === "xlsx")
         content = JSON.stringify([
           ["Imported workbook", "Notes"],
           ["Original file", "Preserved"],
@@ -384,31 +360,63 @@ export default function Workspace() {
       const duplicate = data.files.some(
         (x) => x.name === f.name.replace(/\.[^.]+$/, "") && !x.deleted,
       );
+      const id = uid();
+      const targetFolder = folder === "All folders" ? "Personal" : folder;
+      const cleanName =
+        f.name.replace(/\.[^.]+$/, "") + (duplicate ? " (imported copy)" : "");
+
+      if (serverConnected && !data.settings.offline) {
+        try {
+          const buf = await f.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          let binary = "";
+          for (let i = 0; i < bytes.byteLength; i++) {
+            binary += String.fromCharCode(bytes[i]);
+          }
+          await api.uploadFile({
+            id,
+            name: cleanName,
+            originalName: f.name,
+            type: fileType,
+            mimeType: f.type || "application/octet-stream",
+            folder: targetFolder,
+            source: "App Drive upload · original preserved",
+            content,
+            base64Data: btoa(binary),
+            modified: TODAY,
+          });
+        } catch {
+          // Fallback to local state if upload fails
+        }
+      }
+
       records.push({
-        id: uid(),
-        name:
-          f.name.replace(/\.[^.]+$/, "") +
-          (duplicate ? " (imported copy)" : ""),
+        id,
+        name: cleanName,
         originalName: f.name,
-        type,
-        folder: folder === "All folders" ? "Personal" : folder,
-        source: "Local import · original preserved",
+        type: fileType,
+        folder: targetFolder,
+        source:
+          serverConnected && !data.settings.offline
+            ? "App Drive copy · original preserved"
+            : "Local import · original preserved",
         content,
         url: URL.createObjectURL(f),
-        temporary: true,
+        temporary: !serverConnected || data.settings.offline,
         modified: TODAY,
         pending: data.settings.offline,
       });
     }
     if (records.length)
       commit(
-        `${records.length} local file ${records.length === 1 ? "copy" : "copies"} imported`,
+        `${records.length} file ${records.length === 1 ? "copy" : "copies"} imported`,
         (d) => ({ ...d, files: [...d.files, ...records] }),
         "/workspace/app-drive",
       );
-    setUpload({ name: "Local import complete", progress: 100 });
+    setUpload({ name: "Import complete", progress: 100 });
     setTimeout(() => setUpload(null), 2000);
   }
+
   function downloadSelection() {
     const bundle = {};
     for (const id of selected) {
@@ -438,8 +446,9 @@ export default function Workspace() {
       zipSync(bundle),
       "application/zip",
     );
-    notify("Local ZIP prepared");
+    notify("ZIP archive prepared");
   }
+
   return (
     <>
       <PageTitle
@@ -448,7 +457,7 @@ export default function Workspace() {
           trash
             ? "A second chance for things you’ve set aside."
             : view === "app-drive"
-              ? "Your files, organized in one quiet place."
+              ? "Your private files, organized in one quiet place."
               : "Thoughts, plans and ideas. A place to keep them."
         }
       >
@@ -458,8 +467,9 @@ export default function Workspace() {
       </PageTitle>
       {view === "app-drive" && (
         <div className="pw-notice">
-          Local workspace library · Selected files are stored as local browser
-          copies for your workspace.
+          {serverConnected && !data.settings.offline
+            ? "Private App Drive · Selected device files are copied into your authenticated workspace storage."
+            : "Local workspace library · Selected files are stored as local browser copies for your workspace."}
         </div>
       )}
       <div className="pw-toolbar">
@@ -504,13 +514,7 @@ export default function Workspace() {
             value={folder}
             onChange={(e) => setFolder(e.target.value)}
           >
-            {[
-              "All folders",
-              "Personal",
-              "Projects",
-              "Travel",
-              ...customFolders,
-            ].map((v) => (
+            {["All folders", ...allFolders].map((v) => (
               <option key={v}>{v}</option>
             ))}
           </select>
@@ -628,9 +632,7 @@ export default function Workspace() {
                 <strong>{f.name}</strong>
                 <small>
                   {f.folder} ·{" "}
-                  {f.pending
-                    ? "Saved on device · pending sync"
-                    : f.source}
+                  {f.pending ? "Saved on device · pending sync" : f.source}
                   {drafts[f.id] !== undefined ? " · Draft" : ""}
                 </small>
               </button>
@@ -696,7 +698,9 @@ export default function Workspace() {
           {files.length} documents ·{" "}
           {view === "open-documents"
             ? "Drafts are kept while switching tabs."
-            : "Saved on this device."}
+            : serverConnected && !data.settings.offline
+              ? "Synced with Neon workspace."
+              : "Saved on this device."}
         </span>
         {view === "app-drive" && (
           <span>Drop local files here to import copies.</span>
@@ -726,7 +730,7 @@ export default function Workspace() {
             />
             <Select
               label="Move to folder"
-              options={["Personal", "Projects", "Travel", ...customFolders]}
+              options={allFolders}
               value={destination}
               onChange={(e) => setDestination(e.target.value)}
             />
@@ -761,7 +765,7 @@ export default function Workspace() {
                       name: action.name + " copy",
                       source: "App copy",
                     },
-                    "Local copy created",
+                    "Copy created",
                   );
                   setAction(null);
                 }}
@@ -777,6 +781,11 @@ export default function Workspace() {
                     a.href = action.url;
                     a.download = action.originalName || action.name;
                     a.click();
+                  } else if (action.storageKey && serverConnected) {
+                    window.open(
+                      `/api/v1/files/${action.id}/download`,
+                      "_blank",
+                    );
                   } else
                     download(
                       action.name +
@@ -810,12 +819,12 @@ export default function Workspace() {
       )}
       {confirm && (
         <Confirm
-          title="Permanently remove this local file?"
+          title="Permanently remove this file?"
           text={`“${confirm.name}” will be permanently removed from your workspace library. The original device file is unchanged.`}
           danger
           onClose={() => setConfirm(null)}
           onConfirm={() => {
-            commit("File removed from local library", (d) => ({
+            commit("File permanently removed", (d) => ({
               ...d,
               files: d.files.filter((f) => f.id !== confirm.id),
             }));
@@ -830,11 +839,14 @@ export default function Workspace() {
             onSubmit={(e) => {
               e.preventDefault();
               const n = new FormData(e.target).get("folder").trim();
-              if (n && !customFolders.includes(n))
-                setCustomFolders([...customFolders, n]);
+              if (n && !allFolders.includes(n)) {
+                commit("Folder created", (d) => ({
+                  ...d,
+                  folders: [...(d.folders || []), n],
+                }));
+              }
               setFolder(n);
               setFolderNew(false);
-              notify("Folder created for this session");
             }}
           >
             <Field label="Folder name" name="folder" required maxLength={60} />

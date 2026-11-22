@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useStore } from "./Store";
 import { emails } from "../data/fixtures";
+import { api } from "../lib/apiClient";
 import {
   Button,
   IconButton,
@@ -24,32 +25,22 @@ import {
 
 export default function Inbox() {
   const { view } = useParams();
-  const { data, commit, notify } = useStore();
+  const { data, commit, notify, providers } = useStore();
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState(null);
   const [attachment, setAttachment] = useState(null);
-  const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
+
   const account = view?.startsWith("gmail-account-")
     ? Number(view.split("-").at(-1))
     : null;
-  const connected = account ? data.connections["gmail" + account] : true;
-  const allEmails = [
-    ...emails,
-    ...(data.settings.extraGmail || []).map((a, i) => ({
-      id: "extra" + i,
-      account: i + 3,
-      sender: "Personal Workspace",
-      initial: "P",
-      subject: "Welcome to your new inbox",
-      snippet: "Your connected account is ready.",
-      body: "This mailbox view is connected and ready for reading.",
-      time: "Just now",
-      unread: true,
-      cached: true,
-    })),
-  ];
-  const rows = allEmails.filter(
+  const connected = account
+    ? Boolean(data.connections["gmail" + account])
+    : Object.entries(data.connections).some(
+        ([k, v]) => k.startsWith("gmail") && v,
+      );
+
+  const rows = emails.filter(
     (m) =>
       (!account || m.account === account) &&
       (view !== "unread" || m.unread) &&
@@ -60,6 +51,7 @@ export default function Inbox() {
         .toLowerCase()
         .includes(search.toLowerCase()),
   );
+
   const title = account
     ? `Gmail Account ${account}`
     : view === "unread"
@@ -67,17 +59,25 @@ export default function Inbox() {
       : view === "attachments"
         ? "Attachments"
         : "All Inboxes";
+
   function refresh() {
     if (data.settings.offline) {
       notify("Offline mode: only cached messages are available.");
+      return;
+    }
+    if (!providers.googleOAuthConfigured) {
+      notify(
+        "Gmail OAuth (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) is not configured on the server.",
+      );
       return;
     }
     setLoading(true);
     setTimeout(() => {
       setLoading(false);
       notify("Inbox refreshed");
-    }, 650);
+    }, 450);
   }
+
   return (
     <>
       <PageTitle title={title} description="A quiet place to catch up.">
@@ -92,7 +92,9 @@ export default function Inbox() {
       <div className="pw-inbox-source">
         <Badge>Read-only inbox</Badge>
         <span>
-          Focused reading mode · Unread state is preserved
+          {providers.googleOAuthConfigured
+            ? "Focused reading mode · Unread state is preserved"
+            : "OAuth setup required · Configure GOOGLE_CLIENT_ID in server/.env"}
         </span>
       </div>
       {account && (
@@ -104,35 +106,48 @@ export default function Inbox() {
                 ? "Personal"
                 : account === 2
                   ? "University"
-                  : data.settings.extraGmail?.[account - 3] || "Connected account"}
+                  : data.settings.extraGmail?.[account - 3] ||
+                    `Account ${account}`}
             </strong>
             <p>
-              {account === 1
-                ? "jon@example.com"
-                : account === 2
-                  ? "jon.study@example.com"
-                  : "additional-account@example.com"}
+              {providers.googleOAuthConfigured
+                ? connected
+                  ? "Authorized read-only mailbox"
+                  : "Not connected"
+                : "Google OAuth not configured"}
             </p>
           </div>
-          <Badge>{connected ? "Connected" : "Disconnected"}</Badge>
+          <Badge tone={connected ? "teal" : ""}>
+            {connected ? "Connected" : "Not connected"}
+          </Badge>
           <Button
-            onClick={() => {
-              commit(
-                connected
-                  ? "Account disconnected"
-                  : "Account reconnected",
-                (d) => ({
+            onClick={async () => {
+              if (connected) {
+                commit("Account disconnected", (d) => ({
                   ...d,
                   connections: {
                     ...d.connections,
-                    ["gmail" + account]: !connected,
+                    ["gmail" + account]: false,
                   },
-                }),
-              );
-              setSelected(null);
+                }));
+                setSelected(null);
+                return;
+              }
+              try {
+                await api.connectIntegration("gmail" + account);
+                commit("Account connected", (d) => ({
+                  ...d,
+                  connections: {
+                    ...d.connections,
+                    ["gmail" + account]: true,
+                  },
+                }));
+              } catch (err) {
+                notify(err.message);
+              }
             }}
           >
-            {connected ? "Disconnect" : "Reconnect"}
+            {connected ? "Disconnect" : "Connect"}
           </Button>
         </div>
       )}
@@ -147,50 +162,51 @@ export default function Inbox() {
           {data.settings.offline ? " · Cached only" : ""}
         </span>
       </div>
-      {error ? (
+      {!connected ? (
         <Empty
-          title="This account needs attention."
-          text="Connection permission expired. Your other inboxes are still available."
-        >
-          <Button
-            onClick={() => {
-              setError(false);
-              notify("Connection renewed");
-            }}
-          >
-            Reconnect
-          </Button>
-        </Empty>
-      ) : !connected ? (
-        <Empty
-          title="This account is resting."
-          text="Reconnect the account to view its messages."
+          title={
+            providers.googleOAuthConfigured
+              ? "No Gmail account connected."
+              : "Gmail read-only OAuth not configured."
+          }
+          text={
+            providers.googleOAuthConfigured
+              ? "Connect your Gmail account with read-only scope to view messages."
+              : "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in server/.env to enable real read-only Gmail OAuth."
+          }
         />
       ) : view === "attachments" ? (
         <div className="pw-list-surface">
-          {rows.map((m) => (
-            <div className="pw-attachment-row" key={m.id}>
-              <Paperclip size={20} />
-              <div>
-                <strong>{m.attachment}</strong>
-                <p>
-                  {m.sender} · Account {m.account} · Saved locally
-                </p>
+          {rows.length ? (
+            rows.map((m) => (
+              <div className="pw-attachment-row" key={m.id}>
+                <Paperclip size={20} />
+                <div>
+                  <strong>{m.attachment}</strong>
+                  <p>
+                    {m.sender} · Account {m.account}
+                  </p>
+                </div>
+                <Button onClick={() => setAttachment(m)}>View</Button>
+                <IconButton
+                  label={`Download ${m.attachment}`}
+                  onClick={() =>
+                    download(
+                      m.attachment,
+                      `Attachment for ${m.subject}\n\n${m.body}`,
+                    )
+                  }
+                >
+                  <Download size={18} />
+                </IconButton>
               </div>
-              <Button onClick={() => setAttachment(m)}>View</Button>
-              <IconButton
-                label={`Download ${m.attachment}`}
-                onClick={() =>
-                  download(
-                    m.attachment,
-                    `Attachment for ${m.subject}\n\n${m.body}`,
-                  )
-                }
-              >
-                <Download size={18} />
-              </IconButton>
-            </div>
-          ))}
+            ))
+          ) : (
+            <Empty
+              title="No attachments found."
+              text="Messages with attachments will appear here."
+            />
+          )}
         </div>
       ) : (
         <div className={`pw-email-layout ${selected ? "has-reader" : ""}`}>
@@ -228,7 +244,7 @@ export default function Inbox() {
             ) : (
               <Empty
                 title="A little quiet in your inbox."
-                text="Try another view or a different search."
+                text="No messages match this view."
               />
             )}
           </section>
@@ -247,9 +263,7 @@ export default function Inbox() {
                     kind="text"
                     icon={ArrowUpRight}
                     onClick={() =>
-                      notify(
-                        "Message synced from connected Gmail account.",
-                      )
+                      notify("Message synced from connected Gmail account.")
                     }
                   >
                     Source details
@@ -264,7 +278,10 @@ export default function Inbox() {
                   </div>
                   <div>
                     <strong>{selected.sender}</strong>
-                    <p>to Jon · Account {selected.account}</p>
+                    <p>
+                      to {(data.profile.name || "Jon").split(" ")[0]} · Account{" "}
+                      {selected.account}
+                    </p>
                   </div>
                   <small>{selected.time}</small>
                 </div>

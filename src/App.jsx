@@ -43,7 +43,7 @@ import {
   Settings,
   PrivateVault,
 } from "./components/Utilities";
-import { navigation, route, slug } from "./data/fixtures";
+import { emails, navigation, route, slug } from "./data/fixtures";
 import { Button, Icon, IconButton, Mascot, Modal } from "./components/ui";
 import "./styles.css";
 
@@ -70,6 +70,7 @@ class ErrorBoundary extends Component {
     );
   }
 }
+
 function Application() {
   const {
     data,
@@ -80,6 +81,8 @@ function Application() {
     undo,
     drafts,
     saveError,
+    serverConnected,
+    syncState,
   } = useStore();
   const [stage, setStage] = useState("splash");
   const pin = useRef(null);
@@ -214,6 +217,15 @@ function Application() {
   }
   const primary = Object.keys(navigation);
   const assistantDog = active === "lifestyle" ? "badi" : "max";
+  const unreadEmails = emails.filter((e) => e.unread).length;
+  const saveStatusLabel = data.settings.offline
+    ? "Offline"
+    : serverConnected
+      ? syncState === "synced"
+        ? "Saved to Neon"
+        : "Sync pending"
+      : "Device only";
+
   return (
     <div className="pw-root" data-theme={theme}>
       {stage === "app" ? (
@@ -238,7 +250,9 @@ function Application() {
                 >
                   <Icon name={s[0].toUpperCase() + s.slice(1)} />
                   <span>{s[0].toUpperCase() + s.slice(1)}</span>
-                  {s === "inbox" && <small>2</small>}
+                  {s === "inbox" && unreadEmails > 0 && (
+                    <small>{unreadEmails}</small>
+                  )}
                 </NavLink>
               ))}
             </nav>
@@ -246,7 +260,14 @@ function Application() {
               <div className="pw-device-note">
                 <span className="pw-status-dot" />
                 <span>
-                  Saved on this device<small>Local workspace</small>
+                  {serverConnected && !data.settings.offline
+                    ? "Saved to Neon"
+                    : "Saved on this device"}
+                  <small>
+                    {serverConnected && !data.settings.offline
+                      ? "Neon Postgres synced"
+                      : "Local workspace"}
+                  </small>
                 </span>
               </div>
               <button
@@ -270,9 +291,17 @@ function Application() {
                   navigate("/settings");
                 }}
               >
-                <div className="pw-avatar">JD</div>
+                <div className="pw-avatar">
+                  {(data.profile.name || "JD")
+                    .split(" ")
+                    .map((w) => w[0])
+                    .slice(0, 2)
+                    .join("")}
+                </div>
                 <span>
-                  <strong>{data.profile.name.split(" ")[0]}’s workspace</strong>
+                  <strong>
+                    {(data.profile.name || "Jon").split(" ")[0]}’s workspace
+                  </strong>
                   <small>Just for you</small>
                 </span>
                 <ChevronRight size={15} />
@@ -378,9 +407,7 @@ function Application() {
                   ) : (
                     <span className="pw-status-dot" />
                   )}
-                  <span>
-                    {data.settings.offline ? "Offline" : "Device only"}
-                  </span>
+                  <span>{saveStatusLabel}</span>
                 </span>
                 <IconButton label="Quick add" onClick={() => setQuick(true)}>
                   <Plus size={19} />
@@ -413,7 +440,11 @@ function Application() {
                   aria-label="Open profile settings"
                   onClick={() => navigate("/settings")}
                 >
-                  JD
+                  {(data.profile.name || "JD")
+                    .split(" ")
+                    .map((w) => w[0])
+                    .slice(0, 2)
+                    .join("")}
                 </button>
               </div>
             </header>
@@ -596,8 +627,8 @@ function Application() {
           <Brand onClick={() => setStage("welcome")} />
           <h1>A little pause.</h1>
           <p>
-            Your session has locked due to inactivity. Your local records are
-            still available.
+            Your session has locked due to inactivity. Your workspace records
+            remain safely stored.
           </p>
           <Button
             kind="primary"
@@ -613,6 +644,7 @@ function Application() {
     </div>
   );
 }
+
 function MessageIcon() {
   return (
     <svg
@@ -629,6 +661,7 @@ function MessageIcon() {
     </svg>
   );
 }
+
 export default function PersonalWorkspace() {
   return (
     <ErrorBoundary>

@@ -20,9 +20,11 @@ import {
   Eye,
   EyeOff,
   Plus,
+  LogOut,
 } from "lucide-react";
 import { useStore } from "./Store";
 import { initialData, navigation, route, uid } from "../data/fixtures";
+import { api } from "../lib/apiClient";
 import {
   Button,
   IconButton,
@@ -106,6 +108,7 @@ export function CommandSearch({ onClose }) {
     </Modal>
   );
 }
+
 export function Notifications({ onClose }) {
   const { data, commit, setData } = useStore();
   const [filter, setFilter] = useState("All");
@@ -228,6 +231,7 @@ export function Notifications({ onClose }) {
     </div>
   );
 }
+
 const sections = [
   ["Profile", UserRound],
   ["Appearance & Accessibility", Sun],
@@ -239,8 +243,23 @@ const sections = [
   ["Security", Shield],
   ["Data & Storage", HardDrive],
 ];
+
 export function Settings({ onLock, onReplay }) {
-  const { data, commit, notify, setData, setAssistant } = useStore();
+  const {
+    data,
+    commit,
+    notify,
+    setData,
+    setAssistant,
+    serverConnected,
+    syncState,
+    lastSyncedAt,
+    pendingSyncCount,
+    pushToServer,
+    providers,
+    setAuthUser,
+    setServerConnected,
+  } = useStore();
   const navigate = useNavigate();
   const [section, setSection] = useState("Profile");
   const [reset, setReset] = useState(false);
@@ -249,27 +268,30 @@ export function Settings({ onLock, onReplay }) {
   const [connect, setConnect] = useState(null);
   const [account, setAccount] = useState("");
   const settings = data.settings;
+
   const setting = (key, value) =>
     commit(
-      "Preference saved on this device",
+      "Preference saved",
       (d) => ({ ...d, settings: { ...d.settings, [key]: value } }),
       null,
       { undo: false },
     );
+
   const profile = (key, value) =>
     commit(
-      "Profile saved on this device",
+      "Profile saved",
       (d) => ({ ...d, profile: { ...d.profile, [key]: value } }),
       null,
       { undo: false },
     );
-  const pending = data.activity.filter((a) => a.category === "Activity").length;
-  function syncNow() {
+
+  async function syncNow() {
     if (!settings.syncEnabled || settings.offline) return;
     setSync(true);
-    setTimeout(() => {
-      setSync(false);
-      notify("Workspace sync complete.");
+    const ok = await pushToServer(data, true);
+    setSync(false);
+    if (ok) {
+      notify("Workspace synced to Neon Postgres.");
       commit(
         "Workspace sync finished",
         (d) => ({
@@ -279,8 +301,13 @@ export function Settings({ onLock, onReplay }) {
         null,
         { undo: false },
       );
-    }, 700);
+    } else {
+      notify(
+        "Server sync unavailable (sign in to connect Neon cloud sync). Local changes remain saved on this device.",
+      );
+    }
   }
+
   return (
     <>
       <PageTitle
@@ -328,7 +355,11 @@ export function Settings({ onLock, onReplay }) {
                 </div>
                 <div>
                   <h3>{data.profile.name}</h3>
-                  <p>Personal profile · Saved on this device</p>
+                  <p>
+                    {serverConnected
+                      ? `Signed in · Synced with Neon Postgres`
+                      : "Personal profile · Local device session"}
+                  </p>
                   {data.profile.badge && (
                     <Badge tone="teal">{data.profile.badge}</Badge>
                   )}
@@ -339,7 +370,7 @@ export function Settings({ onLock, onReplay }) {
                 onSubmit={(e) => {
                   e.preventDefault();
                   const f = new FormData(e.target);
-                  commit("Profile saved on this device", (d) => ({
+                  commit("Profile saved", (d) => ({
                     ...d,
                     profile: {
                       ...d.profile,
@@ -367,14 +398,23 @@ export function Settings({ onLock, onReplay }) {
                     maxLength={300}
                   />
                 </Field>
-                <Field label="Email" value="jon@example.com" readOnly />
+                <Field
+                  label="Email"
+                  value={data.profile.email || "jon@example.com"}
+                  readOnly
+                />
                 <Button
                   type="button"
-                  onClick={() =>
-                    notify(
-                      "Email verification link sent to your address.",
-                    )
-                  }
+                  onClick={async () => {
+                    try {
+                      await api.verifyEmail({
+                        email: data.profile.email || "jon@example.com",
+                      });
+                      notify("Verification email sent.");
+                    } catch (err) {
+                      notify(err.message);
+                    }
+                  }}
                 >
                   Change email
                 </Button>
@@ -407,9 +447,23 @@ export function Settings({ onLock, onReplay }) {
                     options={["Monday", "Sunday"]}
                   />
                 </div>
-                <Button kind="primary" type="submit">
-                  Save profile
-                </Button>
+                <div className="pw-row-wrap">
+                  <Button kind="primary" type="submit">
+                    Save profile
+                  </Button>
+                  <Button
+                    type="button"
+                    icon={LogOut}
+                    onClick={async () => {
+                      await api.logout().catch(() => {});
+                      setAuthUser(null);
+                      setServerConnected(false);
+                      onLock("welcome");
+                    }}
+                  >
+                    Sign out
+                  </Button>
+                </div>
               </form>
             </>
           ) : section === "Appearance & Accessibility" ? (
@@ -449,8 +503,9 @@ export function Settings({ onLock, onReplay }) {
           ) : section === "Offline & Sync" ? (
             <>
               <div className="pw-notice">
-                Your workspace saves automatically on this device and keeps
-                offline changes ready to sync.
+                {serverConnected
+                  ? "Connected to Neon Postgres. Changes sync according to your mode below."
+                  : "Working locally on this device. Sign in to enable Neon cloud synchronization."}
               </div>
               <Toggle
                 label="Enable cloud synchronization"
@@ -527,41 +582,32 @@ export function Settings({ onLock, onReplay }) {
                 onChange={(v) => setting("reconnect", v)}
                 disabled={!settings.syncEnabled || settings.mode === "Manual"}
               />
-              {!settings.syncEnabled ? (
-                <p>Sync disabled. Device changes are retained.</p>
-              ) : settings.mode === "Manual" ||
-                (!settings.scheduled && !settings.afterAction) ? (
-                <p>
-                  Changes sync only when you select Sync now.
-                </p>
-              ) : (
-                <p>
-                  Automatic sync ·{" "}
-                  {settings.scheduled
-                    ? `Every ${settings.interval} minutes`
-                    : ""}
-                  {settings.afterAction ? " · After saved changes" : ""}
-                </p>
-              )}
               <Toggle
                 label="Work offline"
-                description="Keep local editing available; pause provider connections."
+                description="Keep local editing available; pause server and provider connections."
                 checked={settings.offline}
                 onChange={(v) => setting("offline", v)}
               />
               <div className="pw-setting-row">
                 <div>
-                  <strong>Device changes</strong>
+                  <strong>Sync status</strong>
                   <p>
-                    {pending} local activity entries · Saved on this device
+                    {pendingSyncCount} pending local changes
+                    {lastSyncedAt
+                      ? ` · Last synced ${new Date(lastSyncedAt).toLocaleTimeString()}`
+                      : ""}
                   </p>
                 </div>
-                <Badge>
+                <Badge tone={syncState === "synced" ? "teal" : ""}>
                   {settings.offline
                     ? "Offline"
-                    : settings.mode === "Manual"
-                      ? "Manual sync"
-                      : "Synced"}
+                    : !serverConnected
+                      ? "Saved on device"
+                      : settings.mode === "Manual"
+                        ? "Manual sync"
+                        : syncState === "synced"
+                          ? "Saved to Neon"
+                          : "Sync pending"}
                 </Badge>
               </div>
               <div className="pw-row-wrap">
@@ -582,25 +628,53 @@ export function Settings({ onLock, onReplay }) {
               <p>
                 Manage your connected workspace integrations and mailboxes.
               </p>
+              <div className="pw-notice">
+                External integrations require server-side OAuth credentials (
+                <code>GOOGLE_CLIENT_ID</code> / <code>NOTION_CLIENT_ID</code>).
+                No third-party passwords are ever collected.
+              </div>
               {[
-                ["drive", "Google Drive", "Selected-file access"],
-                ["notion", "Notion", "Import selected pages as local copies"],
-                ["gmail1", "Gmail Account 1", "Read-only inbox access"],
-                ["gmail2", "Gmail Account 2", "Read-only inbox access"],
+                [
+                  "drive",
+                  "Google Drive",
+                  "Selected-file access",
+                  providers.googleOAuthConfigured,
+                ],
+                [
+                  "notion",
+                  "Notion",
+                  "Import selected pages as local copies",
+                  providers.notionOAuthConfigured,
+                ],
+                [
+                  "gmail1",
+                  "Gmail Account 1",
+                  "Read-only inbox access",
+                  providers.googleOAuthConfigured,
+                ],
+                [
+                  "gmail2",
+                  "Gmail Account 2",
+                  "Read-only inbox access",
+                  providers.googleOAuthConfigured,
+                ],
                 ...(settings.extraGmail || []).map((name, i) => [
                   "gmail" + (i + 3),
                   name,
                   "Read-only inbox access",
+                  providers.googleOAuthConfigured,
                 ]),
-              ].map(([key, name, desc]) => (
+              ].map(([key, name, desc, isConfigured]) => (
                 <div className="pw-connected-app" key={key}>
                   <div>
                     <h3>{name}</h3>
                     <p>{desc}</p>
-                    <Badge>
+                    <Badge tone={data.connections[key] ? "teal" : ""}>
                       {data.connections[key]
                         ? "Connected"
-                        : "Not connected"}
+                        : isConfigured
+                          ? "Not connected"
+                          : "Setup required (OAuth not configured)"}
                     </Badge>
                   </div>
                   <Button
@@ -648,7 +722,7 @@ export function Settings({ onLock, onReplay }) {
                   e.preventDefault();
                   if (!account.trim()) return;
                   const index = (settings.extraGmail || []).length + 3;
-                  commit("Additional mailbox connected", (d) => ({
+                  commit("Mailbox slot added", (d) => ({
                     ...d,
                     settings: {
                       ...d.settings,
@@ -657,7 +731,10 @@ export function Settings({ onLock, onReplay }) {
                         account.trim(),
                       ],
                     },
-                    connections: { ...d.connections, ["gmail" + index]: true },
+                    connections: {
+                      ...d.connections,
+                      ["gmail" + index]: false,
+                    },
                   }));
                   setAccount("");
                 }}
@@ -740,8 +817,8 @@ export function Settings({ onLock, onReplay }) {
                 onChange={(v) => profile("quiet", v)}
               />
               <div className="pw-notice">
-                On-device companions only. Every suggested change requires your
-                confirmation.
+                Deterministic command parser · Every proposed change requires
+                your review and confirmation before writing to Neon.
               </div>
               <Field label="Companion display name">
                 <input
@@ -788,13 +865,13 @@ export function Settings({ onLock, onReplay }) {
           ) : section === "Security" ? (
             <>
               <div className="pw-notice">
-                Protect your active workspace session with a quick six-digit
-                PIN and automatic lock timer.
+                Protect your active workspace session with a server-verified
+                six-digit PIN and automatic lock timer.
               </div>
               <div className="pw-setting-row">
                 <div>
                   <strong>App PIN</strong>
-                  <p>Six-digit lock code for your active workspace.</p>
+                  <p>Six-digit secondary lock code for your active workspace.</p>
                 </div>
                 <Button onClick={() => onLock("pin-setup")}>
                   Set / change PIN
@@ -811,23 +888,23 @@ export function Settings({ onLock, onReplay }) {
                 value={settings.autoLock || "Off"}
                 onChange={(e) => setting("autoLock", e.target.value)}
               />
-              <Button icon={LockKeyhole} onClick={() => onLock("pin-unlock")}>
+              <Button
+                icon={LockKeyhole}
+                onClick={async () => {
+                  await api.lockPin().catch(() => {});
+                  onLock("pin-unlock");
+                }}
+              >
                 Lock session
               </Button>
               <Button onClick={onReplay}>Replay splash & welcome</Button>
-              <p className="pw-muted">
-                Refreshing resets the session PIN while keeping your saved
-                workspace data on this device.
-              </p>
             </>
           ) : (
             <>
-              <p>
-                Manage the workspace data stored in this browser.
-              </p>
+              <p>Manage your workspace records and exports.</p>
               <div className="pw-setting-row">
                 <div>
-                  <strong>Local records</strong>
+                  <strong>Workspace records</strong>
                   <p>
                     {data.tasks.length} tasks · {data.goals.length} goals ·{" "}
                     {data.files.length} documents
@@ -837,7 +914,7 @@ export function Settings({ onLock, onReplay }) {
                   icon={Download}
                   onClick={() =>
                     download(
-                      "personal-workspace-local-data.json",
+                      "personal-workspace-data.json",
                       JSON.stringify(
                         {
                           ...data,
@@ -856,7 +933,7 @@ export function Settings({ onLock, onReplay }) {
                     )
                   }
                 >
-                  Export local data
+                  Export workspace data
                 </Button>
               </div>
               <Button onClick={() => navigate("/workspace/trash")}>
@@ -865,10 +942,6 @@ export function Settings({ onLock, onReplay }) {
               <Button kind="danger" onClick={() => setClear(true)}>
                 Reset workspace data
               </Button>
-              <div className="pw-notice">
-                Imported files and meal photos are stored locally with your
-                workspace.
-              </div>
             </>
           )}
         </section>
@@ -897,12 +970,21 @@ export function Settings({ onLock, onReplay }) {
       {clear && (
         <Confirm
           title="Reset workspace data?"
-          text="This restores the default tasks, files and preferences in this browser. No external account or device file is affected."
+          text="This clears all tasks, goals, files, workouts, and meals in your workspace."
           danger
           onClose={() => setClear(false)}
-          onConfirm={() => {
-            setData(structuredClone(initialData));
-            notify("Workspace data restored to defaults");
+          onConfirm={async () => {
+            if (serverConnected) {
+              try {
+                const res = await api.resetWorkspace();
+                if (res?.data) setData(res.data);
+              } catch {
+                setData(structuredClone(initialData));
+              }
+            } else {
+              setData(structuredClone(initialData));
+            }
+            notify("Workspace data reset");
             navigate("/plan/calendar");
           }}
         />
@@ -910,11 +992,12 @@ export function Settings({ onLock, onReplay }) {
       {connect && (
         <Modal title="Connect integration" onClose={() => setConnect(null)}>
           <div className="pw-notice">
-            Grant access for selected files or read-only inbox messages.
+            External provider OAuth boundary: Selected files for Google Drive /
+            Notion; read-only messages for Gmail.
           </div>
           <p>
-            Scope: selected files for Drive and Notion; read-only messages for
-            Gmail.
+            Server OAuth configuration is checked before initiating provider
+            authorization.
           </p>
           <div className="pw-form-actions">
             <Button
@@ -927,15 +1010,20 @@ export function Settings({ onLock, onReplay }) {
             </Button>
             <Button
               kind="primary"
-              onClick={() => {
-                commit("Integration connected", (d) => ({
-                  ...d,
-                  connections: { ...d.connections, [connect]: true },
-                }));
+              onClick={async () => {
+                try {
+                  await api.connectIntegration(connect);
+                  commit("Integration connected", (d) => ({
+                    ...d,
+                    connections: { ...d.connections, [connect]: true },
+                  }));
+                } catch (err) {
+                  notify(err.message);
+                }
                 setConnect(null);
               }}
             >
-              Allow access
+              Verify OAuth configuration
             </Button>
           </div>
         </Modal>
@@ -943,56 +1031,64 @@ export function Settings({ onLock, onReplay }) {
     </>
   );
 }
+
 export function PrivateVault({ onClose }) {
-  const { data } = useStore();
+  const { data, serverConnected } = useStore();
   const [step, setStep] = useState("pin");
   const [pin, setPin] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [reveal, setReveal] = useState(null);
-  const [items, setItems] = useState([
-    {
-      id: "v1",
-      service: "Example Studio",
-      username: "jon@example.com",
-      password: "studio-vault-key-2026",
-      url: "https://example.com",
-    },
-  ]);
+  const [items, setItems] = useState([]);
   const [edit, setEdit] = useState(null);
+  const [creating, setCreating] = useState(false);
+  const [newItem, setNewItem] = useState({
+    service: "",
+    url: "",
+    username: "",
+    password: "",
+  });
   const [query, setQuery] = useState("");
   const [copied, setCopied] = useState("");
+
   function copy(value) {
     navigator.clipboard
       ?.writeText(value)
-      .then(() =>
-        setCopied("Copied to clipboard."),
-      )
+      .then(() => setCopied("Copied to clipboard."))
       .catch(() =>
-        setCopied(
-          "Clipboard unavailable. Select the text to copy manually.",
-        ),
+        setCopied("Clipboard unavailable. Select the text to copy manually."),
       );
   }
+
+  async function handleUnlock(e) {
+    e.preventDefault();
+    setError("");
+    if (data.settings.offline || !serverConnected) {
+      setError(
+        "Private collection requires an active authenticated server connection and AES-256-GCM encryption.",
+      );
+      return;
+    }
+    try {
+      await api.unlockVault({ pin, password });
+      const res = await api.getVaultItems();
+      setItems(res.data || []);
+      setPin("");
+      setPassword("");
+      setStep("open");
+    } catch (err) {
+      setError(err.message || "Vault verification failed.");
+    }
+  }
+
   return (
-    <Modal
-      title="Private collection"
-      onClose={onClose}
-    >
+    <Modal title="Private collection" onClose={onClose}>
       <div className="pw-notice">
-        Protected workspace collection. Requires PIN and two-step verification
-        to view.
+        Protected workspace collection. Requires server-verified six-digit PIN,
+        account passphrase re-verification, and AES-256-GCM encryption.
       </div>
-      {step === "pin" ? (
-        <form
-          className="pw-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (pin.length === 6) {
-              setPin("");
-              setStep("verify");
-            } else setError("Enter your six-digit PIN.");
-          }}
-        >
+      {step !== "open" ? (
+        <form className="pw-form" onSubmit={handleUnlock}>
           <Field
             label="Session PIN (six digits)"
             type="password"
@@ -1003,90 +1099,183 @@ export function PrivateVault({ onClose }) {
             onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
             required
           />
-          <p className="pw-error" role="alert">
-            {error}
-          </p>
-          <Button kind="primary">Continue</Button>
-        </form>
-      ) : step === "verify" ? (
-        <>
-          <h3>Two-step verification</h3>
-          <p>Confirm your identity to unlock your private collection.</p>
-          {data.settings.offline ? (
-            <p className="pw-error">
-              Unavailable while offline. Verification requires an active
-              connection.
+          <Field
+            label="Account passphrase (two-step verification)"
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            placeholder="Re-enter your account passphrase"
+          />
+          {error && (
+            <p className="pw-error" role="alert">
+              {error}
             </p>
-          ) : (
-            <Button kind="primary" onClick={() => setStep("open")}>
-              Verify & unlock
-            </Button>
           )}
           <Button
-            onClick={() => setError("Verification code resent.")}
+            kind="primary"
+            type="submit"
+            disabled={data.settings.offline || !serverConnected}
           >
-            Resend code
+            Verify & unlock vault
           </Button>
-          <p role="status">{error}</p>
-        </>
+          {(!serverConnected || data.settings.offline) && (
+            <p className="pw-muted">
+              Sign in with an active server connection and configure a 6-digit
+              PIN in Security settings to use the Private Vault.
+            </p>
+          )}
+        </form>
       ) : (
         <>
-          <SearchField
-            value={query}
-            onChange={setQuery}
-            placeholder="Search private collection…"
-          />
-          {items
-            .filter((i) =>
-              i.service.toLowerCase().includes(query.toLowerCase()),
-            )
-            .map((i) => (
-              <div className="pw-vault-item" key={i.id}>
-                <h3>{i.service}</h3>
-                <p>{i.url}</p>
-                <div className="pw-row-between">
-                  <span>{i.username}</span>
-                  <IconButton
-                    label="Copy username"
-                    onClick={() => copy(i.username)}
-                  >
-                    <Copy size={16} />
-                  </IconButton>
-                </div>
-                <div className="pw-row-between">
-                  <code>{reveal === i.id ? i.password : "••••••••••••"}</code>
-                  <IconButton
-                    label="Reveal value"
-                    onClick={() => {
-                      setReveal(reveal === i.id ? null : i.id);
-                      setTimeout(() => setReveal(null), 10000);
-                    }}
-                  >
-                    {reveal === i.id ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </IconButton>
-                  <IconButton
-                    label="Copy value"
-                    onClick={() => copy(i.password)}
-                  >
-                    <Copy size={16} />
-                  </IconButton>
-                </div>
-                <div className="pw-row-wrap">
-                  <Button onClick={() => setEdit({ ...i })}>Edit entry</Button>
-                  <Button
-                    onClick={() => setItems(items.filter((x) => x.id !== i.id))}
-                  >
-                    Remove entry
-                  </Button>
-                </div>
+          <div className="pw-row-between">
+            <SearchField
+              value={query}
+              onChange={setQuery}
+              placeholder="Search private collection…"
+            />
+            <Button
+              kind="primary"
+              icon={Plus}
+              onClick={() => setCreating(!creating)}
+            >
+              Add entry
+            </Button>
+          </div>
+          {creating && (
+            <form
+              className="pw-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  const res = await api.createVaultItem(newItem);
+                  setItems([res.data, ...items]);
+                  setNewItem({
+                    service: "",
+                    url: "",
+                    username: "",
+                    password: "",
+                  });
+                  setCreating(false);
+                } catch (err) {
+                  setError(err.message);
+                }
+              }}
+            >
+              <Field
+                label="Service"
+                value={newItem.service}
+                onChange={(e) =>
+                  setNewItem({ ...newItem, service: e.target.value })
+                }
+                required
+              />
+              <Field
+                label="Service URL (optional)"
+                value={newItem.url}
+                onChange={(e) =>
+                  setNewItem({ ...newItem, url: e.target.value })
+                }
+              />
+              <Field
+                label="Username"
+                value={newItem.username}
+                onChange={(e) =>
+                  setNewItem({ ...newItem, username: e.target.value })
+                }
+                required
+              />
+              <Field
+                label="Password / Secret"
+                type="password"
+                value={newItem.password}
+                onChange={(e) =>
+                  setNewItem({ ...newItem, password: e.target.value })
+                }
+                required
+              />
+              <div className="pw-form-actions">
+                <Button type="button" onClick={() => setCreating(false)}>
+                  Cancel
+                </Button>
+                <Button kind="primary" type="submit">
+                  Encrypt & save
+                </Button>
               </div>
-            ))}
+            </form>
+          )}
+          {items.filter((i) =>
+            i.service.toLowerCase().includes(query.toLowerCase()),
+          ).length ? (
+            items
+              .filter((i) =>
+                i.service.toLowerCase().includes(query.toLowerCase()),
+              )
+              .map((i) => (
+                <div className="pw-vault-item" key={i.id}>
+                  <h3>{i.service}</h3>
+                  <p>{i.url}</p>
+                  <div className="pw-row-between">
+                    <span>{i.username}</span>
+                    <IconButton
+                      label="Copy username"
+                      onClick={() => copy(i.username)}
+                    >
+                      <Copy size={16} />
+                    </IconButton>
+                  </div>
+                  <div className="pw-row-between">
+                    <code>{reveal === i.id ? i.password : "••••••••••••"}</code>
+                    <IconButton
+                      label="Reveal value"
+                      onClick={() => {
+                        setReveal(reveal === i.id ? null : i.id);
+                        setTimeout(() => setReveal(null), 10000);
+                      }}
+                    >
+                      {reveal === i.id ? (
+                        <EyeOff size={16} />
+                      ) : (
+                        <Eye size={16} />
+                      )}
+                    </IconButton>
+                    <IconButton
+                      label="Copy value"
+                      onClick={() => copy(i.password)}
+                    >
+                      <Copy size={16} />
+                    </IconButton>
+                  </div>
+                  <div className="pw-row-wrap">
+                    <Button onClick={() => setEdit({ ...i })}>
+                      Edit entry
+                    </Button>
+                    <Button
+                      onClick={async () => {
+                        await api.deleteVaultItem(i.id);
+                        setItems(items.filter((x) => x.id !== i.id));
+                      }}
+                    >
+                      Remove entry
+                    </Button>
+                  </div>
+                </div>
+              ))
+          ) : (
+            <Empty
+              title="Vault is empty."
+              text="Add an encrypted entry when needed."
+            />
+          )}
           {edit && (
             <form
               className="pw-form"
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
-                setItems(items.map((i) => (i.id === edit.id ? edit : i)));
+                const res = await api.updateVaultItem(edit.id, edit);
+                setItems(
+                  items.map((i) => (i.id === edit.id ? res.data : i)),
+                );
                 setEdit(null);
               }}
             >
@@ -1100,15 +1289,25 @@ export function PrivateVault({ onClose }) {
                 value={edit.username}
                 onChange={(e) => setEdit({ ...edit, username: e.target.value })}
               />
-              <Button kind="primary">Save entry</Button>
+              <Field
+                label="Password"
+                type="password"
+                value={edit.password}
+                onChange={(e) => setEdit({ ...edit, password: e.target.value })}
+              />
+              <Button kind="primary" type="submit">
+                Save entry
+              </Button>
             </form>
           )}
           <p role="status">{copied}</p>
           <Button
             icon={LockKeyhole}
-            onClick={() => {
+            onClick={async () => {
+              await api.lockVault().catch(() => {});
               setStep("pin");
               setReveal(null);
+              setItems([]);
             }}
           >
             Lock collection

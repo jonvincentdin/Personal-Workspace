@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -8,8 +8,10 @@ import {
   Bold,
   Italic,
   Underline,
+  Strikethrough,
   List,
   ListOrdered,
+  CheckSquare,
   ImagePlus,
   Undo2,
   Redo2,
@@ -27,6 +29,18 @@ import {
   Highlighter,
   Crop,
   MessageSquare,
+  Table,
+  Link2,
+  Minus,
+  Eraser,
+  Printer,
+  Lock,
+  Unlock,
+  PenTool,
+  ShieldAlert,
+  Stamp,
+  Calculator,
+  Trash2,
 } from "lucide-react";
 import { useStore } from "./Store";
 import { TODAY, uid } from "../data/fixtures";
@@ -41,11 +55,12 @@ import {
   Empty,
 } from "./ui";
 
-function RichTools({ onCommand, onImage }) {
+function RichTools({ onCommand, onImage, onInsertTable, onInsertChecklist, onInsertLink, disabled = false }) {
   return (
     <>
       <select
         aria-label="Paragraph style"
+        disabled={disabled}
         onChange={(e) => onCommand("formatBlock", e.target.value)}
         defaultValue="p"
       >
@@ -53,36 +68,66 @@ function RichTools({ onCommand, onImage }) {
         <option value="h1">Heading 1</option>
         <option value="h2">Heading 2</option>
         <option value="h3">Heading 3</option>
+        <option value="pre">Code block</option>
       </select>
       {[
         [Bold, "Bold", "bold"],
         [Italic, "Italic", "italic"],
         [Underline, "Underline", "underline"],
+        [Strikethrough, "Strikethrough", "strikeThrough"],
         [List, "Bullet list", "insertUnorderedList"],
         [ListOrdered, "Numbered list", "insertOrderedList"],
         [AlignLeft, "Align left", "justifyLeft"],
         [AlignCenter, "Align center", "justifyCenter"],
         [AlignRight, "Align right", "justifyRight"],
         [Quote, "Quote", "formatBlock", "blockquote"],
+        [Minus, "Horizontal line", "insertHorizontalRule"],
+        [Eraser, "Clear formatting", "removeFormat"],
         [Undo2, "Undo", "undo"],
         [Redo2, "Redo", "redo"],
       ].map(([I, label, command, value]) => (
         <IconButton
           key={label}
           label={label}
+          disabled={disabled}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => onCommand(command, value)}
         >
           <I size={17} />
         </IconButton>
       ))}
-      <label className="pw-icon-btn" title="Insert local image">
+      <IconButton
+        label="Insert checklist"
+        disabled={disabled}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onInsertChecklist}
+      >
+        <CheckSquare size={17} />
+      </IconButton>
+      <IconButton
+        label="Insert table"
+        disabled={disabled}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onInsertTable}
+      >
+        <Table size={17} />
+      </IconButton>
+      <IconButton
+        label="Insert link"
+        disabled={disabled}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onInsertLink}
+      >
+        <Link2 size={17} />
+      </IconButton>
+      <label className={`pw-icon-btn ${disabled ? "disabled" : ""}`} title="Insert local image">
         <ImagePlus size={18} />
         <span className="pw-sr-only">Insert image</span>
         <input
           className="pw-sr-only"
           type="file"
           accept="image/*"
+          disabled={disabled}
           onChange={onImage}
         />
       </label>
@@ -91,33 +136,97 @@ function RichTools({ onCommand, onImage }) {
         <input
           aria-label="Text color"
           type="color"
+          disabled={disabled}
           onChange={(e) => onCommand("foreColor", e.target.value)}
+        />
+      </label>
+      <label className="pw-color-picker">
+        Highlight
+        <input
+          aria-label="Highlight color"
+          type="color"
+          defaultValue="#fff3b0"
+          disabled={disabled}
+          onChange={(e) => onCommand("hiliteColor", e.target.value)}
         />
       </label>
     </>
   );
 }
-function RichCanvas({ file, value, onChange, paged = false }) {
+
+function RichCanvas({ file, value, onChange, annotations = {}, onAnnotate, paged = false }) {
   const ref = useRef(null);
-  const [orientation, setOrientation] = useState("Portrait");
-  const [zoom, setZoom] = useState(100);
+  const [orientation, setOrientation] = useState(annotations.orientation || "Portrait");
+  const [pageSize, setPageSize] = useState(annotations.pageSize || "A4");
+  const [margins, setMargins] = useState(annotations.margins || "Normal");
+  const [lineSpacing, setLineSpacing] = useState(annotations.lineSpacing || "1.5");
+  const [zoom, setZoom] = useState(annotations.zoom || 100);
+  const [headerText, setHeaderText] = useState(
+    annotations.headerText ?? `${file.name} · Personal Workspace`,
+  );
+  const [footerText, setFooterText] = useState(annotations.footerText ?? "Page 1");
+  const [showPageNumbers, setShowPageNumbers] = useState(
+    annotations.showPageNumbers ?? true,
+  );
+  const [watermark, setWatermark] = useState(annotations.watermark || "None");
+  const [protectedDoc, setProtectedDoc] = useState(Boolean(annotations.protectedDoc));
+  const [layoutOpen, setLayoutOpen] = useState(false);
   const [find, setFind] = useState("");
   const [replace, setReplace] = useState("");
   const [finding, setFinding] = useState(false);
+  const [linkModal, setLinkModal] = useState(false);
+  const [linkUrl, setLinkUrl] = useState("https://");
+  const [linkText, setLinkText] = useState("");
   const [alt, setAlt] = useState("Attached reference image");
+
   useEffect(() => {
     if (ref.current && ref.current.innerHTML !== value)
       ref.current.innerHTML = value;
   }, [value]);
+
+  function syncMeta(patch) {
+    onAnnotate?.({
+      ...annotations,
+      orientation,
+      pageSize,
+      margins,
+      lineSpacing,
+      zoom,
+      headerText,
+      footerText,
+      showPageNumbers,
+      watermark,
+      protectedDoc,
+      ...patch,
+    });
+  }
+
   function command(cmd, arg) {
+    if (protectedDoc) return;
     ref.current.focus();
     document.execCommand(cmd, false, arg);
     onChange(ref.current.innerHTML);
   }
+
+  function insertTable() {
+    if (protectedDoc) return;
+    const html =
+      '<table style="width:100%;border-collapse:collapse;margin:12px 0;" border="1"><thead><tr><th style="padding:8px;text-align:left;">Column 1</th><th style="padding:8px;text-align:left;">Column 2</th><th style="padding:8px;text-align:left;">Column 3</th></tr></thead><tbody><tr><td style="padding:8px;">Item</td><td style="padding:8px;">Details</td><td style="padding:8px;">Notes</td></tr><tr><td style="padding:8px;">Item</td><td style="padding:8px;">Details</td><td style="padding:8px;">Notes</td></tr></tbody></table><p></p>';
+    command("insertHTML", html);
+  }
+
+  function insertChecklist() {
+    if (protectedDoc) return;
+    const html =
+      '<ul style="list-style:none;padding-left:4px;"><li><input type="checkbox" /> Action item</li><li><input type="checkbox" /> Next step</li></ul><p></p>';
+    command("insertHTML", html);
+  }
+
   function image(e) {
-    const file = e.target.files[0];
-    if (!file) return;
-    if (file.size > 4 * 1024 * 1024) return;
+    if (protectedDoc) return;
+    const f = e.target.files[0];
+    if (!f) return;
+    if (f.size > 4 * 1024 * 1024) return;
     const reader = new FileReader();
     reader.onload = () => {
       const img = document.createElement("img");
@@ -128,40 +237,119 @@ function RichCanvas({ file, value, onChange, paged = false }) {
       ref.current.appendChild(img);
       onChange(ref.current.innerHTML);
     };
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(f);
   }
+
+  const plainText = useMemo(
+    () =>
+      String(value || "")
+        .replace(/<[^>]*>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim(),
+    [value],
+  );
+  const wordCount = plainText ? plainText.split(/\s+/).length : 0;
+  const charCount = plainText.length;
+  const headings = [...String(value || "").matchAll(/<h[123][^>]*>(.*?)<\/h[123]>/g)];
+  const marginPad =
+    margins === "Narrow" ? "24px" : margins === "Wide" ? "64px" : "42px";
+
   return (
     <>
       <div className="pw-editor-tools">
-        <RichTools onCommand={command} onImage={image} />
+        <RichTools
+          onCommand={command}
+          onImage={image}
+          onInsertTable={insertTable}
+          onInsertChecklist={insertChecklist}
+          onInsertLink={() => setLinkModal(true)}
+          disabled={protectedDoc}
+        />
         <IconButton
           label="Find and replace"
           onClick={() => setFinding(!finding)}
         >
           <Search size={17} />
         </IconButton>
+        <IconButton
+          label={protectedDoc ? "Unlock document editing" : "Protect document (read-only)"}
+          onClick={() => {
+            const next = !protectedDoc;
+            setProtectedDoc(next);
+            syncMeta({ protectedDoc: next });
+          }}
+        >
+          {protectedDoc ? <Lock size={17} /> : <Unlock size={17} />}
+        </IconButton>
+        <IconButton label="Print document" onClick={() => window.print()}>
+          <Printer size={17} />
+        </IconButton>
         {paged && (
           <>
             <select
               aria-label="Page orientation"
               value={orientation}
-              onChange={(e) => setOrientation(e.target.value)}
+              onChange={(e) => {
+                setOrientation(e.target.value);
+                syncMeta({ orientation: e.target.value });
+              }}
             >
               <option>Portrait</option>
               <option>Landscape</option>
             </select>
             <select
+              aria-label="Page size"
+              value={pageSize}
+              onChange={(e) => {
+                setPageSize(e.target.value);
+                syncMeta({ pageSize: e.target.value });
+              }}
+            >
+              <option>A4</option>
+              <option>Letter</option>
+              <option>Legal</option>
+            </select>
+            <select
+              aria-label="Page margins"
+              value={margins}
+              onChange={(e) => {
+                setMargins(e.target.value);
+                syncMeta({ margins: e.target.value });
+              }}
+            >
+              <option value="Normal">Margins: Normal</option>
+              <option value="Narrow">Margins: Narrow</option>
+              <option value="Wide">Margins: Wide</option>
+            </select>
+            <select
+              aria-label="Line spacing"
+              value={lineSpacing}
+              onChange={(e) => {
+                setLineSpacing(e.target.value);
+                syncMeta({ lineSpacing: e.target.value });
+              }}
+            >
+              <option value="1.15">Spacing 1.15</option>
+              <option value="1.5">Spacing 1.5</option>
+              <option value="2.0">Spacing 2.0</option>
+            </select>
+            <select
               aria-label="Page zoom"
               value={zoom}
-              onChange={(e) => setZoom(Number(e.target.value))}
+              onChange={(e) => {
+                const z = Number(e.target.value);
+                setZoom(z);
+                syncMeta({ zoom: z });
+              }}
             >
-              {[75, 100, 125].map((n) => (
+              {[50, 75, 100, 125, 150, 200].map((n) => (
                 <option key={n} value={n}>
                   {n}%
                 </option>
               ))}
             </select>
             <Button
+              disabled={protectedDoc}
               onClick={() =>
                 command(
                   "insertHTML",
@@ -171,9 +359,57 @@ function RichCanvas({ file, value, onChange, paged = false }) {
             >
               Page break
             </Button>
+            <Button onClick={() => setLayoutOpen(!layoutOpen)}>
+              Header & Footer
+            </Button>
           </>
         )}
       </div>
+      {layoutOpen && paged && (
+        <div className="pw-editor-tools">
+          <Field
+            label="Header text"
+            value={headerText}
+            onChange={(e) => {
+              setHeaderText(e.target.value);
+              syncMeta({ headerText: e.target.value });
+            }}
+          />
+          <Field
+            label="Footer text"
+            value={footerText}
+            onChange={(e) => {
+              setFooterText(e.target.value);
+              syncMeta({ footerText: e.target.value });
+            }}
+          />
+          <Field label="Watermark">
+            <select
+              aria-label="Watermark"
+              value={watermark}
+              onChange={(e) => {
+                setWatermark(e.target.value);
+                syncMeta({ watermark: e.target.value });
+              }}
+            >
+              {["None", "DRAFT", "CONFIDENTIAL", "FINAL"].map((w) => (
+                <option key={w}>{w}</option>
+              ))}
+            </select>
+          </Field>
+          <label className="pw-checkbox">
+            <input
+              type="checkbox"
+              checked={showPageNumbers}
+              onChange={(e) => {
+                setShowPageNumbers(e.target.checked);
+                syncMeta({ showPageNumbers: e.target.checked });
+              }}
+            />{" "}
+            Page numbers
+          </label>
+        </div>
+      )}
       {finding && (
         <div className="pw-editor-tools">
           <Field
@@ -187,6 +423,7 @@ function RichCanvas({ file, value, onChange, paged = false }) {
             onChange={(e) => setReplace(e.target.value)}
           />
           <Button
+            disabled={protectedDoc}
             onClick={() => {
               if (find) {
                 const nodes = document.createTreeWalker(
@@ -206,15 +443,14 @@ function RichCanvas({ file, value, onChange, paged = false }) {
       )}
       {paged && (
         <div className="pw-compatibility">
-          Document layout · Export an HTML copy anytime; imported original files
-          are preserved.
+          OOXML Document layout ({pageSize} · {orientation} · {margins} margins) · Export an HTML copy anytime; imported original files are preserved.
         </div>
       )}
       <div className={`pw-rich-layout ${paged ? "paged" : ""}`}>
         <aside className="pw-outline">
-          <strong>Outline</strong>
-          <p>Start with a little thought.</p>
-          {[...value.matchAll(/<h[123][^>]*>(.*?)<\/h[123]>/g)].map((m, i) => (
+          <strong>Outline & Navigation</strong>
+          <p>{headings.length ? `${headings.length} headings` : "Start with a heading or thought."}</p>
+          {headings.map((m, i) => (
             <span key={i}>{m[1].replace(/<[^>]*>/g, "")}</span>
           ))}
           <Field
@@ -226,16 +462,39 @@ function RichCanvas({ file, value, onChange, paged = false }) {
         <div className="pw-page-ground">
           <div
             className={`pw-rich-paper ${orientation.toLowerCase()}`}
-            style={{ fontSize: `${zoom / 100}em` }}
+            style={{
+              fontSize: `${zoom / 100}em`,
+              lineHeight: lineSpacing,
+              padding: paged ? marginPad : undefined,
+              position: "relative",
+            }}
           >
-            {paged && (
-              <div className="pw-document-header">
-                {file.name} · Personal Workspace
+            {paged && watermark !== "None" && (
+              <div
+                aria-hidden="true"
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  fontSize: "3.2rem",
+                  fontWeight: 700,
+                  opacity: 0.07,
+                  pointerEvents: "none",
+                  transform: "rotate(-24deg)",
+                  letterSpacing: "0.18em",
+                }}
+              >
+                {watermark}
               </div>
+            )}
+            {paged && headerText && (
+              <div className="pw-document-header">{headerText}</div>
             )}
             <div
               className="pw-rich-content"
-              contentEditable
+              contentEditable={!protectedDoc}
               suppressContentEditableWarning
               ref={ref}
               onInput={() => onChange(ref.current.innerHTML)}
@@ -243,20 +502,83 @@ function RichCanvas({ file, value, onChange, paged = false }) {
               aria-label={
                 paged ? "Word document content" : "Personal note content"
               }
+              aria-readonly={protectedDoc}
               aria-multiline="true"
             />
-            {paged && <footer>Page 1</footer>}
+            {paged && (footerText || showPageNumbers) && (
+              <footer>
+                {footerText}
+                {showPageNumbers ? " · Page 1" : ""}
+              </footer>
+            )}
           </div>
         </div>
       </div>
+      <div className="pw-editor-footer">
+        {wordCount} words · {charCount} characters · {headings.length} headings{" "}
+        <span>
+          {protectedDoc
+            ? "Protected (Read-only)"
+            : paged
+              ? `${pageSize} ${orientation} · ${zoom}%`
+              : "Structured personal note"}
+        </span>
+      </div>
+      {linkModal && (
+        <Modal title="Insert hyperlink" onClose={() => setLinkModal(false)}>
+          <form
+            className="pw-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (linkUrl.trim()) {
+                const safeUrl = linkUrl.trim().replace(/"/g, "&quot;");
+                const label = (linkText.trim() || linkUrl.trim()).replace(
+                  /[<>&]/g,
+                  "",
+                );
+                command(
+                  "insertHTML",
+                  `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">${label}</a>`,
+                );
+              }
+              setLinkModal(false);
+              setLinkText("");
+              setLinkUrl("https://");
+            }}
+          >
+            <Field
+              label="Display text"
+              value={linkText}
+              onChange={(e) => setLinkText(e.target.value)}
+              placeholder="Optional link text"
+            />
+            <Field
+              label="URL"
+              value={linkUrl}
+              onChange={(e) => setLinkUrl(e.target.value)}
+              required
+            />
+            <div className="pw-form-actions">
+              <Button type="button" onClick={() => setLinkModal(false)}>
+                Cancel
+              </Button>
+              <Button kind="primary" type="submit">
+                Insert link
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </>
   );
 }
+
 function PlainTextEditor({ value, onChange }) {
   const [wrap, setWrap] = useState(true);
   const [lines, setLines] = useState(true);
   const [find, setFind] = useState("");
   const [replacement, setReplacement] = useState("");
+  const lineCount = value ? value.split("\n").length : 1;
   return (
     <>
       <div className="pw-editor-tools">
@@ -276,7 +598,7 @@ function PlainTextEditor({ value, onChange }) {
           />{" "}
           Line numbers
         </label>
-        <span className="pw-muted">UTF-8 · LF</span>
+        <span className="pw-muted">UTF-8 · LF · {lineCount} lines</span>
       </div>
       <div className="pw-text-find">
         <input
@@ -300,12 +622,13 @@ function PlainTextEditor({ value, onChange }) {
       <Source value={value} onChange={onChange} wrap={wrap} lines={lines} />
       <div className="pw-editor-footer">
         {value.trim() ? value.trim().split(/\s+/).length : 0} words ·{" "}
-        {value.length} characters{" "}
+        {value.length} characters · {lineCount} lines{" "}
         <span>Plain text · formatting is not stored</span>
       </div>
     </>
   );
 }
+
 function Source({
   value,
   onChange,
@@ -345,41 +668,77 @@ function Source({
     </div>
   );
 }
+
 function MarkdownPreview({ value }) {
+  const lines = String(value || "").split("\n");
   return (
     <div className="pw-markdown-preview">
-      {value.split("\n").map((line, i) => {
-        const text = line.replace(/^#{1,3} |^- /, "");
-        if (line.startsWith("# ")) return <h1 key={i}>{text}</h1>;
-        if (line.startsWith("## ")) return <h2 key={i}>{text}</h2>;
-        if (line.startsWith("### ")) return <h3 key={i}>{text}</h3>;
+      {lines.map((line, i) => {
+        if (line.startsWith("# ")) return <h1 key={i}>{line.slice(2)}</h1>;
+        if (line.startsWith("## ")) return <h2 key={i}>{line.slice(3)}</h2>;
+        if (line.startsWith("### ")) return <h3 key={i}>{line.slice(4)}</h3>;
+        if (line.startsWith("> "))
+          return <blockquote key={i}>{line.slice(2)}</blockquote>;
+        if (/^- \[[ xX]\] /.test(line)) {
+          const checked = /^- \[[xX]\] /.test(line);
+          return (
+            <div className="pw-md-bullet" key={i}>
+              <input type="checkbox" checked={checked} readOnly />{" "}
+              {line.slice(6)}
+            </div>
+          );
+        }
         if (line.startsWith("- "))
           return (
             <div className="pw-md-bullet" key={i}>
-              • {text}
+              • {line.slice(2)}
             </div>
           );
+        if (line.startsWith("|") && line.endsWith("|")) {
+          const cells = line
+            .slice(1, -1)
+            .split("|")
+            .map((c) => c.trim());
+          if (cells.every((c) => /^[-:]+$/.test(c))) return null;
+          return (
+            <div
+              key={i}
+              style={{
+                display: "grid",
+                gridTemplateColumns: `repeat(${cells.length}, 1fr)`,
+                borderBottom: "1px solid var(--pw-border, #e2e8f0)",
+                padding: "4px 0",
+              }}
+            >
+              {cells.map((c, j) => (
+                <span key={j}>{c}</span>
+              ))}
+            </div>
+          );
+        }
         return (
           <p key={i}>
-            {text
-              .split(/(\*\*.*?\*\*)/)
-              .map((part, j) =>
-                part.startsWith("**") ? (
-                  <strong key={j}>{part.slice(2, -2)}</strong>
-                ) : (
-                  part
-                ),
-              )}
+            {line.split(/(\*\*.*?\*\*|`.*?`)/).map((part, j) =>
+              part.startsWith("**") && part.endsWith("**") ? (
+                <strong key={j}>{part.slice(2, -2)}</strong>
+              ) : part.startsWith("`") && part.endsWith("`") ? (
+                <code key={j}>{part.slice(1, -1)}</code>
+              ) : (
+                part
+              ),
+            )}
           </p>
         );
       })}
     </div>
   );
 }
+
 function MarkdownEditor({ value, onChange }) {
   const [mode, setMode] = useState(() =>
     window.innerWidth < 700 ? "Source" : "Split",
   );
+  const words = value.trim() ? value.trim().split(/\s+/).length : 0;
   return (
     <>
       <div className="pw-editor-tools">
@@ -394,24 +753,59 @@ function MarkdownEditor({ value, onChange }) {
         <Button onClick={() => onChange(value + "\n- New list item\n")}>
           List item
         </Button>
-        <span className="pw-muted">
-          Formatted Markdown view
-        </span>
+        <Button onClick={() => onChange(value + "\n- [ ] Action item\n")}>
+          Checklist
+        </Button>
+        <Button
+          onClick={() =>
+            onChange(
+              value +
+                "\n| Column A | Column B |\n| --- | --- |\n| Value 1 | Value 2 |\n",
+            )
+          }
+        >
+          Table
+        </Button>
+        <Button onClick={() => onChange(value + "\n```\ncode\n```\n")}>
+          Code block
+        </Button>
+        <span className="pw-muted">Formatted Markdown view</span>
       </div>
       <div className={`pw-markdown ${mode.toLowerCase()}`}>
         {mode !== "Preview" && <Source value={value} onChange={onChange} />}
         {mode !== "Source" && <MarkdownPreview value={value} />}
       </div>
+      <div className="pw-editor-footer">
+        {words} words · {value.length} characters{" "}
+        <span>Markdown ({mode} view)</span>
+      </div>
     </>
   );
 }
+
+function sortJsonKeys(val) {
+  if (Array.isArray(val)) return val.map(sortJsonKeys);
+  if (val && typeof val === "object") {
+    return Object.keys(val)
+      .sort()
+      .reduce((acc, k) => {
+        acc[k] = sortJsonKeys(val[k]);
+        return acc;
+      }, {});
+  }
+  return val;
+}
+
 function JsonEditor({ value, onChange }) {
   const [result, setResult] = useState(null);
-  function validate(format = false) {
+  function validate(mode = "check") {
     try {
       const json = JSON.parse(value);
       setResult({ valid: true, text: "Valid JSON." });
-      if (format) onChange(JSON.stringify(json, null, 2));
+      if (mode === "format") onChange(JSON.stringify(json, null, 2));
+      if (mode === "minify") onChange(JSON.stringify(json));
+      if (mode === "sort")
+        onChange(JSON.stringify(sortJsonKeys(json), null, 2));
     } catch (e) {
       setResult({ valid: false, text: e.message });
     }
@@ -420,8 +814,10 @@ function JsonEditor({ value, onChange }) {
     <>
       <div className="pw-editor-tools">
         <Badge>JSON</Badge>
-        <Button onClick={() => validate()}>Validate JSON</Button>
-        <Button onClick={() => validate(true)}>Format</Button>
+        <Button onClick={() => validate("check")}>Validate JSON</Button>
+        <Button onClick={() => validate("format")}>Format</Button>
+        <Button onClick={() => validate("minify")}>Minify</Button>
+        <Button onClick={() => validate("sort")}>Sort keys</Button>
         <span className="pw-muted">UTF-8 · 2 spaces</span>
       </div>
       {result && (
@@ -433,75 +829,322 @@ function JsonEditor({ value, onChange }) {
         </div>
       )}
       <Source value={value} onChange={onChange} label="JSON source" />
+      <div className="pw-editor-footer">
+        {value.split("\n").length} lines · {value.length} bytes{" "}
+        <span>Structured JSON / Code</span>
+      </div>
     </>
   );
 }
-function parseRows(value, csv, delimiter = ",") {
-  try {
-    return csv
-      ? value
-          .split("\n")
-          .filter(Boolean)
-          .map((l) => l.split(delimiter))
-      : JSON.parse(value);
-  } catch {
-    return [
-      ["Column A", "Column B"],
-      ["", ""],
-    ];
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function parseWorkbook(value, csv, delimiter = ",") {
+  if (csv) {
+    const rows = String(value || "")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => l.split(delimiter));
+    return {
+      sheets: {
+        "Sheet 1": rows.length
+          ? rows
+          : [
+              ["Column A", "Column B"],
+              ["", ""],
+            ],
+      },
+      activeSheet: "Sheet 1",
+    };
   }
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) {
+      return {
+        sheets: {
+          "Sheet 1": parsed.length
+            ? parsed
+            : [
+                ["Column A", "Column B"],
+                ["", ""],
+              ],
+        },
+        activeSheet: "Sheet 1",
+      };
+    }
+    if (parsed && typeof parsed === "object" && parsed.sheets) {
+      const names = Object.keys(parsed.sheets);
+      const first = names[0] || "Sheet 1";
+      return {
+        sheets: parsed.sheets,
+        activeSheet: parsed.activeSheet || first,
+      };
+    }
+  } catch {
+    // Fallback below
+  }
+  return {
+    sheets: {
+      "Sheet 1": [
+        ["Column A", "Column B"],
+        ["", ""],
+      ],
+    },
+    activeSheet: "Sheet 1",
+  };
 }
+
+function parseRows(value, csv, delimiter = ",") {
+  const wb = parseWorkbook(value, csv, delimiter);
+  return wb.sheets[wb.activeSheet] || Object.values(wb.sheets)[0];
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function evaluateFormula(v, rows) {
+  if (typeof v !== "string" || !v.startsWith("=")) return v;
+  const expr = v.trim().slice(1).trim();
+
+  const getCellVal = (colLetter, rowNum) => {
+    const colIdx = colLetter.toUpperCase().charCodeAt(0) - 65;
+    const rowIdx = Number(rowNum) - 1;
+    const raw = rows[rowIdx]?.[colIdx] ?? "";
+    if (typeof raw === "string" && raw.startsWith("=") && raw !== v) {
+      return evaluateFormula(raw, rows);
+    }
+    return raw;
+  };
+
+  const getRangeValues = (c1, r1, c2, r2) => {
+    const vals = [];
+    const startR = Math.min(Number(r1), Number(r2)) - 1;
+    const endR = Math.max(Number(r1), Number(r2)) - 1;
+    const startC = Math.min(
+      c1.toUpperCase().charCodeAt(0) - 65,
+      c2.toUpperCase().charCodeAt(0) - 65,
+    );
+    const endC = Math.max(
+      c1.toUpperCase().charCodeAt(0) - 65,
+      c2.toUpperCase().charCodeAt(0) - 65,
+    );
+    for (let a = startR; a <= endR; a++) {
+      for (let b = startC; b <= endC; b++) {
+        const raw = rows[a]?.[b] ?? "";
+        const resolved =
+          typeof raw === "string" && raw.startsWith("=") && raw !== v
+            ? evaluateFormula(raw, rows)
+            : raw;
+        vals.push(resolved);
+      }
+    }
+    return vals;
+  };
+
+  // Range aggregate functions: SUM, AVERAGE, AVG, MIN, MAX, COUNT, COUNTA, MEDIAN, PRODUCT
+  const rangeFn = expr.match(
+    /^(SUM|AVERAGE|AVG|MIN|MAX|COUNT|COUNTA|MEDIAN|PRODUCT)\(\s*([A-Z])(\d+)\s*:\s*([A-Z])(\d+)\s*\)$/i,
+  );
+  if (rangeFn) {
+    const fn = rangeFn[1].toUpperCase();
+    const rawVals = getRangeValues(
+      rangeFn[2],
+      rangeFn[3],
+      rangeFn[4],
+      rangeFn[5],
+    );
+    const nums = rawVals
+      .filter((x) => x !== "" && x !== null && !Number.isNaN(Number(x)))
+      .map(Number);
+
+    if (fn === "SUM") return nums.reduce((a, b) => a + b, 0);
+    if (fn === "AVERAGE" || fn === "AVG")
+      return nums.length
+        ? Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 100) /
+            100
+        : 0;
+    if (fn === "MIN") return nums.length ? Math.min(...nums) : 0;
+    if (fn === "MAX") return nums.length ? Math.max(...nums) : 0;
+    if (fn === "COUNT") return nums.length;
+    if (fn === "COUNTA")
+      return rawVals.filter((x) => String(x).trim() !== "").length;
+    if (fn === "PRODUCT")
+      return nums.length ? nums.reduce((a, b) => a * b, 1) : 0;
+    if (fn === "MEDIAN") {
+      if (!nums.length) return 0;
+      const sorted = [...nums].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2
+        ? sorted[mid]
+        : (sorted[mid - 1] + sorted[mid]) / 2;
+    }
+  }
+
+  // TODAY() / NOW()
+  if (/^TODAY\(\)$/i.test(expr)) return TODAY;
+  if (/^NOW\(\)$/i.test(expr)) return new Date().toISOString().slice(0, 16).replace("T", " ");
+
+  // Single-argument functions: UPPER, LOWER, LEN, ABS, ROUND
+  const singleFn = expr.match(/^(UPPER|LOWER|LEN|ABS|ROUND)\((.+)\)$/i);
+  if (singleFn) {
+    const fn = singleFn[1].toUpperCase();
+    const args = singleFn[2].split(",").map((s) => s.trim());
+    const resolveArg = (arg) => {
+      const cellRef = arg.match(/^([A-Z])(\d+)$/i);
+      if (cellRef) return getCellVal(cellRef[1], cellRef[2]);
+      return arg.replace(/^["']|["']$/g, "");
+    };
+    const firstVal = resolveArg(args[0]);
+    if (fn === "UPPER") return String(firstVal).toUpperCase();
+    if (fn === "LOWER") return String(firstVal).toLowerCase();
+    if (fn === "LEN") return String(firstVal).length;
+    if (fn === "ABS") return Math.abs(Number(firstVal) || 0);
+    if (fn === "ROUND") {
+      const digits = Number(args[1] || 0);
+      const factor = 10 ** digits;
+      return Math.round((Number(firstVal) || 0) * factor) / factor;
+    }
+  }
+
+  // CONCAT(A1, B1, ...)
+  const concatMatch = expr.match(/^CONCAT\((.+)\)$/i);
+  if (concatMatch) {
+    return concatMatch[1]
+      .split(",")
+      .map((s) => {
+        const t = s.trim();
+        const ref = t.match(/^([A-Z])(\d+)$/i);
+        if (ref) return String(getCellVal(ref[1], ref[2]) ?? "");
+        return t.replace(/^["']|["']$/g, "");
+      })
+      .join("");
+  }
+
+  // IF(A2>100, "Over", "OK")
+  const ifMatch = expr.match(
+    /^IF\(\s*([A-Z]\d+|\d+(?:\.\d+)?)\s*(>=|<=|=|>|<)\s*([A-Z]\d+|\d+(?:\.\d+)?)\s*,\s*([^,]+)\s*,\s*(.+)\s*\)$/i,
+  );
+  if (ifMatch) {
+    const resolveNum = (tok) => {
+      const ref = tok.match(/^([A-Z])(\d+)$/i);
+      return ref ? Number(getCellVal(ref[1], ref[2])) || 0 : Number(tok) || 0;
+    };
+    const left = resolveNum(ifMatch[1]);
+    const op = ifMatch[2];
+    const right = resolveNum(ifMatch[3]);
+    const tVal = ifMatch[4].trim().replace(/^["']|["']$/g, "");
+    const fVal = ifMatch[5].trim().replace(/^["']|["']$/g, "");
+    const cond =
+      op === ">"
+        ? left > right
+        : op === "<"
+          ? left < right
+          : op === ">="
+            ? left >= right
+            : op === "<="
+              ? left <= right
+              : left === right;
+    return cond ? tVal : fVal;
+  }
+
+  // Safe arithmetic expression with cell references: e.g. =A2+B2, =(B2-C2)*2
+  if (/^[A-Z0-9+\-*/().\s]+$/i.test(expr)) {
+    try {
+      const substituted = expr.replace(/([A-Z])(\d+)/gi, (_, col, row) => {
+        const val = Number(getCellVal(col, row));
+        return Number.isNaN(val) ? "0" : String(val);
+      });
+      if (/^[0-9+\-*/().\s]+$/.test(substituted)) {
+        const result = Function(`"use strict"; return (${substituted});`)();
+        if (!Number.isFinite(result)) return "#DIV/0!";
+        return Math.round(result * 10000) / 10000;
+      }
+    } catch {
+      return "#ERROR";
+    }
+  }
+
+  return "#UNSUPPORTED";
+}
+
 function SpreadsheetEditor({ value, onChange, csv = false }) {
   const [delimiter, setDelimiter] = useState(",");
-  const rows = parseRows(value, csv, delimiter);
-  const [active, setActive] = useState([1, 1]);
-  const [sheet, setSheet] = useState("Sheet 1");
-  const [sheets, setSheets] = useState(["Sheet 1"]);
-  const [otherSheets, setOtherSheets] = useState({});
+  const wb = useMemo(
+    () => parseWorkbook(value, csv, delimiter),
+    [value, csv, delimiter],
+  );
+  const sheets = Object.keys(wb.sheets);
+  const [sheet, setSheet] = useState(wb.activeSheet || sheets[0] || "Sheet 1");
+  const activeSheetName = wb.sheets[sheet] ? sheet : sheets[0] || "Sheet 1";
+  const rows = useMemo(
+    () =>
+      wb.sheets[activeSheetName] || [
+        ["Column A", "Column B"],
+        ["", ""],
+      ],
+    [wb, activeSheetName],
+  );
+
+  const [active, setActive] = useState([
+    Math.min(1, rows.length - 1),
+    Math.min(1, (rows[0]?.length || 1) - 1),
+  ]);
   const [filter, setFilter] = useState("");
   const [freeze, setFreeze] = useState(false);
   const [r, c] = active;
   const cell = rows[r]?.[c] || "";
-  const serialize = (next) =>
-    onChange(
-      csv
-        ? next.map((row) => row.join(delimiter)).join("\n")
-        : JSON.stringify(next),
-    );
+
+  const serialize = (nextRows, targetSheet = activeSheetName, nextSheetsMap = wb.sheets) => {
+    if (csv) {
+      onChange(nextRows.map((row) => row.join(delimiter)).join("\n"));
+      return;
+    }
+    const updatedMap = { ...nextSheetsMap, [targetSheet]: nextRows };
+    const names = Object.keys(updatedMap);
+    // Keep backwards-compatible 2D JSON array when single sheet "Sheet 1"
+    if (names.length === 1 && names[0] === "Sheet 1") {
+      onChange(JSON.stringify(nextRows));
+    } else {
+      onChange(
+        JSON.stringify({
+          sheets: updatedMap,
+          activeSheet: targetSheet,
+        }),
+      );
+    }
+  };
+
   const setCell = (row, col, text) => {
     const next = rows.map((x) => [...x]);
     while (next.length <= row) next.push(Array(rows[0]?.length || 3).fill(""));
     next[row][col] = text;
     serialize(next);
   };
-  const evaluate = (v) => {
-    if (!v?.startsWith("=")) return v;
-    const sum = v.match(/^=SUM\(([A-Z])(\d+):([A-Z])(\d+)\)$/i);
-    if (sum) {
-      let total = 0;
-      for (let a = Number(sum[2]) - 1; a < Number(sum[4]); a++)
-        for (
-          let b = sum[1].toUpperCase().charCodeAt(0) - 65;
-          b <= sum[3].toUpperCase().charCodeAt(0) - 65;
-          b++
-        )
-          total += Number(rows[a]?.[b]) || 0;
-      return total;
-    }
-    return "#UNSUPPORTED";
-  };
-  function switchSheet(next) {
-    setOtherSheets((v) => ({ ...v, [sheet]: value }));
-    onChange(
-      otherSheets[next] ||
-        JSON.stringify([
-          ["Column A", "Column B"],
-          ["", ""],
-        ]),
-    );
-    setSheet(next);
+
+  function switchSheet(nextName) {
+    setSheet(nextName);
     setActive([0, 0]);
   }
+
+  // Compute ONLYOFFICE-style live statusbar aggregates for numeric values in the active sheet
+  const sheetStats = useMemo(() => {
+    const nums = [];
+    rows.slice(1).forEach((row) =>
+      row.forEach((raw) => {
+        const v = csv ? raw : evaluateFormula(raw, rows);
+        if (v !== "" && v !== null && !Number.isNaN(Number(v))) {
+          nums.push(Number(v));
+        }
+      }),
+    );
+    const sum = nums.reduce((a, b) => a + b, 0);
+    const avg = nums.length ? Math.round((sum / nums.length) * 100) / 100 : 0;
+    return {
+      count: nums.length,
+      sum: Math.round(sum * 100) / 100,
+      avg,
+      min: nums.length ? Math.min(...nums) : 0,
+      max: nums.length ? Math.max(...nums) : 0,
+    };
+  }, [rows, csv]);
+
   return (
     <>
       <div className="pw-editor-tools">
@@ -524,6 +1167,14 @@ function SpreadsheetEditor({ value, onChange, csv = false }) {
         </Button>
         <Button
           onClick={() =>
+            serialize(rows.map((row) => row.filter((_, j) => j !== c)))
+          }
+          disabled={(rows[0]?.length || 0) < 2}
+        >
+          Delete column
+        </Button>
+        <Button
+          onClick={() =>
             serialize([
               rows[0],
               ...rows
@@ -536,6 +1187,61 @@ function SpreadsheetEditor({ value, onChange, csv = false }) {
         >
           Sort A–Z
         </Button>
+        <Button
+          onClick={() =>
+            serialize([
+              rows[0],
+              ...rows
+                .slice(1)
+                .sort((a, b) =>
+                  String(b[c] || "").localeCompare(String(a[c] || "")),
+                ),
+            ])
+          }
+        >
+          Sort Z–A
+        </Button>
+        <Button
+          onClick={() => {
+            const seen = new Set();
+            const deduped = rows.filter((row, idx) => {
+              if (idx === 0) return true;
+              const key = JSON.stringify(row);
+              if (seen.has(key)) return false;
+              seen.add(key);
+              return true;
+            });
+            serialize(deduped);
+          }}
+        >
+          Remove duplicates
+        </Button>
+        {!csv && (
+          <select
+            aria-label="Insert formula function"
+            value=""
+            onChange={(e) => {
+              const fn = e.target.value;
+              if (!fn) return;
+              const colChar = String.fromCharCode(65 + c);
+              const endRow = Math.max(2, r);
+              const tpl =
+                fn === "IF"
+                  ? `=IF(${colChar}2>0, "Yes", "No")`
+                  : `=${fn}(${colChar}2:${colChar}${endRow})`;
+              setCell(r, c, tpl);
+            }}
+          >
+            <option value="">fx Insert function…</option>
+            <option value="SUM">SUM (Range total)</option>
+            <option value="AVERAGE">AVERAGE (Range mean)</option>
+            <option value="MIN">MIN (Smallest value)</option>
+            <option value="MAX">MAX (Largest value)</option>
+            <option value="COUNT">COUNT (Numeric cells)</option>
+            <option value="MEDIAN">MEDIAN (Middle value)</option>
+            <option value="IF">IF (Conditional check)</option>
+          </select>
+        )}
         {csv ? (
           <select
             aria-label="Delimiter"
@@ -565,7 +1271,7 @@ function SpreadsheetEditor({ value, onChange, csv = false }) {
       <div className="pw-compatibility">
         {csv
           ? "Single-table values editor. Export or save your delimiter-separated values anytime."
-          : "Workbook editor · Supports SUM ranges and multi-sheet tabs. Download exports the active sheet as CSV."}
+          : "Workbook editor · Supports SUM, AVERAGE, MIN, MAX, COUNT, COUNTA, MEDIAN, PRODUCT, IF, ROUND, CONCAT, cell arithmetic, and persisted multi-sheet tabs."}
       </div>
       <div className="pw-formula-bar">
         <span>
@@ -608,7 +1314,13 @@ function SpreadsheetEditor({ value, onChange, csv = false }) {
                     <td key={j} className={i === r && j === c ? "active" : ""}>
                       <input
                         aria-label={`Cell ${String.fromCharCode(65 + j)}${i + 1}`}
-                        value={i === r && j === c ? v : csv ? v : evaluate(v)}
+                        value={
+                          i === r && j === c
+                            ? v
+                            : csv
+                              ? v
+                              : evaluateFormula(v, rows)
+                        }
                         onFocus={() => setActive([i, j])}
                         onChange={(e) => setCell(i, j, e.target.value)}
                       />
@@ -624,7 +1336,7 @@ function SpreadsheetEditor({ value, onChange, csv = false }) {
         <div className="pw-sheet-tabs">
           {sheets.map((s) => (
             <button
-              className={sheet === s ? "active" : ""}
+              className={activeSheetName === s ? "active" : ""}
               onClick={() => switchSheet(s)}
               key={s}
             >
@@ -634,56 +1346,163 @@ function SpreadsheetEditor({ value, onChange, csv = false }) {
           <IconButton
             label="Add worksheet"
             onClick={() => {
-              const next = `Sheet ${sheets.length + 1}`;
-              setSheets([...sheets, next]);
-              switchSheet(next);
+              const nextName = `Sheet ${sheets.length + 1}`;
+              const initialRows = [
+                ["Column A", "Column B"],
+                ["", ""],
+              ];
+              serialize(initialRows, nextName, {
+                ...wb.sheets,
+                [nextName]: initialRows,
+              });
+              switchSheet(nextName);
             }}
           >
             <Plus size={16} />
           </IconButton>
+          {sheets.length > 1 && (
+            <IconButton
+              label={`Remove ${activeSheetName}`}
+              onClick={() => {
+                const copy = { ...wb.sheets };
+                delete copy[activeSheetName];
+                const nextActive = Object.keys(copy)[0];
+                serialize(copy[nextActive], nextActive, copy);
+                switchSheet(nextActive);
+              }}
+            >
+              <Trash2 size={15} />
+            </IconButton>
+          )}
           <span className="pw-muted">
-            Additional sheets remain in this editor session.
+            {sheets.length} {sheets.length === 1 ? "worksheet" : "worksheets"} persisted in workbook
           </span>
         </div>
       )}
       <div className="pw-editor-footer">
         {rows.length} rows · {rows[0]?.length || 0} columns{" "}
-        <span>{csv ? "Values only" : `${sheet} · Local workbook`}</span>
+        {sheetStats.count > 0 && (
+          <span>
+            <Calculator size={13} /> Sum: {sheetStats.sum} · Avg:{" "}
+            {sheetStats.avg} · Min: {sheetStats.min} · Max: {sheetStats.max} ·
+            Count: {sheetStats.count}
+          </span>
+        )}
+        <span>{csv ? "Values only" : `${activeSheetName} · Workbook`}</span>
       </div>
     </>
   );
 }
-function PDFEditor({ file }) {
-  const [zoom, setZoom] = useState(100);
+
+function PDFEditor({ file, annotations = {}, onAnnotate }) {
+  const [zoom, setZoom] = useState(annotations.zoom || 100);
   const [comment, setComment] = useState("");
-  const [comments, setComments] = useState([]);
-  const [highlight, setHighlight] = useState(false);
+  const [comments, setComments] = useState(annotations.comments || []);
+  const [highlight, setHighlight] = useState(Boolean(annotations.highlight));
+  const [stamp, setStamp] = useState(annotations.stamp || "None");
+  const [signature, setSignature] = useState(annotations.signature || "");
+  const [signing, setSigning] = useState(false);
+  const [sigInput, setSigInput] = useState("");
+  const [redactMode, setRedactMode] = useState(Boolean(annotations.redactMode));
+  const [checkedItems, setCheckedItems] = useState(
+    annotations.checkedItems || {},
+  );
+
+  function syncPdfAnnotations(patch) {
+    onAnnotate?.({
+      ...annotations,
+      zoom,
+      comments,
+      highlight,
+      stamp,
+      signature,
+      redactMode,
+      checkedItems,
+      ...patch,
+    });
+  }
+
   return (
     <>
       <div className="pw-editor-tools">
-        <Badge>PDF viewer</Badge>
+        <Badge>PDF viewer & annotations</Badge>
         <IconButton
           label="Zoom out"
-          onClick={() => setZoom(Math.max(50, zoom - 25))}
+          onClick={() => {
+            const z = Math.max(50, zoom - 25);
+            setZoom(z);
+            syncPdfAnnotations({ zoom: z });
+          }}
         >
           <ZoomOut size={18} />
         </IconButton>
         <span>{zoom}%</span>
         <IconButton
           label="Zoom in"
-          onClick={() => setZoom(Math.min(200, zoom + 25))}
+          onClick={() => {
+            const z = Math.min(200, zoom + 25);
+            setZoom(z);
+            syncPdfAnnotations({ zoom: z });
+          }}
         >
           <ZoomIn size={18} />
         </IconButton>
-        <Button icon={Highlighter} onClick={() => setHighlight(!highlight)}>
+        <Button
+          icon={Highlighter}
+          onClick={() => {
+            const next = !highlight;
+            setHighlight(next);
+            syncPdfAnnotations({ highlight: next });
+          }}
+        >
           {highlight ? "Remove highlight" : "Highlight page"}
+        </Button>
+        <select
+          aria-label="PDF Stamp"
+          value={stamp}
+          onChange={(e) => {
+            setStamp(e.target.value);
+            syncPdfAnnotations({ stamp: e.target.value });
+          }}
+        >
+          {["None", "APPROVED", "DRAFT", "CONFIDENTIAL", "REVIEWED", "FINAL"].map(
+            (s) => (
+              <option key={s} value={s}>
+                Stamp: {s}
+              </option>
+            ),
+          )}
+        </select>
+        <Button icon={PenTool} onClick={() => setSigning(true)}>
+          {signature ? "Update signature" : "Sign PDF"}
+        </Button>
+        <Button
+          icon={ShieldAlert}
+          onClick={() => {
+            const next = !redactMode;
+            setRedactMode(next);
+            syncPdfAnnotations({ redactMode: next });
+          }}
+        >
+          {redactMode ? "Show redacted" : "Redact preview"}
         </Button>
         <Button
           icon={Download}
           onClick={() =>
             download(
               file.name + "-annotations.json",
-              JSON.stringify({ comments, highlight }, null, 2),
+              JSON.stringify(
+                {
+                  comments,
+                  highlight,
+                  stamp,
+                  signature,
+                  redactMode,
+                  checkedItems,
+                },
+                null,
+                2,
+              ),
               "application/json",
             )
           }
@@ -693,8 +1512,8 @@ function PDFEditor({ file }) {
       </div>
       <div className="pw-compatibility">
         {file.url
-          ? "Original PDF viewer. Annotation notes are exported separately; the original PDF is unchanged."
-          : "PDF reader & checklist view. Import a PDF file to view its pages."}
+          ? "Original PDF viewer. Annotation notes, stamps, and signatures are saved separately; the original PDF bytes remain unchanged."
+          : "PDF reader, form & checklist studio. Annotations, stamps, and signatures are saved with your workspace document."}
       </div>
       <div className="pw-pdf-layout">
         <aside className="pw-pdf-thumbs">
@@ -716,26 +1535,81 @@ function PDFEditor({ file }) {
           ) : (
             <article
               className={`pw-pdf-page ${highlight ? "highlighted" : ""}`}
-              style={{ fontSize: zoom / 100 + "em" }}
+              style={{ fontSize: zoom / 100 + "em", position: "relative" }}
             >
-              <small>PERSONAL WORKSPACE · TRAVEL</small>
-              <h1>Before you go.</h1>
-              <p>A little preparation for a lovely adventure.</p>
-              {file.content
+              {stamp !== "None" && (
+                <div
+                  style={{
+                    position: "absolute",
+                    top: "18px",
+                    right: "22px",
+                    border: "2px solid #1d9a96",
+                    color: "#1d9a96",
+                    padding: "4px 12px",
+                    borderRadius: "6px",
+                    fontWeight: 700,
+                    letterSpacing: "0.08em",
+                    fontSize: "0.8rem",
+                  }}
+                >
+                  <Stamp size={13} /> {stamp}
+                </div>
+              )}
+              <small>PERSONAL WORKSPACE · PDF DOCUMENT</small>
+              <h1>{file.name}</h1>
+              {String(file.content || "Checklist item")
                 .split("\n")
                 .filter(Boolean)
-                .slice(1)
                 .map((s, i) => (
                   <p key={i}>
-                    <input type="checkbox" aria-label={s} /> {s}
+                    <input
+                      type="checkbox"
+                      aria-label={s}
+                      checked={Boolean(checkedItems[i])}
+                      onChange={(e) => {
+                        const next = {
+                          ...checkedItems,
+                          [i]: e.target.checked,
+                        };
+                        setCheckedItems(next);
+                        syncPdfAnnotations({ checkedItems: next });
+                      }}
+                    />{" "}
+                    <span
+                      style={
+                        redactMode && i % 2 === 1
+                          ? {
+                              background: "#172033",
+                              color: "transparent",
+                              borderRadius: "3px",
+                              padding: "0 4px",
+                              userSelect: "none",
+                            }
+                          : undefined
+                      }
+                    >
+                      {s}
+                    </span>
                   </p>
                 ))}
+              {signature && (
+                <div
+                  style={{
+                    marginTop: "28px",
+                    paddingTop: "12px",
+                    borderTop: "1px dashed #94a3b8",
+                    fontStyle: "italic",
+                  }}
+                >
+                  Signed electronically by <strong>{signature}</strong> · {TODAY}
+                </div>
+              )}
               <footer>1</footer>
             </article>
           )}
         </div>
         <aside className="pw-annotations">
-          <h3>Notes & annotations</h3>
+          <h3>Notes & annotations ({comments.length})</h3>
           {comments.map((c, i) => (
             <div key={i} className="pw-pdf-comment">
               <span>Page 1</span>
@@ -746,8 +1620,10 @@ function PDFEditor({ file }) {
             onSubmit={(e) => {
               e.preventDefault();
               if (comment.trim()) {
-                setComments([...comments, comment]);
+                const next = [...comments, comment.trim()];
+                setComments(next);
                 setComment("");
+                syncPdfAnnotations({ comments: next });
               }
             }}
           >
@@ -763,42 +1639,131 @@ function PDFEditor({ file }) {
           </form>
         </aside>
       </div>
+      {signing && (
+        <Modal title="Electronic signature" onClose={() => setSigning(false)}>
+          <form
+            className="pw-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setSignature(sigInput.trim());
+              syncPdfAnnotations({ signature: sigInput.trim() });
+              setSigning(false);
+            }}
+          >
+            <Field
+              label="Signer full name"
+              value={sigInput}
+              onChange={(e) => setSigInput(e.target.value)}
+              placeholder="Jon Vincent Din"
+              required
+            />
+            <div className="pw-form-actions">
+              <Button type="button" onClick={() => setSigning(false)}>
+                Cancel
+              </Button>
+              <Button kind="primary" type="submit">
+                Apply signature
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </>
   );
 }
-function ImageEditor({ file }) {
-  const [rotation, setRotation] = useState(0);
-  const [zoom, setZoom] = useState(100);
+
+function ImageEditor({ file, annotations = {}, onAnnotate }) {
+  const [rotation, setRotation] = useState(annotations.rotation || 0);
+  const [zoom, setZoom] = useState(annotations.zoom || 100);
   const [original, setOriginal] = useState(false);
-  const [crop, setCrop] = useState(false);
-  const [annotation, setAnnotation] = useState("");
+  const [crop, setCrop] = useState(Boolean(annotations.crop));
+  const [grayscale, setGrayscale] = useState(Boolean(annotations.grayscale));
+  const [brightness, setBrightness] = useState(annotations.brightness || 100);
+  const [annotation, setAnnotation] = useState(annotations.annotation || "");
   const img = new URL("../assets/duo/duo_welcome_01.png", import.meta.url).href;
+
+  function syncImg(patch) {
+    onAnnotate?.({
+      ...annotations,
+      rotation,
+      zoom,
+      crop,
+      grayscale,
+      brightness,
+      annotation,
+      ...patch,
+    });
+  }
+
   return (
     <>
       <div className="pw-editor-tools">
-        <Badge>Image</Badge>
+        <Badge>Image Studio</Badge>
         <IconButton
           label="Zoom out"
-          onClick={() => setZoom(Math.max(25, zoom - 25))}
+          onClick={() => {
+            const z = Math.max(25, zoom - 25);
+            setZoom(z);
+            syncImg({ zoom: z });
+          }}
         >
           <ZoomOut size={18} />
         </IconButton>
         <span>{zoom}%</span>
         <IconButton
           label="Zoom in"
-          onClick={() => setZoom(Math.min(200, zoom + 25))}
+          onClick={() => {
+            const z = Math.min(200, zoom + 25);
+            setZoom(z);
+            syncImg({ zoom: z });
+          }}
         >
           <ZoomIn size={18} />
         </IconButton>
         <Button
           icon={RotateCw}
-          onClick={() => setRotation((rotation + 90) % 360)}
+          onClick={() => {
+            const r = (rotation + 90) % 360;
+            setRotation(r);
+            syncImg({ rotation: r });
+          }}
         >
           Rotate 90°
         </Button>
-        <Button icon={Crop} onClick={() => setCrop(!crop)}>
+        <Button
+          icon={Crop}
+          onClick={() => {
+            const next = !crop;
+            setCrop(next);
+            syncImg({ crop: next });
+          }}
+        >
           {crop ? "Remove crop guide" : "Crop guide"}
         </Button>
+        <Button
+          onClick={() => {
+            const next = !grayscale;
+            setGrayscale(next);
+            syncImg({ grayscale: next });
+          }}
+        >
+          {grayscale ? "Color" : "Grayscale"}
+        </Button>
+        <select
+          aria-label="Brightness"
+          value={brightness}
+          onChange={(e) => {
+            const b = Number(e.target.value);
+            setBrightness(b);
+            syncImg({ brightness: b });
+          }}
+        >
+          {[75, 90, 100, 110, 125].map((b) => (
+            <option key={b} value={b}>
+              Brightness {b}%
+            </option>
+          ))}
+        </select>
         <Button onClick={() => setOriginal(!original)}>
           {original ? "Show edited" : "Compare original"}
         </Button>
@@ -808,15 +1773,24 @@ function ImageEditor({ file }) {
             setRotation(0);
             setZoom(100);
             setCrop(false);
+            setGrayscale(false);
+            setBrightness(100);
             setAnnotation("");
+            syncImg({
+              rotation: 0,
+              zoom: 100,
+              crop: false,
+              grayscale: false,
+              brightness: 100,
+              annotation: "",
+            });
           }}
         >
           Reset
         </Button>
       </div>
       <div className="pw-compatibility">
-        Non-destructive image studio. Crop guides and annotations are saved
-        alongside your original image.
+        Non-destructive image studio. Crop guides, filters, and annotations are saved alongside your original image.
       </div>
       <div className="pw-image-ground">
         <div
@@ -829,6 +1803,9 @@ function ImageEditor({ file }) {
               transform: original
                 ? "none"
                 : `rotate(${rotation}deg) scale(${zoom / 100})`,
+              filter: original
+                ? "none"
+                : `${grayscale ? "grayscale(100%) " : ""}brightness(${brightness}%)`,
             }}
           />
           {annotation && !original && (
@@ -840,7 +1817,10 @@ function ImageEditor({ file }) {
         <Field
           label="Annotation text"
           value={annotation}
-          onChange={(e) => setAnnotation(e.target.value)}
+          onChange={(e) => {
+            setAnnotation(e.target.value);
+            syncImg({ annotation: e.target.value });
+          }}
         />
         <Button
           icon={Copy}
@@ -848,7 +1828,14 @@ function ImageEditor({ file }) {
             download(
               file.name + "-edit-instructions.json",
               JSON.stringify(
-                { rotation, zoom, cropGuide: crop, annotation },
+                {
+                  rotation,
+                  zoom,
+                  cropGuide: crop,
+                  grayscale,
+                  brightness,
+                  annotation,
+                },
                 null,
                 2,
               ),
@@ -869,6 +1856,7 @@ function ImageEditor({ file }) {
     </>
   );
 }
+
 export default function Editors() {
   const { id } = useParams();
   const {
@@ -880,6 +1868,7 @@ export default function Editors() {
     setDrafts,
     notify,
     update,
+    serverConnected,
   } = useStore();
   const navigate = useNavigate();
   const file = data.files.find((f) => f.id === id && !f.deleted);
@@ -887,12 +1876,15 @@ export default function Editors() {
   const [conflict, setConflict] = useState(false);
   const [history, setHistory] = useState(false);
   const [focus, setFocus] = useState(false);
+  const [annotationDrafts, setAnnotationDrafts] = useState({});
+
   useEffect(() => {
     if (file)
       setOpenDocs((prev) =>
         prev.includes(file.id) ? prev : [...prev, file.id],
       );
   }, [file, setOpenDocs]);
+
   if (!file)
     return (
       <Empty
@@ -904,25 +1896,47 @@ export default function Editors() {
         </Button>
       </Empty>
     );
+
   const value = drafts[id] ?? file.content;
-  const dirty = drafts[id] !== undefined && drafts[id] !== file.content;
+  const activeAnnotations = annotationDrafts[id] ?? file.annotations ?? {};
+  const dirty =
+    (drafts[id] !== undefined && drafts[id] !== file.content) ||
+    annotationDrafts[id] !== undefined;
+
   function change(next) {
     setDrafts((prev) => ({ ...prev, [id]: next }));
   }
+
+  function changeAnnotations(nextAnnot) {
+    setAnnotationDrafts((prev) => ({ ...prev, [id]: nextAnnot }));
+  }
+
   function save(doc = file) {
     const content = drafts[doc.id] ?? doc.content;
+    const annotations = annotationDrafts[doc.id] ?? doc.annotations ?? {};
     update(
       "files",
       doc.id,
       {
         content,
+        annotations,
         modified: TODAY,
+        lastOpenedAt: new Date().toISOString(),
         versions: [
-          ...(doc.versions || []).slice(-4),
-          { content: doc.content, time: new Date().toLocaleString() },
+          ...(doc.versions || []).slice(-9),
+          {
+            content: doc.content,
+            annotations: doc.annotations,
+            time: new Date().toLocaleString(),
+          },
         ],
       },
-      "Document saved on this device",
+      serverConnected &&
+        data.settings.syncEnabled &&
+        !data.settings.offline &&
+        data.settings.mode === "Automatic"
+        ? "Document saved to Neon workspace"
+        : "Document saved on this device",
       "/workspace/editor/" + doc.id,
     );
     setDrafts((prev) => {
@@ -930,19 +1944,30 @@ export default function Editors() {
       delete next[doc.id];
       return next;
     });
+    setAnnotationDrafts((prev) => {
+      const next = { ...prev };
+      delete next[doc.id];
+      return next;
+    });
   }
+
   function closeDoc(docId, discard = false) {
-    if (
-      !discard &&
-      drafts[docId] !== undefined &&
-      drafts[docId] !== data.files.find((f) => f.id === docId)?.content
-    ) {
+    const targetDoc = data.files.find((f) => f.id === docId);
+    const hasUnsaved =
+      (drafts[docId] !== undefined && drafts[docId] !== targetDoc?.content) ||
+      annotationDrafts[docId] !== undefined;
+    if (!discard && hasUnsaved) {
       setClosing(docId);
       return;
     }
     const next = openDocs.filter((x) => x !== docId);
     setOpenDocs(next);
     setDrafts((prev) => {
+      const n = { ...prev };
+      delete n[docId];
+      return n;
+    });
+    setAnnotationDrafts((prev) => {
       const n = { ...prev };
       delete n[docId];
       return n;
@@ -955,6 +1980,7 @@ export default function Editors() {
       );
     setClosing(null);
   }
+
   function exportFile() {
     if (file.type === "docx" || file.type === "note")
       download(
@@ -968,7 +1994,9 @@ export default function Editors() {
         file.name + ".csv",
         rows
           .map((r) =>
-            r.map((v) => '"' + String(v).replaceAll('"', '""') + '"').join(","),
+            r
+              .map((v) => '"' + String(evaluateFormula(v, rows)).replaceAll('"', '""') + '"')
+              .join(","),
           )
           .join("\n"),
         "text/csv",
@@ -981,27 +2009,29 @@ export default function Editors() {
         a.click();
       } else
         download(
-          file.name + "-preview.txt",
-          file.content || "Original supplied Max and Badi artwork.",
+          file.name + "-annotations.json",
+          JSON.stringify(activeAnnotations, null, 2),
+          "application/json",
         );
     } else download(file.name + "." + file.type, value);
-    notify("Local copy downloaded");
+    notify("Exported copy downloaded");
   }
+
   return (
     <div className={`pw-editor ${focus ? "focus" : ""}`}>
       <div className="pw-doc-tabs" role="group" aria-label="Open documents">
         {openDocs.map((docId) => {
           const doc = data.files.find((f) => f.id === docId);
           if (!doc) return null;
+          const isDirty =
+            (drafts[docId] !== undefined && drafts[docId] !== doc.content) ||
+            annotationDrafts[docId] !== undefined;
           return (
             <div className={docId === id ? "active" : ""} key={docId}>
               <button onClick={() => navigate("/workspace/editor/" + docId)}>
                 {doc.name}
                 <small>{doc.type.toUpperCase()}</small>
-                {drafts[docId] !== undefined &&
-                  drafts[docId] !== doc.content && (
-                    <span aria-label="Unsaved changes">●</span>
-                  )}
+                {isDirty && <span aria-label="Unsaved changes">●</span>}
               </button>
               <IconButton
                 label={`Close ${doc.name}`}
@@ -1025,7 +2055,11 @@ export default function Editors() {
             <h1>{file.name}</h1>
             <p>
               {file.type.toUpperCase()} · {file.source} ·{" "}
-              {dirty ? "Unsaved changes" : "Saved on this device"}
+              {dirty
+                ? "Unsaved changes"
+                : serverConnected && !data.settings.offline
+                  ? "Saved to Neon"
+                  : "Saved on this device"}
               {data.settings.offline ? " · Offline draft" : ""}
             </p>
           </div>
@@ -1049,7 +2083,7 @@ export default function Editors() {
       </div>
       <div className="pw-editor-secondary">
         <Button kind="text" onClick={() => setHistory(true)}>
-          Version history
+          Version history ({file.versions?.length || 0})
         </Button>
         <Button kind="text" onClick={() => setConflict(true)}>
           Compare versions
@@ -1063,11 +2097,12 @@ export default function Editors() {
               id: uid(),
               name: file.name + " copy",
               content: value,
+              annotations: activeAnnotations,
               source: "App copy",
               url: undefined,
             };
             commit(
-              "Document copied locally",
+              "Document copied",
               (d) => ({ ...d, files: [...d.files, copy] }),
               "/workspace/editor/" + copy.id,
             );
@@ -1078,13 +2113,22 @@ export default function Editors() {
         </Button>
       </div>
       {file.type === "note" ? (
-        <RichCanvas key={id} file={file} value={value} onChange={change} />
+        <RichCanvas
+          key={id}
+          file={file}
+          value={value}
+          onChange={change}
+          annotations={activeAnnotations}
+          onAnnotate={changeAnnotations}
+        />
       ) : file.type === "docx" ? (
         <RichCanvas
           key={id}
           file={file}
           value={value}
           onChange={change}
+          annotations={activeAnnotations}
+          onAnnotate={changeAnnotations}
           paged
         />
       ) : file.type === "xlsx" ? (
@@ -1098,14 +2142,24 @@ export default function Editors() {
       ) : file.type === "json" ? (
         <JsonEditor key={id} value={value} onChange={change} />
       ) : file.type === "pdf" ? (
-        <PDFEditor key={id} file={file} />
+        <PDFEditor
+          key={id}
+          file={file}
+          annotations={activeAnnotations}
+          onAnnotate={changeAnnotations}
+        />
       ) : (
-        <ImageEditor key={id} file={file} />
+        <ImageEditor
+          key={id}
+          file={file}
+          annotations={activeAnnotations}
+          onAnnotate={changeAnnotations}
+        />
       )}
       {closing && (
         <Modal title="Keep your changes?" onClose={() => setClosing(null)}>
           <p>
-            This document has an unsaved local draft. Choose what to keep before
+            This document has an unsaved draft. Choose what to keep before
             closing.
           </p>
           <div className="pw-form-actions">
@@ -1127,7 +2181,7 @@ export default function Editors() {
       )}
       {conflict && (
         <Modal
-          title="Compare local versions"
+          title="Compare versions"
           wide
           onClose={() => setConflict(false)}
         >
@@ -1152,10 +2206,13 @@ export default function Editors() {
                   delete next[id];
                   return next;
                 });
+                setAnnotationDrafts((prev) => {
+                  const next = { ...prev };
+                  delete next[id];
+                  return next;
+                });
                 setConflict(false);
-                notify(
-                  "Saved local version kept. Reopen rich-text documents to reload their canvas.",
-                );
+                notify("Saved version kept.");
               }}
             >
               Keep saved
@@ -1167,8 +2224,9 @@ export default function Editors() {
                   id: uid(),
                   name: file.name + " recovered copy",
                   content: value,
+                  annotations: activeAnnotations,
                 };
-                commit("Both local versions kept", (d) => ({
+                commit("Both versions kept", (d) => ({
                   ...d,
                   files: [...d.files, copy],
                 }));
@@ -1190,7 +2248,7 @@ export default function Editors() {
         </Modal>
       )}
       {history && (
-        <Modal title="Local version history" onClose={() => setHistory(false)}>
+        <Modal title="Version history" onClose={() => setHistory(false)}>
           {file.versions?.length ? (
             file.versions.map((v, i) => (
               <div className="pw-setting-row" key={i}>
@@ -1201,6 +2259,7 @@ export default function Editors() {
                 <Button
                   onClick={() => {
                     change(v.content);
+                    if (v.annotations) changeAnnotations(v.annotations);
                     setHistory(false);
                     notify("Version restored as a draft. Save to keep it.");
                   }}
@@ -1212,7 +2271,7 @@ export default function Editors() {
           ) : (
             <Empty
               title="Your first chapter."
-              text="Saving changes creates a local version."
+              text="Saving changes creates a version snapshot."
             />
           )}
         </Modal>
