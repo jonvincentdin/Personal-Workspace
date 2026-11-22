@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { X, Send, ArrowRight, Check, RotateCcw, RefreshCw } from "lucide-react";
+import {
+  X,
+  Send,
+  ArrowRight,
+  Check,
+  RotateCcw,
+  RefreshCw,
+  ImagePlus,
+} from "lucide-react";
 import { useStore } from "./Store";
 import { TODAY, uid } from "../data/fixtures";
 import { api } from "../lib/apiClient";
@@ -23,11 +31,13 @@ export default function Assistant() {
   } = useStore();
   const navigate = useNavigate();
   const [text, setText] = useState("");
+  const [attachedImage, setAttachedImage] = useState(null);
   const [messages, setMessages] = useState([]);
   const [proposal, setProposal] = useState(null);
   const [thinking, setThinking] = useState(false);
   const [result, setResult] = useState(null);
   const scroll = useRef(null);
+  const fileInputRef = useRef(null);
   const timeout = useRef(null);
   useEffect(() => () => clearTimeout(timeout.current), []);
   useEffect(() => {
@@ -37,10 +47,45 @@ export default function Assistant() {
   const dog = assistant;
   const name = dog === "badi" ? "Badi" : "Max";
 
-  async function request(value) {
-    if (!value.trim() || thinking) return;
-    setMessages((m) => [...m, { role: "user", text: value }]);
+  function handleImageFile(file) {
+    if (!file || !file.type.startsWith("image/")) {
+      notify("Please select an image file (PNG, JPG, WebP, or GIF).");
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      notify("Image must be under 8 MB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || "");
+      const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(dataUrl);
+      if (!match) return;
+      setAttachedImage({
+        name: file.name || "attached-image.png",
+        mimeType: match[1],
+        base64: match[2],
+        dataUrl,
+      });
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function request(value, imageOverride = null) {
+    const img = imageOverride || attachedImage;
+    const promptText = String(value || "").trim();
+    if ((!promptText && !img) || thinking) return;
+    setMessages((m) => [
+      ...m,
+      {
+        role: "user",
+        text: promptText || "Analyze this image.",
+        image: img?.dataUrl || null,
+        imageName: img?.name || null,
+      },
+    ]);
     setText("");
+    setAttachedImage(null);
     setProposal(null);
     setResult(null);
     setThinking(true);
@@ -48,8 +93,9 @@ export default function Assistant() {
     if (serverConnected && !data.settings.offline) {
       try {
         const res = await api.proposeAssistantAction({
-          text: value,
+          text: promptText,
           companion: dog,
+          ...(img ? { image: img } : {}),
         });
         setThinking(false);
         setMessages((m) => [
@@ -346,6 +392,20 @@ export default function Assistant() {
         {messages.map((m, i) => (
           <div key={i} className={`pw-chat-message ${m.role}`}>
             <small>{m.role === "user" ? "You" : name}</small>
+            {m.image && (
+              <img
+                src={m.image}
+                alt={m.imageName || "Attached image"}
+                style={{
+                  maxWidth: "100%",
+                  maxHeight: "220px",
+                  borderRadius: "10px",
+                  marginBottom: "8px",
+                  objectFit: "contain",
+                  display: "block",
+                }}
+              />
+            )}
             <p>{m.text}</p>
           </div>
         ))}
@@ -562,15 +622,82 @@ export default function Assistant() {
           request(text);
         }}
       >
+        {attachedImage && (
+          <div
+            style={{
+              gridColumn: "1 / -1",
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              padding: "6px 8px",
+              borderRadius: "10px",
+              background: "var(--surface-2, rgba(128,128,128,0.1))",
+              marginBottom: "4px",
+            }}
+          >
+            <img
+              src={attachedImage.dataUrl}
+              alt={attachedImage.name}
+              style={{
+                width: "40px",
+                height: "40px",
+                borderRadius: "6px",
+                objectFit: "cover",
+              }}
+            />
+            <span
+              style={{
+                fontSize: "12px",
+                flex: 1,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {attachedImage.name}
+            </span>
+            <IconButton
+              label="Remove attached image"
+              type="button"
+              onClick={() => setAttachedImage(null)}
+            >
+              <X size={14} />
+            </IconButton>
+          </div>
+        )}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) handleImageFile(file);
+            e.target.value = "";
+          }}
+        />
         <label className="pw-sr-only" htmlFor="pw-chat">
           Ask {name}
         </label>
         <textarea
           id="pw-chat"
-          placeholder={`Ask ${name} a little something…`}
+          placeholder={`Ask ${name} or paste/attach an image…`}
           value={text}
           onChange={(e) => setText(e.target.value)}
           rows="2"
+          onPaste={(e) => {
+            const items = e.clipboardData?.items || [];
+            for (const item of items) {
+              if (item.type.startsWith("image/")) {
+                const file = item.getAsFile();
+                if (file) {
+                  e.preventDefault();
+                  handleImageFile(file);
+                  break;
+                }
+              }
+            }
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
@@ -578,16 +705,26 @@ export default function Assistant() {
             }
           }}
         />
-        <IconButton
-          label="Send message"
-          type="submit"
-          disabled={!text.trim() || thinking}
-        >
-          <Send size={18} />
-        </IconButton>
+        <div style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+          <IconButton
+            label="Attach image"
+            type="button"
+            disabled={thinking}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <ImagePlus size={18} />
+          </IconButton>
+          <IconButton
+            label="Send message"
+            type="submit"
+            disabled={(!text.trim() && !attachedImage) || thinking}
+          >
+            <Send size={18} />
+          </IconButton>
+        </div>
         <small>
           {providers?.aiConfigured
-            ? `Powered by ${providers.aiProvider} (${providers.aiModel}) · Actions require your confirmation`
+            ? `Powered by ${providers.aiProvider} (${providers.aiModel}) · Images & actions supported`
             : "Deterministic companion · Actions require your confirmation"}
         </small>
       </form>

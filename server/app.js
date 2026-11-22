@@ -2351,15 +2351,42 @@ export function createApp() {
 
   app.post("/api/v1/assistant/proposals", requireAuth, async (req, res) => {
     try {
-      const text = String(req.body?.text || "").trim();
+      const rawText = String(req.body?.text || "").trim();
+      const rawImage = req.body?.image || null;
+      let image = null;
+      if (rawImage && typeof rawImage === "object") {
+        const dataUrl = String(rawImage.dataUrl || "");
+        const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(
+          dataUrl,
+        );
+        if (match) {
+          image = {
+            mimeType: match[1],
+            base64: match[2],
+            dataUrl,
+            name: String(rawImage.name || "image"),
+          };
+        } else if (rawImage.base64 && rawImage.mimeType) {
+          image = {
+            mimeType: String(rawImage.mimeType),
+            base64: String(rawImage.base64),
+            dataUrl: `data:${rawImage.mimeType};base64,${rawImage.base64}`,
+            name: String(rawImage.name || "image"),
+          };
+        }
+      }
+
+      const text =
+        rawText ||
+        (image ? "Please analyze this image and describe what you see." : "");
       const companion = req.body?.companion === "badi" ? "badi" : "max";
       const requestedEngine = req.body?.engine;
-      if (!text) {
+      if (!text && !image) {
         return sendError(
           res,
           400,
           "VALIDATION_ERROR",
-          "Prompt text is required.",
+          "Prompt text or an image attachment is required.",
         );
       }
 
@@ -2401,6 +2428,7 @@ export function createApp() {
             goals: goalsRes.rows,
             presets: presetsRes.rows,
             engine: requestedEngine,
+            image,
           });
 
           if (aiResult) {
