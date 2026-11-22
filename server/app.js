@@ -33,6 +33,9 @@ import {
   consumeOAuthState,
   exchangeGoogleCodeForTokens,
   saveGoogleCredentialsToEnv,
+  saveAiCredentialsToEnv,
+  getAiConfig,
+  generateCompanionResponse,
   sendPinResetEmail,
   getResendConfig,
   fetchGmailMessagesForUser,
@@ -2296,6 +2299,37 @@ export function createApp() {
   // ASSISTANT ACTION PIPELINE (Deterministic Parser -> Proposal -> Confirm -> Undo)
   // ============================================================================
 
+  // Save shared AI API configuration for both Max & Badi
+  app.post("/api/v1/integrations/ai/config", requireAuth, async (req, res) => {
+    try {
+      const provider = String(req.body?.provider || "gemini")
+        .trim()
+        .toLowerCase();
+      const apiKey = String(req.body?.apiKey || "").trim();
+      const model = String(req.body?.model || "").trim();
+      const baseUrl = String(req.body?.baseUrl || "").trim();
+
+      if (provider !== "ollama" && !apiKey && !getAiConfig().apiKey) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "AI_API_KEY is required for Max and Badi.",
+        );
+      }
+
+      saveAiCredentialsToEnv({ provider, apiKey, model, baseUrl });
+      return res.json({
+        data: {
+          configured: true,
+          providers: getProviderConfigStatus(),
+        },
+      });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
   app.post("/api/v1/assistant/proposals", requireAuth, async (req, res) => {
     try {
       const text = String(req.body?.text || "").trim();
@@ -2312,6 +2346,143 @@ export function createApp() {
       let intent = "unknown";
       let payload = null;
       let reply = "";
+
+      // If shared AI API is configured (and not running deterministic unit test suite without live flag),
+      // use the shared AI API for both Max and Badi
+      const aiCfg = getAiConfig();
+      if (aiCfg.configured && !process.env.VITEST) {
+        try {
+          const [tasksRes, goalsRes, presetsRes] = await Promise.all([
+            query(
+              "SELECT title, scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE ORDER BY created_at DESC LIMIT 10",
+              [req.userId],
+            ),
+            query(
+              "SELECT title, target_date FROM goals WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE ORDER BY created_at DESC LIMIT 8",
+              [req.userId],
+            ),
+            query(
+              "SELECT id, title, duration_minutes FROM workout_presets WHERE user_id = $1 AND archived = FALSE ORDER BY created_at ASC",
+              [req.userId],
+            ),
+          ]);
+
+          const aiResult = await generateCompanionResponse({
+            companion,
+            text,
+            today: TODAY,
+            tasks: tasksRes.rows,
+            goals: goalsRes.rows,
+            presets: presetsRes.rows,
+          });
+
+          if (aiResult) {
+            if (!aiResult.proposal) {
+              return res.json({
+                data: {
+                  proposal: null,
+                  reply: aiResult.reply,
+                  aiPowered: true,
+                  provider: aiResult.provider,
+                  model: aiResult.model,
+                },
+              });
+            }
+
+            const p = aiResult.proposal;
+            if (p.type === "workout") {
+              const matchedPreset =
+                presetsRes.rows.find((r) => r.id === p.presetId) ||
+                presetsRes.rows.find(
+                  (r) =>
+                    p.title &&
+                    r.title.toLowerCase().includes(p.title.toLowerCase()),
+                ) ||
+                presetsRes.rows[0];
+              intent = "workout.start";
+              payload = {
+                type: "workout",
+                title: matchedPreset?.title || p.title || "Home Workout",
+                presetId: matchedPreset?.id || null,
+              };
+            } else if (p.type === "goal") {
+              intent = "goal.create";
+              payload = {
+                type: "goal",
+                title: p.title || "New Bucket-List Goal",
+                date: p.date || "",
+                milestones:
+                  Array.isArray(p.milestones) && p.milestones.length
+                    ? p.milestones
+                    : [
+                        "Define first milestone",
+                        "Outline timeline and budget",
+                        "Complete preparation steps",
+                      ],
+              };
+            } else {
+              intent = "task.create";
+              payload = {
+                type: "task",
+                title: p.title || "New Workspace Task",
+                date: p.date || TODAY,
+                time: p.time || "19:00",
+                duration: Number(p.duration || 45),
+                repeat: ["Weekdays", "Daily", "Weekly", "Never"].includes(
+                  p.repeat,
+                )
+                  ? p.repeat
+                  : "Never",
+                reminder: [
+                  "None",
+                  "10 minutes before",
+                  "30 minutes before",
+                ].includes(p.reminder)
+                  ? p.reminder
+                  : "10 minutes before",
+              };
+            }
+            reply = aiResult.reply;
+
+            const proposalId = crypto.randomUUID();
+            await query(
+              `INSERT INTO assistant_action_proposals (id, user_id, companion, intent, payload, status)
+               VALUES ($1,$2,$3,$4,$5,'proposed')`,
+              [
+                proposalId,
+                req.userId,
+                companion,
+                intent,
+                JSON.stringify(payload),
+              ],
+            );
+
+            return res.status(201).json({
+              data: {
+                proposal: {
+                  id: proposalId,
+                  intent,
+                  companion,
+                  status: "proposed",
+                  ...payload,
+                },
+                reply,
+                aiPowered: true,
+                provider: aiResult.provider,
+                model: aiResult.model,
+              },
+            });
+          }
+        } catch (aiErr) {
+          // Return honest AI provider error if configured key/model fails
+          return sendError(
+            res,
+            502,
+            "AI_PROVIDER_ERROR",
+            `Max & Badi AI API error: ${aiErr.message}`,
+          );
+        }
+      }
 
       if (/workout|exercise|badi|gym|squat/i.test(text)) {
         const presets = await query(

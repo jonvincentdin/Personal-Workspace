@@ -18,6 +18,7 @@ export default function Assistant() {
     setActiveWorkout,
     notify,
     serverConnected,
+    providers,
   } = useStore();
   const navigate = useNavigate();
   const [text, setText] = useState("");
@@ -58,8 +59,16 @@ export default function Assistant() {
           setProposal(res.data.proposal);
         }
         return;
-      } catch {
-        // Fallback to local deterministic parser
+      } catch (err) {
+        if (err.code === "AI_PROVIDER_ERROR") {
+          setThinking(false);
+          setMessages((m) => [
+            ...m,
+            { role: "assistant", text: err.message },
+          ]);
+          return;
+        }
+        // Fallback to local deterministic parser when server is unreachable
       }
     }
 
@@ -295,7 +304,9 @@ export default function Assistant() {
               : "Let’s turn a thought into a small, doable next step."}
           </p>
           <small>
-            Deterministic command parser · Proposals require your confirmation.
+            {providers?.aiConfigured
+              ? `Shared AI API (${providers.aiProvider} · ${providers.aiModel}) · Proposals require your confirmation.`
+              : "Deterministic command parser · Configure shared AI_API_KEY in Settings → Companions & AI."}
           </small>
         </div>
         <div className="pw-quick-prompts">
@@ -552,7 +563,9 @@ export default function Assistant() {
           <Send size={18} />
         </IconButton>
         <small>
-          Deterministic companion · Actions require your confirmation
+          {providers?.aiConfigured
+            ? `Powered by ${providers.aiProvider} (${providers.aiModel}) · Actions require your confirmation`
+            : "Deterministic companion · Actions require your confirmation"}
         </small>
       </form>
     </aside>

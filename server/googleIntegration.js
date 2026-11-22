@@ -48,6 +48,276 @@ export function getResendConfig() {
   };
 }
 
+export function getAiConfig() {
+  reloadEnv();
+  const apiKey = (
+    process.env.AI_API_KEY ||
+    process.env.GEMINI_API_KEY ||
+    process.env.OPENAI_API_KEY ||
+    ""
+  ).trim();
+  const baseUrl = (
+    process.env.AI_BASE_URL ||
+    process.env.OLLAMA_BASE_URL ||
+    ""
+  ).trim();
+
+  let provider = (process.env.AI_PROVIDER || "").trim().toLowerCase();
+  if (!provider) {
+    if (apiKey.startsWith("AIza")) provider = "gemini";
+    else if (apiKey.startsWith("gsk_")) provider = "groq";
+    else if (apiKey.startsWith("sk-or-")) provider = "openrouter";
+    else if (apiKey.startsWith("sk-ant-")) provider = "anthropic";
+    else if (apiKey.startsWith("sk-")) provider = "openai";
+    else if (baseUrl) provider = "ollama";
+    else provider = "gemini";
+  }
+
+  const defaultModelByProvider = {
+    gemini: "gemini-2.5-flash",
+    openai: "gpt-4o-mini",
+    groq: "llama-3.3-70b-versatile",
+    openrouter: "google/gemini-2.5-flash",
+    anthropic: "claude-3-5-haiku-latest",
+    ollama: process.env.OLLAMA_MODEL || "llama3.2",
+  };
+
+  const model = (
+    process.env.AI_MODEL ||
+    defaultModelByProvider[provider] ||
+    "gemini-2.5-flash"
+  ).trim();
+
+  const configured = Boolean(
+    (apiKey && !apiKey.includes("<")) ||
+      (provider === "ollama" && baseUrl && !baseUrl.includes("<")),
+  );
+
+  return {
+    provider,
+    apiKey,
+    model,
+    baseUrl,
+    configured,
+  };
+}
+
+export function saveAiCredentialsToEnv({
+  provider = "gemini",
+  apiKey = "",
+  model = "",
+  baseUrl = "",
+}) {
+  const cleanProvider = String(provider || "gemini")
+    .trim()
+    .toLowerCase();
+  const cleanKey = String(apiKey || "").trim();
+  const cleanModel = String(model || "").trim();
+  const cleanBaseUrl = String(baseUrl || "").trim();
+
+  const upsertEnvFile = (filePath) => {
+    if (!fs.existsSync(filePath)) return;
+    let content = fs.readFileSync(filePath, "utf8");
+    const setKey = (key, val) => {
+      const regex = new RegExp(`^${key}=.*$`, "m");
+      const line = `${key}="${val.replace(/"/g, "")}"`;
+      if (regex.test(content)) {
+        content = content.replace(regex, line);
+      } else {
+        content = content.trimEnd() + `\n${line}\n`;
+      }
+    };
+    setKey("AI_PROVIDER", cleanProvider);
+    if (cleanKey) setKey("AI_API_KEY", cleanKey);
+    setKey("AI_MODEL", cleanModel);
+    setKey("AI_BASE_URL", cleanBaseUrl);
+    fs.writeFileSync(filePath, content, "utf8");
+  };
+
+  upsertEnvFile(rootEnvPath);
+  upsertEnvFile(serverEnvPath);
+  process.env.AI_PROVIDER = cleanProvider;
+  if (cleanKey) process.env.AI_API_KEY = cleanKey;
+  process.env.AI_MODEL = cleanModel;
+  process.env.AI_BASE_URL = cleanBaseUrl;
+}
+
+export async function generateCompanionResponse({
+  companion = "max",
+  text,
+  today,
+  tasks = [],
+  goals = [],
+  presets = [],
+}) {
+  const cfg = getAiConfig();
+  if (!cfg.configured) {
+    return null;
+  }
+
+  const isBadi = companion === "badi";
+  const persona = isBadi
+    ? "You are Badi, the warm, encouraging lifestyle, workout, nutrition, and everyday wellbeing dog companion inside Jon's Personal Workspace."
+    : "You are Max, the thoughtful, organized planning, study, tasks, goals, and documents dog companion inside Jon's Personal Workspace.";
+
+  const systemPrompt = [
+    persona,
+    `Today's date is ${today}.`,
+    `Active workspace tasks: ${tasks.length ? tasks.slice(0, 8).map((t) => `"${t.title}" (${t.scheduled_date || "unscheduled"} ${t.scheduled_time || ""})`).join(", ") : "none yet"}.`,
+    `Active bucket-list goals: ${goals.length ? goals.slice(0, 6).map((g) => `"${g.title}"`).join(", ") : "none yet"}.`,
+    `Saved workout presets: ${presets.length ? presets.map((p) => `"${p.title}" (id: ${p.id}, ${p.duration_minutes} min)`).join(", ") : "none yet"}.`,
+    "",
+    "Respond ONLY with a valid JSON object matching this exact schema (no markdown code fences):",
+    "{",
+    '  "reply": "Your warm, concise reply in character (1-3 sentences).",',
+    '  "proposal": null OR one of:',
+    '    { "type": "task", "title": "Task title", "date": "YYYY-MM-DD", "time": "HH:MM", "duration": 45, "repeat": "Weekdays" | "Daily" | "Weekly" | "Never", "reminder": "10 minutes before" | "30 minutes before" | "None" }',
+    '    { "type": "goal", "title": "Goal title", "date": "", "milestones": ["Step 1", "Step 2", "Step 3", "Step 4"] }',
+    '    { "type": "workout", "title": "Preset title", "presetId": "matching preset id or empty string" }',
+    "}",
+    "Rules:",
+    "- Include a non-null `proposal` ONLY when the user is asking to add/schedule/create a task, plan a goal/trip/bucket-list item, or start a workout.",
+    "- If the user is asking a general question, chatting, or asking for advice without creating a record, set `proposal` to null and give a helpful `reply`.",
+  ].join("\n");
+
+  let rawText = "";
+
+  if (cfg.provider === "gemini") {
+    const endpoint =
+      cfg.baseUrl ||
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: "user", parts: [{ text }] }],
+        generationConfig: {
+          temperature: 0.4,
+          responseMimeType: "application/json",
+        },
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(
+        json?.error?.message || `Gemini API error (${res.status})`,
+      );
+    }
+    rawText =
+      json?.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text || "")
+        .join("") || "";
+  } else if (cfg.provider === "anthropic") {
+    const endpoint = cfg.baseUrl || "https://api.anthropic.com/v1/messages";
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": cfg.apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model: cfg.model,
+        max_tokens: 700,
+        system: systemPrompt,
+        messages: [{ role: "user", content: text }],
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(
+        json?.error?.message || `Anthropic API error (${res.status})`,
+      );
+    }
+    rawText =
+      json?.content?.map((c) => c.text || "").join("") || "";
+  } else if (cfg.provider === "ollama" && !cfg.apiKey) {
+    const base = (cfg.baseUrl || "http://localhost:11434").replace(/\/+$/, "");
+    const res = await fetch(`${base}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: cfg.model,
+        stream: false,
+        format: "json",
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: text },
+        ],
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(json?.error || `Ollama error (${res.status})`);
+    }
+    rawText = json?.message?.content || "";
+  } else {
+    // OpenAI / Groq / OpenRouter / DeepSeek / Custom OpenAI-compatible endpoint
+    const defaultBase =
+      cfg.provider === "groq"
+        ? "https://api.groq.com/openai/v1"
+        : cfg.provider === "openrouter"
+          ? "https://openrouter.ai/api/v1"
+          : "https://api.openai.com/v1";
+    const base = (cfg.baseUrl || defaultBase).replace(/\/+$/, "");
+    const endpoint = base.endsWith("/chat/completions")
+      ? base
+      : `${base}/chat/completions`;
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${cfg.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: cfg.model,
+        temperature: 0.4,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: text },
+        ],
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(
+        json?.error?.message || `AI API error (${res.status})`,
+      );
+    }
+    rawText = json?.choices?.[0]?.message?.content || "";
+  }
+
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "");
+
+  try {
+    const parsed = JSON.parse(cleaned);
+    return {
+      reply:
+        typeof parsed.reply === "string" && parsed.reply.trim()
+          ? parsed.reply.trim()
+          : "Here is what I put together for you.",
+      proposal:
+        parsed.proposal &&
+        ["task", "goal", "workout"].includes(parsed.proposal.type)
+          ? parsed.proposal
+          : null,
+      provider: cfg.provider,
+      model: cfg.model,
+    };
+  } catch {
+    return {
+      reply: rawText.trim() || "I’m here to help with your workspace.",
+      proposal: null,
+      provider: cfg.provider,
+      model: cfg.model,
+    };
+  }
+}
+
 export function saveGoogleCredentialsToEnv({
   clientId,
   clientSecret,
