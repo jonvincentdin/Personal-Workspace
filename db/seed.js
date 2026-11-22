@@ -46,8 +46,9 @@ export async function runSeed() {
   try {
     await client.query("BEGIN");
 
-    // Remove any previously seeded sample records so workspace starts clean
+    // Remove any previously seeded sample records and reset PIN locks so workspace starts clean
     for (const table of [
+      "app_locks",
       "tasks",
       "goals",
       "projects",

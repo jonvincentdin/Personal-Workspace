@@ -31,6 +31,8 @@ export async function apiRequest(path, options = {}) {
 
 export const api = {
   getSession: () => apiRequest("/auth/session"),
+  ensureOwnerSession: () =>
+    apiRequest("/auth/owner-session", { method: "POST" }),
   login: (payload) => apiRequest("/auth/login", { method: "POST", body: payload }),
   register: (payload) =>
     apiRequest("/auth/register", { method: "POST", body: payload }),
@@ -44,6 +46,7 @@ export const api = {
   verifyPin: (pin) =>
     apiRequest("/auth/pin/verify", { method: "POST", body: { pin } }),
   lockPin: () => apiRequest("/auth/pin/lock", { method: "POST" }),
+  resetPin: () => apiRequest("/auth/pin/reset", { method: "POST" }),
   recoverPin: (payload) =>
     apiRequest("/auth/pin/recover", { method: "POST", body: payload }),
 

@@ -83,6 +83,7 @@ function Application() {
     saveError,
     serverConnected,
     syncState,
+    pinConfigured,
   } = useStore();
   const [stage, setStage] = useState("splash");
   const pin = useRef(null);
@@ -179,7 +180,7 @@ function Application() {
     const reset = () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
-        setStage(pin.current ? "pin-unlock" : "pin-setup");
+        setStage(pin.current || pinConfigured ? "pin-unlock" : "pin-setup");
         setAssistant(null);
         setVault(false);
         setSearch(false);
@@ -194,7 +195,7 @@ function Application() {
       window.removeEventListener("pointerdown", reset);
       window.removeEventListener("keydown", reset);
     };
-  }, [stage, data.settings.autoLock, setAssistant]);
+  }, [stage, data.settings.autoLock, setAssistant, pinConfigured]);
   function logo() {
     logoClicks.current++;
     clearTimeout(logoTimer.current);
@@ -213,7 +214,11 @@ function Application() {
     setVault(false);
     setSearch(false);
     setNotifications(false);
-    setStage(which === "pin-unlock" && !pin.current ? "pin-setup" : which);
+    setStage(
+      which === "pin-unlock" && !pin.current && !pinConfigured
+        ? "pin-setup"
+        : which,
+    );
   }
   const primary = Object.keys(navigation);
   const assistantDog = active === "lifestyle" ? "badi" : "max";
@@ -632,7 +637,11 @@ function Application() {
           </p>
           <Button
             kind="primary"
-            onClick={() => setStage(pin.current ? "pin-unlock" : "pin-setup")}
+            onClick={() =>
+              setStage(
+                pin.current || pinConfigured ? "pin-unlock" : "pin-setup",
+              )
+            }
           >
             Return through PIN
           </Button>
