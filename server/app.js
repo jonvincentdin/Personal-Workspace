@@ -2,6 +2,7 @@ import express from "express";
 import cookieParser from "cookie-parser";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { query, withTransaction } from "../db/pool.js";
@@ -52,7 +53,9 @@ import {
 import { initialData, TODAY } from "../src/data/fixtures.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const storageRoot = path.join(__dirname, "storage");
+const storageRoot = process.env.VERCEL
+  ? path.join(os.tmpdir(), "personal-workspace-storage")
+  : path.join(__dirname, "storage");
 fs.mkdirSync(storageRoot, { recursive: true });
 
 const COOKIE_NAME = "pw_session";
@@ -174,6 +177,21 @@ export function createApp() {
       }
       req.session = session;
       req.userId = session.user_id;
+      const pinRoute = req.path.startsWith("/api/v1/auth/pin/");
+      const logoutRoute = req.path === "/api/v1/auth/logout";
+      if (
+        process.env.VERCEL &&
+        !session.pin_verified &&
+        !pinRoute &&
+        !logoutRoute
+      ) {
+        return sendError(
+          res,
+          423,
+          "PIN_REQUIRED",
+          "Unlock this workspace with its PIN before accessing private data.",
+        );
+      }
       next();
     } catch (err) {
       return sendError(res, 500, "INTERNAL_ERROR", err.message);
