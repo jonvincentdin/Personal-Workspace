@@ -297,27 +297,27 @@ export function Settings({ onLock, onReplay }) {
   );
   const navigate = useNavigate();
   const location = useLocation();
-  const [section, setSection] = useState(() =>
-    new URLSearchParams(location.search).get("section") === "notifications"
-      ? "Notifications & Vibration"
-      : "Profile",
-  );
+  const requestedSection = new URLSearchParams(location.search).get("section");
+  const [section, setSection] = useState(() => {
+    if (requestedSection === "notifications") return "Notifications & Vibration";
+    if (requestedSection === "connected-apps") return "Connected Apps";
+    return "Profile";
+  });
   useEffect(() => {
-    if (new URLSearchParams(location.search).get("section") === "notifications") {
-      setTimeout(() => setSection("Notifications & Vibration"), 0);
-    }
-  }, [location.search]);
+    const target = requestedSection === "notifications"
+      ? "Notifications & Vibration"
+      : requestedSection === "connected-apps"
+        ? "Connected Apps"
+        : null;
+    if (!target) return;
+    const timer = setTimeout(() => setSection(target), 0);
+    return () => clearTimeout(timer);
+  }, [requestedSection]);
   const [reset, setReset] = useState(false);
   const [clear, setClear] = useState(false);
   const [sync, setSync] = useState(false);
   const [connect, setConnect] = useState(null);
   const [account, setAccount] = useState("");
-  const [googleModal, setGoogleModal] = useState(false);
-  const [googleForm, setGoogleForm] = useState({
-    clientId: "",
-    clientSecret: "",
-    redirectUri: "http://localhost:3001/api/v1/integrations/google/callback",
-  });
   const [aiModal, setAiModal] = useState(false);
   const [aiForm, setAiForm] = useState({
     mode: providers.aiMode || "cloud",
@@ -747,37 +747,30 @@ export function Settings({ onLock, onReplay }) {
               <p>
                 Manage your connected workspace integrations and mailboxes.
               </p>
-              <div className="pw-notice">
-                External integrations use Google OAuth 2.0 (
-                <code>GOOGLE_CLIENT_ID</code> / <code>GOOGLE_CLIENT_SECRET</code>
-                ). Callback URI:{" "}
-                <code>
-                  {providers.googleRedirectUri ||
-                    "http://localhost:3001/api/v1/integrations/google/callback"}
-                </code>
-              </div>
-              <div className="pw-setting-row">
-                <div>
-                  <strong>Google OAuth 2.0 Credentials</strong>
-                  <p>
-                    {providers.googleOAuthConfigured
-                      ? `Configured (${providers.googleClientIdPreview || "Ready"}) · Ready for Gmail & Google Drive OAuth`
-                      : "Not configured yet · Paste your Google Cloud Client ID & Secret here or in .env"}
-                  </p>
+              {new URLSearchParams(location.search).has("oauth_error") && (
+                <div className="pw-error-banner" role="alert">
+                  Google sign-in failed. Try connecting again.
                 </div>
-                <Button kind="primary" onClick={() => setGoogleModal(true)}>
-                  {providers.googleOAuthConfigured
-                    ? "Update Google OAuth"
-                    : "Configure Google OAuth"}
-                </Button>
+              )}
+              {!data.driveAccounts?.length && (
+                <div className="pw-error-banner" role="alert">
+                  You are not connected to Google Drive.
+                </div>
+              )}
+              <div className="pw-connected-app">
+                <div>
+                  <h3>Google Drive</h3>
+                  {data.driveAccounts?.length > 0 && (
+                    <p>{data.driveAccounts.length} connected {data.driveAccounts.length === 1 ? "account" : "accounts"}</p>
+                  )}
+                </div>
+                {(data.driveAccounts?.length > 0 || providers.googleOAuthConfigured) && (
+                  <Button onClick={() => navigate("/workspace/google-drive")}>
+                    Manage Drive accounts
+                  </Button>
+                )}
               </div>
               {[
-                [
-                  "drive",
-                  "Google Drive",
-                  "Selected-file access",
-                  providers.googleOAuthConfigured,
-                ],
                 [
                   "notion",
                   "Notion",
@@ -812,23 +805,37 @@ export function Settings({ onLock, onReplay }) {
                         ? "Connected"
                         : isConfigured
                           ? "Not connected"
-                          : "Setup required (OAuth not configured)"}
+                          : "Unavailable"}
                     </Badge>
                   </div>
-                  <Button
-                    disabled={settings.offline}
-                    onClick={async () => {
-                      if (data.connections[key]) {
-                        await api.disconnectIntegration(key).catch(() => {});
-                        commit("Connection removed", (d) => ({
-                          ...d,
-                          connections: { ...d.connections, [key]: false },
-                        }));
-                      } else setConnect(key);
-                    }}
-                  >
-                    {data.connections[key] ? "Disconnect" : "Connect"}
-                  </Button>
+                  {(data.connections[key] || isConfigured) && (
+                    <Button
+                      disabled={!serverConnected || settings.offline}
+                      onClick={async () => {
+                        try {
+                          if (data.connections[key]) {
+                            await api.disconnectIntegration(key);
+                            commit("Connection removed", (d) => ({
+                              ...d,
+                              connections: { ...d.connections, [key]: false },
+                            }));
+                          } else if (key === "notion") {
+                            setConnect(key);
+                          } else {
+                            const res = await api.connectIntegration(key);
+                            if (!res?.data?.authUrl) {
+                              throw new Error("Google sign-in could not start. Try again.");
+                            }
+                            window.location.href = res.data.authUrl;
+                          }
+                        } catch (err) {
+                          notify(err.message);
+                        }
+                      }}
+                    >
+                      {data.connections[key] ? "Disconnect" : "Connect"}
+                    </Button>
+                  )}
                   {key === "notion" && data.connections.notion && (
                     <Button
                       onClick={() => {
@@ -1371,73 +1378,6 @@ export function Settings({ onLock, onReplay }) {
               Continue to OAuth
             </Button>
           </div>
-        </Modal>
-      )}
-      {googleModal && (
-        <Modal
-          title="Configure Google OAuth 2.0"
-          onClose={() => setGoogleModal(false)}
-          wide
-        >
-          <div className="pw-notice">
-            In Google Cloud Console → <strong>APIs & Services → Credentials</strong>,
-            create an <strong>OAuth 2.0 Client ID (Web application)</strong> and
-            add this Authorized redirect URI:
-            <br />
-            <code>http://localhost:3001/api/v1/integrations/google/callback</code>
-          </div>
-          <form
-            className="pw-form"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              try {
-                await api.saveGoogleConfig(googleForm);
-                await fetchServerWorkspace();
-                notify(
-                  "Google OAuth credentials saved to server .env! You can now connect Gmail and Google Drive.",
-                );
-                setGoogleModal(false);
-              } catch (err) {
-                notify(err.message);
-              }
-            }}
-          >
-            <Field
-              label="GOOGLE_CLIENT_ID"
-              value={googleForm.clientId}
-              onChange={(e) =>
-                setGoogleForm({ ...googleForm, clientId: e.target.value })
-              }
-              placeholder="1234567890-abcdefg.apps.googleusercontent.com"
-              required
-            />
-            <Field
-              label="GOOGLE_CLIENT_SECRET"
-              type="password"
-              value={googleForm.clientSecret}
-              onChange={(e) =>
-                setGoogleForm({ ...googleForm, clientSecret: e.target.value })
-              }
-              placeholder="GOCSPX-..."
-              required
-            />
-            <Field
-              label="GOOGLE_REDIRECT_URI"
-              value={googleForm.redirectUri}
-              onChange={(e) =>
-                setGoogleForm({ ...googleForm, redirectUri: e.target.value })
-              }
-              required
-            />
-            <div className="pw-form-actions">
-              <Button type="button" onClick={() => setGoogleModal(false)}>
-                Cancel
-              </Button>
-              <Button kind="primary" type="submit">
-                Save Google OAuth configuration
-              </Button>
-            </div>
-          </form>
         </Modal>
       )}
       {aiModal && (

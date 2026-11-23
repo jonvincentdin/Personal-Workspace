@@ -128,5 +128,6 @@ export const initialData = {
     },
   },
   connections: { drive: false, notion: false, gmail1: false, gmail2: false },
+  driveAccounts: [],
 };
 export const emails = [];

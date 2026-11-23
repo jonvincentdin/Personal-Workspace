@@ -2339,6 +2339,25 @@ body {
   margin-top: 7px;
   max-width: 55ch;
 }
+.pw-drive-account-controls {
+  align-items: flex-end;
+  margin-bottom: 16px;
+}
+.pw-drive-account-controls > .pw-field {
+  max-width: 100%;
+}
+.pw-root .pw-drive-account-controls select,
+.pw-drive-account-controls > .pw-btn {
+  min-height: 44px;
+}
+.pw-drive-feedback {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.pw-drive-feedback > .pw-btn {
+  justify-self: start;
+}
 /* Dedicated editors */
 .editor-route .pw-content {
   padding: 0;
@@ -9808,6 +9827,9 @@ body {
   font-size: 14px;
   line-height: 1.55;
   color: #a9b4d0;
+}
+.pw-video-tracks:not(:empty) {
+  margin-block: 12px;
 }
 .pw-video-bar {
   display: flex;

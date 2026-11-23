@@ -30,9 +30,10 @@ import {
 } from "./workspaceRepository.js";
 import {
   createGoogleAuthUrl,
-  consumeOAuthState,
+  verifyGoogleOAuthState,
   exchangeGoogleCodeForTokens,
-  saveGoogleCredentialsToEnv,
+  isDriveAccountKey,
+  resolveDriveAuthorization,
   saveAiCredentialsToEnv,
   getAiConfig,
   generateCompanionResponse,
@@ -3920,36 +3921,6 @@ function buildWorkspaceTableQuery(text, ctx) {
     });
   });
 
-  // Save Google OAuth Client ID and Client Secret directly to server .env files
-  app.post("/api/v1/integrations/google/config", requireAuth, async (req, res) => {
-    try {
-      const clientId = String(req.body?.clientId || "").trim();
-      const clientSecret = String(req.body?.clientSecret || "").trim();
-      const redirectUri = String(
-        req.body?.redirectUri ||
-          "http://localhost:3001/api/v1/integrations/google/callback",
-      ).trim();
-
-      if (!clientId || !clientSecret) {
-        return sendError(
-          res,
-          400,
-          "VALIDATION_ERROR",
-          "Both Google OAuth Client ID and Client Secret are required.",
-        );
-      }
-      saveGoogleCredentialsToEnv({ clientId, clientSecret, redirectUri });
-      return res.json({
-        data: {
-          configured: true,
-          providers: getProviderConfigStatus(),
-        },
-      });
-    } catch (err) {
-      return sendError(res, 500, "INTERNAL_ERROR", err.message);
-    }
-  });
-
   app.post(
     "/api/v1/integrations/:provider/connect",
     requireAuth,
@@ -3963,13 +3934,19 @@ function buildWorkspaceTableQuery(text, ctx) {
               error: {
                 code: "OAUTH_NOT_CONFIGURED",
                 message:
-                  "Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured yet. Click 'Configure Google OAuth' in Settings -> Connected Apps or add them to .env.",
+                  "Google sign-in is unavailable on this deployment.",
               },
             });
+          }
+          const reconnectAccount = provider === "drive" ? req.body?.reconnectAccount : undefined;
+          if (reconnectAccount !== undefined && !isDriveAccountKey(reconnectAccount)) {
+            return sendError(res, 400, "INVALID_DRIVE_ACCOUNT", "Select a valid Google Drive account.");
           }
           const authUrl = createGoogleAuthUrl({
             userId: req.userId,
             accountKey: provider,
+            sessionId: req.session.id,
+            reconnectAccount,
           });
           return res.json({
             data: {
@@ -4009,27 +3986,36 @@ function buildWorkspaceTableQuery(text, ctx) {
 
   // Google OAuth 2.0 Callback
   app.get("/api/v1/integrations/google/callback", async (req, res) => {
+    const frontendOrigin = (
+      process.env.FRONTEND_ORIGIN?.trim() || "http://localhost:5173"
+    ).replace(/\/+$/, "");
+    let errorPath = "/settings?section=connected-apps&oauth_error=1";
     try {
       const { code, state, error } = req.query;
-      const frontendOrigin =
-        process.env.FRONTEND_ORIGIN || "http://localhost:5173";
-
-      if (error) {
-        return res.redirect(
-          `${frontendOrigin}/#/settings?oauth_error=${encodeURIComponent(String(error))}`,
-        );
+      const stateData = verifyGoogleOAuthState(state);
+      if (stateData?.accountKey === "drive") {
+        errorPath = "/workspace/google-drive?oauth_error=1";
+        if (stateData.reconnectAccount) {
+          errorPath += `&account=${encodeURIComponent(stateData.reconnectAccount)}`;
+        }
       }
-      const stateData = consumeOAuthState(String(state || ""));
-      if (!stateData || !code) {
-        return res.redirect(
-          `${frontendOrigin}/#/settings?oauth_error=invalid_or_expired_state`,
-        );
+      if (!stateData || error || typeof code !== "string" || !code) {
+        return res.redirect(`${frontendOrigin}/#${errorPath}`);
+      }
+      const session = await resolveSession(req);
+      if (session?.id !== stateData.sessionId || session?.user_id !== stateData.userId) {
+        return res.redirect(`${frontendOrigin}/#${errorPath}`);
       }
 
-      const { tokens, profile } = await exchangeGoogleCodeForTokens(
-        String(code),
-      );
+      const { tokens, profile } = await exchangeGoogleCodeForTokens(code);
       const isDrive = stateData.accountKey === "drive";
+      const drive = isDrive
+        ? await resolveDriveAuthorization(stateData.userId, profile, tokens)
+        : null;
+      const accountKey = drive?.key || stateData.accountKey;
+      if (isDrive && stateData.reconnectAccount && accountKey !== stateData.reconnectAccount) {
+        return res.redirect(`${frontendOrigin}/#${errorPath}&wrong_account=1`);
+      }
       const expiresAt = new Date(
         Date.now() + Number(tokens.expires_in || 3600) * 1000,
       );
@@ -4040,6 +4026,7 @@ function buildWorkspaceTableQuery(text, ctx) {
           scopes, status, token_encrypted, last_refresh_at, expires_at, updated_at
         ) VALUES ($1,$2,$3,$4,$5,$6,$7,'connected',$8,NOW(),$9,NOW())
         ON CONFLICT (user_id, account_key) DO UPDATE SET
+          account_label = EXCLUDED.account_label,
           account_email = EXCLUDED.account_email,
           scopes = EXCLUDED.scopes,
           status = 'connected',
@@ -4051,25 +4038,21 @@ function buildWorkspaceTableQuery(text, ctx) {
           crypto.randomUUID(),
           stateData.userId,
           isDrive ? "google_drive" : "gmail",
-          stateData.accountKey,
+          accountKey,
           profile.name || stateData.accountKey,
           profile.email || "",
           stateData.scopes,
-          encryptVaultValue(JSON.stringify(tokens)),
+          encryptVaultValue(JSON.stringify(drive?.tokens || tokens)),
           expiresAt,
         ],
       );
 
       const targetHash = isDrive
-        ? "/workspace/google-drive"
+        ? `/workspace/google-drive?account=${encodeURIComponent(accountKey)}`
         : "/inbox/all-inboxes";
       return res.redirect(`${frontendOrigin}/#${targetHash}`);
-    } catch (err) {
-      const frontendOrigin =
-        process.env.FRONTEND_ORIGIN || "http://localhost:5173";
-      return res.redirect(
-        `${frontendOrigin}/#/settings?oauth_error=${encodeURIComponent(err.message)}`,
-      );
+    } catch {
+      return res.redirect(`${frontendOrigin}/#${errorPath}`);
     }
   });
 
@@ -4085,11 +4068,23 @@ function buildWorkspaceTableQuery(text, ctx) {
 
   // Live Google Drive Files
   app.get("/api/v1/drive/files", requireAuth, async (req, res) => {
+    const account = req.query.account;
+    if (account !== undefined && !isDriveAccountKey(account)) {
+      return sendError(res, 400, "INVALID_DRIVE_ACCOUNT", "Select a valid Google Drive account.");
+    }
     try {
-      const files = await fetchGoogleDriveFilesForUser(req.userId);
+      const files = await fetchGoogleDriveFilesForUser(req.userId, account);
       return res.json({ data: files });
     } catch (err) {
-      return sendError(res, 500, "DRIVE_FETCH_ERROR", err.message);
+      if (err.code === "DRIVE_NOT_CONNECTED") {
+        return sendError(res, 403, err.code, err.message);
+      }
+      if (err.code?.startsWith("DRIVE_")) {
+        return sendError(res, err.status, err.code, err.message);
+      }
+      return sendError(
+        res, 502, "DRIVE_FETCH_ERROR", "Google Drive files could not be loaded.",
+      );
     }
   });
 
@@ -4099,6 +4094,10 @@ function buildWorkspaceTableQuery(text, ctx) {
     async (req, res) => {
       try {
         const driveId = String(req.params.driveFileId || "").trim();
+        const account = req.query.account;
+        if (account !== undefined && !isDriveAccountKey(account)) {
+          return sendError(res, 400, "INVALID_DRIVE_ACCOUNT", "Select a valid Google Drive account.");
+        }
         if (!driveId || !/^[a-zA-Z0-9_-]{8,128}$/.test(driveId)) {
           return sendError(
             res,
@@ -4111,6 +4110,7 @@ function buildWorkspaceTableQuery(text, ctx) {
           req.userId,
           driveId,
           req.headers.range,
+          account,
         );
         res.status(upstream.status);
         res.setHeader(
@@ -4133,7 +4133,7 @@ function buildWorkspaceTableQuery(text, ctx) {
           if (!res.headersSent) res.status(502);
           res.end();
         });
-        req.on("close", () => nodeStream.destroy());
+        res.once("close", () => nodeStream.destroy());
         return nodeStream.pipe(res);
       } catch (err) {
         return sendError(

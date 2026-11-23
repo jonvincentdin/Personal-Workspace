@@ -94,16 +94,15 @@ export const api = {
   undoAssistantAction: (id) =>
     apiRequest(`/assistant/proposals/${id}/undo`, { method: "POST" }),
 
-  connectIntegration: (provider) =>
-    apiRequest(`/integrations/${provider}/connect`, { method: "POST" }),
+  connectIntegration: (provider, body) =>
+    apiRequest(`/integrations/${provider}/connect`, { method: "POST", body }),
   disconnectIntegration: (provider) =>
-    apiRequest(`/integrations/${provider}`, { method: "DELETE" }),
-  saveGoogleConfig: (payload) =>
-    apiRequest("/integrations/google/config", { method: "POST", body: payload }),
+    apiRequest(`/integrations/${encodeURIComponent(provider)}`, { method: "DELETE" }),
   saveAiConfig: (payload) =>
     apiRequest("/integrations/ai/config", { method: "POST", body: payload }),
   getMailMessages: () => apiRequest("/mail/messages"),
-  getDriveFiles: () => apiRequest("/drive/files"),
+  getDriveFiles: (account) =>
+    apiRequest(account ? `/drive/files?account=${encodeURIComponent(account)}` : "/drive/files"),
   uploadFile: (payload) =>
     apiRequest("/files", { method: "POST", body: payload }),
   uploadFileStream: (file, meta = {}, onProgress) =>

@@ -70,6 +70,7 @@ import {
   IconButton,
   Badge,
   Field,
+  Select,
   Modal,
   Segments,
   download,
@@ -1912,9 +1913,15 @@ function VideoPlayer({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [bookmarkNote, setBookmarkNote] = useState("");
+  const [embeddedTracks, setEmbeddedTracks] = useState(null);
+  const [nativePlaybackError, setNativePlaybackError] = useState(null);
   const restoredRef = useRef(false);
 
   const driveFileId = annotations?.driveFileId || "";
+  const driveAccountKey = annotations?.driveAccountKey;
+  const driveStreamUrl = `/api/v1/drive/files/${driveFileId}/stream${driveAccountKey
+    ? `?account=${encodeURIComponent(driveAccountKey)}`
+    : ""}`;
   const cloudUrl = annotations?.cloudUrl || "";
   const drivePreviewUrl =
     annotations?.previewUrl ||
@@ -1926,7 +1933,7 @@ function VideoPlayer({
   );
   const downloadableStreamUrl =
     driveFileId && driveConnected && serverConnected && !offline
-      ? `/api/v1/drive/files/${driveFileId}/stream`
+      ? driveStreamUrl
       : file.storageKey && serverConnected && !offline
         ? `/api/v1/files/${file.id}/stream`
         : isDirectVideoUrl && !offline
@@ -1972,7 +1979,7 @@ function VideoPlayer({
       }
       if (driveFileId && !offline) {
         if (driveConnected && serverConnected) {
-          setVideoUrl(`/api/v1/drive/files/${driveFileId}/stream`);
+          setVideoUrl(driveStreamUrl);
           setPlaybackMode("native");
           setSourceKind("drive");
           return;
@@ -2006,6 +2013,7 @@ function VideoPlayer({
     serverConnected,
     offline,
     driveFileId,
+    driveStreamUrl,
     driveConnected,
     drivePreviewUrl,
     cloudUrl,
@@ -2135,6 +2143,35 @@ function VideoPlayer({
   const ready =
     Boolean(videoUrl) &&
     !["loading", "needs-permission", "missing"].includes(sourceKind);
+  const videoTracks = embeddedTracks?.url === videoUrl ? embeddedTracks : null;
+  const videoError = nativePlaybackError?.url === videoUrl ? nativePlaybackError : null;
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!ready || playbackMode !== "native" || !video) return;
+    const controller = new AbortController();
+    function updateTracks(update) {
+      if (controller.signal.aborted) return;
+      setEmbeddedTracks((current) => ({
+        ...(current?.url === videoUrl ? current : {}),
+        ...update,
+        url: videoUrl,
+      }));
+    }
+    void import("../lib/videoEmbeddedTracks")
+      .then(({ attachEmbeddedVideoTracks }) => {
+        if (!controller.signal.aborted) {
+          return attachEmbeddedVideoTracks(video, videoUrl, controller.signal, updateTracks);
+        }
+      })
+      .catch(() => {
+        updateTracks({
+          audioScanned: true,
+          trackError: "Embedded tracks could not be read. Standard playback is still available.",
+        });
+      });
+    return () => controller.abort();
+  }, [playbackMode, ready, videoUrl]);
 
   return (
     <div className="pw-video-workspace">
@@ -2208,6 +2245,49 @@ function VideoPlayer({
         </div>
       </div>
 
+      {ready && playbackMode === "native" && (
+        <div className="pw-row-wrap pw-video-tracks">
+          {videoError && (
+            <p className="pw-error" role="alert">
+              {videoError.code === 4
+                ? "This browser could not play the video format."
+                : "The video stream stopped. Reload the video to try again."}
+            </p>
+          )}
+          {(!videoTracks?.audioScanned || videoTracks?.subtitleScanning) && (
+            <p className="pw-muted" role="status">Checking embedded audio and subtitles…</p>
+          )}
+          {videoTracks?.subtitles?.options.some((track) => track.supported) && (
+            <Select
+              label="Subtitles"
+              value={String(videoTracks.subtitleIndex)}
+              options={[
+                { value: "-1", label: "Off" },
+                ...videoTracks.subtitles.options.filter((track) => track.supported)
+                  .map((track) => ({ value: String(track.index), label: track.label })),
+              ]}
+              onChange={(event) => {
+                const subtitleIndex = Number(event.target.value);
+                setEmbeddedTracks((current) => ({ ...current, subtitleIndex, subtitlesLoading: false, subtitleError: "" }));
+                videoTracks.subtitles.select(subtitleIndex);
+              }}
+            />
+          )}
+          {videoTracks?.subtitlesLoading && <p className="pw-muted" role="status">Reading subtitles…</p>}
+          {videoTracks?.subtitles?.options.some((track) => !track.supported) && (
+            <p className="pw-muted">Some embedded subtitle tracks use an unsupported format.</p>
+          )}
+          {videoTracks?.audioStatus === "needs-gesture" && (
+            <Button type="button" onClick={videoTracks.resumeAudio}>Enable audio</Button>
+          )}
+          {(videoTracks?.trackError || videoTracks?.audioError || videoTracks?.subtitleError) && (
+            <p className="pw-muted" role="status">
+              {videoTracks.trackError || videoTracks.audioError || videoTracks.subtitleError}
+            </p>
+          )}
+        </div>
+      )}
+
       <div className="pw-video-stage">
         {ready && playbackMode === "iframe" ? (
           <iframe
@@ -2219,13 +2299,19 @@ function VideoPlayer({
           />
         ) : ready ? (
           <video
+            key={videoUrl}
             ref={videoRef}
             className="pw-video-player"
             src={videoUrl}
             controls
             playsInline
             preload="metadata"
+            onError={(event) => setNativePlaybackError({
+              url: videoUrl,
+              code: event.currentTarget.error?.code,
+            })}
             onLoadedMetadata={(e) => {
+              setNativePlaybackError(null);
               const el = e.currentTarget;
               setDuration(el.duration || 0);
               el.playbackRate = speed;
@@ -2700,7 +2786,9 @@ export default function Editors() {
           onAnnotate={changeAnnotations}
           serverConnected={serverConnected}
           offline={data.settings.offline}
-          driveConnected={Boolean(data.connections?.drive)}
+          driveConnected={file.annotations?.driveAccountKey
+            ? Boolean(data.connections?.[file.annotations.driveAccountKey])
+            : Boolean(data.connections?.drive)}
           notify={notify}
         />
       ) : (

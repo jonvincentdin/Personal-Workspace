@@ -62,6 +62,34 @@ npm run dev
 - Frontend (Vite): `http://localhost:5173` (proxies `/api` to `http://localhost:3001`)
 - Backend API (Express): `http://localhost:3001/api/v1/health`
 
+## Google sign-in on Vercel
+
+Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, and
+`FRONTEND_ORIGIN` in the Vercel project's Production environment for the API.
+For `personal-workspace-din.vercel.app`, use
+`https://personal-workspace-din.vercel.app` as the frontend origin and
+`https://personal-workspace-din.vercel.app/api/v1/integrations/google/callback`
+as the redirect URI. Use that same URI in the Google OAuth client's authorized
+redirect URIs. Redeploy to apply the variables.
+[Vercel environment variables](https://vercel.com/docs/environment-variables/managing-environment-variables)
+[Google OAuth redirect configuration](https://developers.google.com/identity/protocols/oauth2/web-server)
+
+Personal Workspace shows a disconnected message until you authorize Drive.
+Open **Google Drive → Connect Drive** to authorize the first account. Use
+**Add Google account** for additional accounts and the **Google account** menu
+to switch between them. Reconnect and disconnect apply to the selected account.
+
+The video editor reads embedded text subtitles in MKV and WebM files and plays
+DTS, AC-3, and E-AC-3 audio in the browser. The source must allow HTTP byte range
+requests for streamed media. The **Subtitles** menu above the player lets you
+change or turn off the track. The player uses the browser language when the
+video provides a matching track and has no default or forced track. The browser
+still decodes the original picture.
+Image-based subtitles such as PGS and VobSub are unsupported, and ASS/SSA
+subtitles display as plain text.
+[Mediabunny audio decoders](https://mediabunny.dev/guide/supported-formats-and-codecs)
+[Matroska track reader](https://github.com/6lvkro/mkvpeek)
+
 ## Available Scripts
 
 | Command | Description |

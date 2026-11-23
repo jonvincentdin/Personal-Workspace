@@ -38,18 +38,25 @@ export function reloadEnv() {
 }
 
 export function getGoogleConfig() {
-  reloadEnv();
   const clientId = (process.env.GOOGLE_CLIENT_ID || "").trim();
   const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || "").trim();
   const redirectUri = (
     process.env.GOOGLE_REDIRECT_URI ||
-    "http://localhost:3001/api/v1/integrations/google/callback"
+    (process.env.VERCEL
+      ? ""
+      : "http://localhost:3001/api/v1/integrations/google/callback")
   ).trim();
   return {
     clientId,
     clientSecret,
     redirectUri,
-    configured: Boolean(clientId && clientSecret && !clientId.includes("<")),
+    configured: Boolean(
+      clientId &&
+        clientSecret &&
+        redirectUri &&
+        !clientId.includes("<") &&
+        (!process.env.VERCEL || process.env.FRONTEND_ORIGIN?.trim())
+    ),
   };
 }
 
@@ -690,48 +697,63 @@ export async function generateCompanionResponse({
   }
 }
 
-export function saveGoogleCredentialsToEnv({
-  clientId,
-  clientSecret,
-  redirectUri = "http://localhost:3001/api/v1/integrations/google/callback",
-}) {
-  const cleanId = String(clientId || "").trim();
-  const cleanSecret = String(clientSecret || "").trim();
-  const cleanRedirect = String(redirectUri || "").trim();
+const OAUTH_STATE_TTL_MS = 15 * 60 * 1000;
 
-  const upsertEnvFile = (filePath) => {
-    if (!fs.existsSync(filePath)) return;
-    let content = fs.readFileSync(filePath, "utf8");
-    const setKey = (key, val) => {
-      const regex = new RegExp(`^${key}=.*$`, "m");
-      const line = `${key}="${val.replace(/"/g, "")}"`;
-      if (regex.test(content)) {
-        content = content.replace(regex, line);
-      } else {
-        content = content.trimEnd() + `\n${line}\n`;
-      }
-    };
-    setKey("GOOGLE_CLIENT_ID", cleanId);
-    setKey("GOOGLE_CLIENT_SECRET", cleanSecret);
-    setKey("GOOGLE_REDIRECT_URI", cleanRedirect);
-    fs.writeFileSync(filePath, content, "utf8");
-  };
-
-  // Write only to server/.env so Vite does not reload the browser tab
-  upsertEnvFile(serverEnvPath);
-  process.env.GOOGLE_CLIENT_ID = cleanId;
-  process.env.GOOGLE_CLIENT_SECRET = cleanSecret;
-  process.env.GOOGLE_REDIRECT_URI = cleanRedirect;
+export function isDriveAccountKey(key) {
+  return typeof key === "string" && /^(drive|drive:[A-Za-z0-9_-]{1,340})$/.test(key);
 }
 
-const pendingStates = new Map();
+export async function resolveDriveAuthorization(userId, profile, tokens) {
+  const subject = typeof profile.sub === "string" ? profile.sub : "";
+  const key = `drive:${Buffer.from(subject, "utf8").toString("base64url")}`;
+  if (!isDriveAccountKey(key)) {
+    throw new Error("Google did not return a usable account identity.");
+  }
+  const existing = await query(
+    `SELECT account_key, token_encrypted FROM connected_accounts
+     WHERE user_id = $1 AND provider = 'google_drive'
+       AND (account_key = $2 OR (account_key = 'drive' AND LOWER(account_email) = LOWER($3)))
+     ORDER BY (account_key = $2) DESC LIMIT 1`,
+    [userId, key, profile.email_verified === true ? profile.email : null],
+  );
+  const row = existing.rows[0];
+  if (!tokens.refresh_token && row?.token_encrypted) {
+    const previous = JSON.parse(decryptVaultValue(row.token_encrypted));
+    tokens = { ...tokens, refresh_token: previous.refresh_token };
+  }
+  return { key: row?.account_key || key, tokens };
+}
 
-export function createGoogleAuthUrl({ userId, accountKey }) {
+function googleStateSignature(payload, secret) {
+  return crypto
+    .createHmac("sha256", secret)
+    .update(`personal-space:google-oauth:${payload}`)
+    .digest("base64url");
+}
+
+export function verifyGoogleOAuthState(state) {
+  if (typeof state !== "string") return null;
+  const match = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/.exec(state);
+  const cfg = getGoogleConfig();
+  if (!match || !cfg.configured) return null;
+  const [, payload, signature] = match;
+  const expected = googleStateSignature(payload, cfg.clientSecret);
+  if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
+    return null;
+  }
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    const age = Date.now() - data.createdAt;
+    return age >= 0 && age <= OAUTH_STATE_TTL_MS ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function createGoogleAuthUrl({ userId, accountKey, sessionId, reconnectAccount }) {
   const cfg = getGoogleConfig();
   if (!cfg.configured) {
-    throw new Error(
-      "Google OAuth is not configured. Provide GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env or Settings -> Connected Apps.",
-    );
+    throw new Error("Google sign-in is unavailable on this deployment.");
   }
   const isDrive = accountKey === "drive";
   const scopes = isDrive
@@ -748,13 +770,16 @@ export function createGoogleAuthUrl({ userId, accountKey }) {
         "https://www.googleapis.com/auth/gmail.readonly",
       ];
 
-  const state = crypto.randomBytes(24).toString("hex");
-  pendingStates.set(state, {
+  const payload = Buffer.from(JSON.stringify({
     userId,
     accountKey,
+    sessionId,
+    reconnectAccount,
     scopes: scopes.join(" "),
+    nonce: crypto.randomBytes(12).toString("hex"),
     createdAt: Date.now(),
-  });
+  })).toString("base64url");
+  const state = `${payload}.${googleStateSignature(payload, cfg.clientSecret)}`;
 
   const params = new URLSearchParams({
     client_id: cfg.clientId,
@@ -762,19 +787,11 @@ export function createGoogleAuthUrl({ userId, accountKey }) {
     response_type: "code",
     scope: scopes.join(" "),
     access_type: "offline",
-    prompt: "consent",
+    prompt: isDrive ? "select_account consent" : "consent",
     state,
   });
 
   return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
-}
-
-export function consumeOAuthState(state) {
-  const data = pendingStates.get(state);
-  if (!data) return null;
-  pendingStates.delete(state);
-  if (Date.now() - data.createdAt > 15 * 60 * 1000) return null;
-  return data;
 }
 
 export async function exchangeGoogleCodeForTokens(code) {
@@ -802,12 +819,13 @@ export async function exchangeGoogleCodeForTokens(code) {
   }
 
   const profileRes = await fetch(
-    "https://www.googleapis.com/oauth2/v2/userinfo",
+    "https://openidconnect.googleapis.com/v1/userinfo",
     {
       headers: { Authorization: `Bearer ${tokens.access_token}` },
     },
   );
-  const profile = await profileRes.json().catch(() => ({}));
+  if (!profileRes.ok) throw new Error("Google could not identify this account.");
+  const profile = await profileRes.json();
 
   return { tokens, profile };
 }
@@ -868,12 +886,13 @@ async function getValidAccessToken(userId, accountKey) {
   await query(
     `UPDATE connected_accounts
      SET token_encrypted = $3, last_refresh_at = NOW(), expires_at = $4, updated_at = NOW()
-     WHERE user_id = $1 AND account_key = $2`,
+     WHERE user_id = $1 AND account_key = $2 AND token_encrypted = $5`,
     [
       userId,
       accountKey,
       encryptVaultValue(JSON.stringify(updatedPayload)),
       nextExpiry,
+      row.token_encrypted,
     ],
   );
 
@@ -881,6 +900,17 @@ async function getValidAccessToken(userId, accountKey) {
     accessToken: refreshed.access_token,
     email: row.account_email,
   };
+}
+
+async function getDriveAccessToken(userId, accountKey) {
+  if (accountKey) return getValidAccessToken(userId, accountKey);
+  const { rows } = await query(
+    `SELECT account_key FROM connected_accounts
+     WHERE user_id = $1 AND provider = 'google_drive' AND status = 'connected'
+     ORDER BY (account_key = 'drive') DESC, created_at, account_key LIMIT 1`,
+    [userId],
+  );
+  return rows[0] ? getValidAccessToken(userId, rows[0].account_key) : null;
 }
 
 function decodeBase64Url(str = "") {
@@ -992,17 +1022,51 @@ export async function fetchGmailMessagesForUser(userId) {
   return messages;
 }
 
-export async function fetchGoogleDriveFilesForUser(userId) {
-  const auth = await getValidAccessToken(userId, "drive");
-  if (!auth?.accessToken) return [];
-
-  const res = await fetch(
-    "https://www.googleapis.com/drive/v3/files?pageSize=20&fields=files(id,name,mimeType,modifiedTime,size,webViewLink)",
-    {
-      headers: { Authorization: `Bearer ${auth.accessToken}` },
-    },
-  );
-  if (!res.ok) return [];
+export async function fetchGoogleDriveFilesForUser(userId, accountKey) {
+  const auth = await getDriveAccessToken(userId, accountKey);
+  const res = auth?.accessToken
+    ? await fetch(
+        "https://www.googleapis.com/drive/v3/files?pageSize=20&fields=files(id,name,mimeType,modifiedTime,size,webViewLink)",
+        { headers: { Authorization: `Bearer ${auth.accessToken}` } },
+      )
+    : null;
+  if (!res || res.status === 401) {
+    const err = new Error("This Google Drive account needs to be reconnected.");
+    err.code = "DRIVE_NOT_CONNECTED";
+    throw err;
+  }
+  if (!res.ok) {
+    const payload = await res.json().catch(() => null);
+    const reasons = new Set([
+      ...(payload?.error?.errors || []).map((error) => error.reason),
+      ...(payload?.error?.details || []).map((detail) => detail.reason),
+    ]);
+    if (reasons.has("accessNotConfigured") || reasons.has("SERVICE_DISABLED")) {
+      throw Object.assign(
+        new Error("The Google Drive API is disabled for this app’s Google Cloud project."),
+        { code: "DRIVE_API_DISABLED", status: 503 },
+      );
+    }
+    if (reasons.has("insufficientPermissions") || reasons.has("ACCESS_TOKEN_SCOPE_INSUFFICIENT")) {
+      throw Object.assign(
+        new Error("This account hasn’t granted Drive access. Reconnect it and allow read-only access."),
+        { code: "DRIVE_NOT_CONNECTED" },
+      );
+    }
+    if (res.status === 429 || reasons.has("rateLimitExceeded") || reasons.has("userRateLimitExceeded")) {
+      throw Object.assign(
+        new Error("Google Drive is temporarily rate limiting requests. Try again shortly."),
+        { code: "DRIVE_RATE_LIMITED", status: 429 },
+      );
+    }
+    if (res.status === 403) {
+      throw Object.assign(
+        new Error("Google denied this account access to Drive. Check its permissions or select another account."),
+        { code: "DRIVE_ACCESS_DENIED", status: 403 },
+      );
+    }
+    throw new Error("Google Drive files could not be loaded. Try again.");
+  }
   const json = await res.json();
   return (json.files || []).map((f) => {
     const mime = f.mimeType || "";
@@ -1038,8 +1102,8 @@ export async function fetchGoogleDriveFilesForUser(userId) {
   });
 }
 
-export async function streamGoogleDriveFile(userId, driveFileId, rangeHeader) {
-  const auth = await getValidAccessToken(userId, "drive");
+export async function streamGoogleDriveFile(userId, driveFileId, rangeHeader, accountKey) {
+  const auth = await getDriveAccessToken(userId, accountKey);
   if (!auth?.accessToken) {
     const err = new Error("Google Drive is not connected for this account.");
     err.code = "DRIVE_NOT_CONNECTED";

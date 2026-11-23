@@ -208,10 +208,6 @@ export function getProviderConfigStatus() {
   const ai = getAiConfig();
   return {
     googleOAuthConfigured: google.configured,
-    googleRedirectUri: google.redirectUri,
-    googleClientIdPreview: google.configured
-      ? `${google.clientId.slice(0, 14)}…`
-      : "",
     notionOAuthConfigured: Boolean(
       process.env.NOTION_CLIENT_ID && process.env.NOTION_CLIENT_SECRET,
     ),
@@ -387,6 +383,15 @@ export async function getWorkspaceState(userId) {
       connections[row.account_key] = true;
     }
   }
+  const driveAccounts = connRes.rows
+    .filter((row) => row.provider === "google_drive" && row.status === "connected")
+    .map((row) => ({
+      key: row.account_key,
+      label: row.account_label,
+      email: row.account_email,
+    }))
+    .sort((a, b) => (a.email || "").localeCompare(b.email || "") || a.key.localeCompare(b.key));
+  connections.drive = driveAccounts.length > 0;
 
   return {
     tasks: tasksRes.rows.map(mapTaskRow),
@@ -444,6 +449,7 @@ export async function getWorkspaceState(userId) {
       extraGmail: Array.isArray(s.extra_gmail) ? s.extra_gmail : [],
     },
     connections,
+    driveAccounts,
     providerStatus,
   };
 }

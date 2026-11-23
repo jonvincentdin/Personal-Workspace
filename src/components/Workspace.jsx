@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   Plus,
   Upload,
@@ -186,103 +186,150 @@ export function NewDocument({ onClose, defaultFolder = "Personal" }) {
 }
 
 function GoogleDrive() {
-  const { data, commit, add, notify, providers, serverConnected } = useStore();
+  const { data, setData, add, notify, providers, serverConnected } = useStore();
   const navigate = useNavigate();
-  const [driveFiles, setDriveFiles] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const [driveResult, setDriveResult] = useState(null);
+  const [pending, setPending] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const accounts = data.driveAccounts || [];
+  const account = accounts.find(({ key }) => key === params.get("account")) || accounts[0];
+  const accountKey = account?.key;
+  const canUseDrive = serverConnected && !data.settings.offline;
+  const canLoad = canUseDrive && Boolean(accountKey);
+  const result = driveResult?.accountKey === accountKey && driveResult?.retry === retry
+    ? driveResult
+    : null;
+  const driveFiles = result?.files || [];
+  const needsReconnect = result?.code === "DRIVE_NOT_CONNECTED";
+  const oauthFailed = params.has("oauth_error");
 
   useEffect(() => {
-    if (!serverConnected || data.settings.offline || !data.connections.drive) {
-      return;
-    }
+    if (!canLoad) return;
     let active = true;
     api
-      .getDriveFiles()
+      .getDriveFiles(accountKey)
       .then((res) => {
-        if (active) setDriveFiles(res.data || []);
+        if (active) setDriveResult({ accountKey, retry, files: res.data || [] });
       })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLoading(false);
+      .catch((err) => {
+        if (active) setDriveResult({
+          accountKey,
+          retry,
+          code: err.code || "DRIVE_FETCH_ERROR",
+          message: err.status ? err.message : "Google Drive files could not be loaded. Try again.",
+        });
       });
     return () => {
       active = false;
     };
-  }, [serverConnected, data.settings.offline, data.connections.drive]);
+  }, [canLoad, accountKey, retry]);
+
+  async function connect(reconnectAccount) {
+    setPending(true);
+    try {
+      const res = await api.connectIntegration(
+        "drive",
+        reconnectAccount ? { reconnectAccount } : undefined,
+      );
+      if (!res?.data?.authUrl) throw new Error("Google sign-in could not start. Try again.");
+      window.location.href = res.data.authUrl;
+    } catch (err) {
+      notify(err.message);
+      setPending(false);
+    }
+  }
+
+  async function disconnect() {
+    setPending(true);
+    try {
+      await api.disconnectIntegration(accountKey);
+      setData((current) => {
+        const driveAccounts = current.driveAccounts.filter(({ key }) => key !== accountKey);
+        return {
+          ...current,
+          driveAccounts,
+          connections: { ...current.connections, [accountKey]: false, drive: driveAccounts.length > 0 },
+        };
+      });
+      notify("Google Drive account disconnected");
+    } catch (err) {
+      notify(err.message);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const connectionError = oauthFailed
+    ? params.has("wrong_account")
+      ? "Select the same Google account to reconnect this Drive."
+      : "Google Drive sign-in failed. Try connecting again."
+    : !account
+      ? "You are not connected to Google Drive."
+      : canLoad ? result?.message : null;
 
   return (
     <>
       <PageTitle
         title="Google Drive"
-        description="Selected files, with their source kept clear."
+        description="Browse files from your connected Google accounts."
       >
-        <Badge tone={data.connections.drive ? "teal" : ""}>
-          {providers.googleOAuthConfigured
-            ? data.connections.drive
-              ? "Connected Drive"
-              : "Not connected"
-            : "OAuth setup required"}
-        </Badge>
-      </PageTitle>
-      <div className="pw-connection-banner">
-        <Cloud size={30} />
-        <div>
-          <h2>
-            {data.connections.drive
-              ? "Selected-file Drive connection"
-              : "Bring selected Google Drive files along."}
-          </h2>
-          <p>
-            {providers.googleOAuthConfigured
-              ? "Authorize Google Drive via OAuth 2.0 to browse and import copies into App Drive."
-              : "Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured yet."}
-          </p>
-        </div>
-        <div className="pw-row-wrap">
-          {!providers.googleOAuthConfigured && (
-            <Button onClick={() => navigate("/settings")}>
-              Configure Google OAuth
-            </Button>
-          )}
+        {providers.googleOAuthConfigured && (
           <Button
             kind="primary"
-            disabled={data.settings.offline}
-            onClick={async () => {
-              if (data.connections.drive) {
-                await api.disconnectIntegration("drive").catch(() => {});
-                commit("Google Drive disconnected", (d) => ({
-                  ...d,
-                  connections: { ...d.connections, drive: false },
-                }));
-                setDriveFiles([]);
-                return;
-              }
-              try {
-                const res = await api.connectIntegration("drive");
-                if (res?.data?.authUrl) {
-                  window.location.href = res.data.authUrl;
-                  return;
-                }
-                commit("Google Drive connected", (d) => ({
-                  ...d,
-                  connections: { ...d.connections, drive: true },
-                }));
-              } catch (err) {
-                notify(err.message);
-              }
-            }}
+            disabled={!canUseDrive || pending}
+            onClick={() => connect()}
           >
-            {data.connections.drive ? "Disconnect Drive" : "Connect Drive"}
+            {account ? "Add Google account" : "Connect Drive"}
+          </Button>
+        )}
+      </PageTitle>
+      {account && (
+        <div className="pw-row-wrap pw-drive-account-controls">
+          <Select
+            label="Google account"
+            options={accounts.map(({ key, email, label }) => ({
+              value: key,
+              label: email || label || "Google Drive",
+            }))}
+            value={accountKey}
+            onChange={(event) => setParams({ account: event.target.value })}
+          />
+          {needsReconnect && providers.googleOAuthConfigured && (
+            <Button
+              disabled={!canUseDrive || pending}
+              onClick={() => connect(accountKey)}
+            >
+              Reconnect Drive
+            </Button>
+          )}
+          <Button disabled={!canUseDrive || pending} onClick={disconnect}>
+            Disconnect Drive
           </Button>
         </div>
-      </div>
+      )}
+      {connectionError && (
+        <div className="pw-drive-feedback">
+          <div className="pw-error-banner" role="alert">
+            {connectionError}
+          </div>
+          {canLoad && result?.code && !needsReconnect && (
+            <Button onClick={() => {
+              if (oauthFailed) setParams({ account: accountKey }, { replace: true });
+              setRetry((value) => value + 1);
+            }}>
+              Retry
+            </Button>
+          )}
+        </div>
+      )}
       {data.settings.offline && (
         <div className="pw-notice">
           Offline mode. New provider connections and uncached files are
           unavailable.
         </div>
       )}
-      {data.connections.drive && driveFiles.length > 0 ? (
+      {canLoad && driveFiles.length > 0 ? (
         <div className="pw-list-surface">
           {driveFiles.map((f) => (
             <div className="pw-file-row" key={f.id}>
@@ -321,7 +368,11 @@ function GoogleDrive() {
                             ])
                           : `<h1>${f.name.replace(/[<>&]/g, "")}</h1><p>Imported copy from Google Drive.</p>`,
                       annotations: isVideo
-                        ? { driveFileId: f.id, cloudUrl: f.webViewLink || "" }
+                        ? {
+                            driveFileId: f.id,
+                            driveAccountKey: accountKey,
+                            cloudUrl: f.webViewLink || "",
+                          }
                         : {},
                       modified: TODAY,
                     },
@@ -348,24 +399,13 @@ function GoogleDrive() {
             </div>
           ))}
         </div>
-      ) : (
-        <Empty
-          title={
-            loading
-              ? "Loading Google Drive files…"
-              : providers.googleOAuthConfigured
-                ? data.connections.drive
-                  ? "No Google Drive files found."
-                  : "Google Drive is ready to connect."
-                : "Google Drive integration awaits your OAuth Client ID."
-          }
-          text={
-            providers.googleOAuthConfigured
-              ? "Click Connect Drive to authorize read-only access to your files."
-              : "Paste GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env or Settings → Connected Apps → Configure Google OAuth."
-          }
-        />
-      )}
+      ) : canLoad && !result?.code && !oauthFailed ? (
+        result === null ? (
+          <p className="pw-muted" role="status">Loading Google Drive files…</p>
+        ) : (
+          <Empty title="No Google Drive files found." />
+        )
+      ) : null}
     </>
   );
 }

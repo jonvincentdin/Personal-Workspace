@@ -89,10 +89,7 @@ export default function Inbox() {
       return;
     }
     if (!providers.googleOAuthConfigured) {
-      notify(
-        "Google OAuth is not configured yet. Opening Settings → Connected Apps.",
-      );
-      navigate("/settings");
+      notify("Gmail sign-in is unavailable on this deployment.");
       return;
     }
     await loadMessages();
@@ -115,7 +112,7 @@ export default function Inbox() {
         <span>
           {providers.googleOAuthConfigured
             ? "Focused reading mode · Unread state is preserved"
-            : "OAuth setup required · Configure GOOGLE_CLIENT_ID in server/.env"}
+            : "Gmail sign-in is unavailable on this deployment."}
         </span>
       </div>
       {account && (
@@ -197,17 +194,17 @@ export default function Inbox() {
           title={
             providers.googleOAuthConfigured
               ? "No Gmail account connected."
-              : "Gmail read-only OAuth not configured."
+              : "Gmail is unavailable."
           }
           text={
             providers.googleOAuthConfigured
               ? "Connect your Gmail account with read-only scope to view messages."
-              : "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in server/.env to enable real read-only Gmail OAuth."
+              : undefined
           }
-          helperAction={{
+          helperAction={providers.googleOAuthConfigured ? {
             label: "Open Connected Apps",
-            onClick: () => navigate("/settings"),
-          }}
+            onClick: () => navigate("/settings?section=connected-apps"),
+          } : undefined}
         />
       ) : view === "attachments" ? (
         <div className="pw-list-surface">
