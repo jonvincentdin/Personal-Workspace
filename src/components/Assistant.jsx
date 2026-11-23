@@ -197,7 +197,7 @@ export default function Assistant() {
     notify,
     serverConnected,
     providers,
-    fetchServerWorkspace,
+    setProviders,
   } = useStore();
   const navigate = useNavigate();
   const location = useLocation();
@@ -841,8 +841,10 @@ export default function Assistant() {
             const nextMode =
               providers?.aiMode === "kosmos" ? "cloud" : "kosmos";
             try {
-              await api.saveAiConfig({ mode: nextMode });
-              await fetchServerWorkspace();
+              const res = await api.saveAiConfig({ mode: nextMode });
+              if (res?.data?.providers) {
+                setProviders(res.data.providers);
+              }
               notify(
                 nextMode === "kosmos"
                   ? "Max & Badi switched to Kosmos (Local AI)"

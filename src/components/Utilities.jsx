@@ -257,6 +257,7 @@ export function Settings({ onLock, onReplay }) {
     pendingSyncCount,
     pushToServer,
     providers,
+    setProviders,
     fetchServerWorkspace,
     setAuthUser,
     setServerConnected,
@@ -864,8 +865,10 @@ export function Settings({ onLock, onReplay }) {
                   <Button
                     kind={providers.aiMode !== "kosmos" ? "primary" : ""}
                     onClick={async () => {
-                      await api.saveAiConfig({ mode: "cloud" }).catch(() => {});
-                      await fetchServerWorkspace();
+                      const res = await api
+                        .saveAiConfig({ mode: "cloud" })
+                        .catch(() => null);
+                      if (res?.data?.providers) setProviders(res.data.providers);
                       notify("Switched Max & Badi to Cloud AI API.");
                     }}
                   >
@@ -874,8 +877,10 @@ export function Settings({ onLock, onReplay }) {
                   <Button
                     kind={providers.aiMode === "kosmos" ? "primary" : ""}
                     onClick={async () => {
-                      await api.saveAiConfig({ mode: "kosmos" }).catch(() => {});
-                      await fetchServerWorkspace();
+                      const res = await api
+                        .saveAiConfig({ mode: "kosmos" })
+                        .catch(() => null);
+                      if (res?.data?.providers) setProviders(res.data.providers);
                       notify("Switched Max & Badi to Kosmos (Local AI).");
                     }}
                   >
@@ -1237,8 +1242,8 @@ export function Settings({ onLock, onReplay }) {
             onSubmit={async (e) => {
               e.preventDefault();
               try {
-                await api.saveAiConfig(aiForm);
-                await fetchServerWorkspace();
+                const res = await api.saveAiConfig(aiForm);
+                if (res?.data?.providers) setProviders(res.data.providers);
                 notify(
                   aiForm.mode === "kosmos"
                     ? "Kosmos (Local AI) configuration saved and activated for Max & Badi!"

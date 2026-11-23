@@ -194,7 +194,7 @@ export function saveAiCredentialsToEnv({
     fs.writeFileSync(filePath, content, "utf8");
   };
 
-  upsertEnvFile(rootEnvPath);
+  // Write only to server/.env (never root .env) so Vite dev server does not trigger a full-page browser reload
   upsertEnvFile(serverEnvPath);
   reloadEnv();
 }
@@ -659,7 +659,7 @@ export function saveGoogleCredentialsToEnv({
     fs.writeFileSync(filePath, content, "utf8");
   };
 
-  upsertEnvFile(rootEnvPath);
+  // Write only to server/.env so Vite does not reload the browser tab
   upsertEnvFile(serverEnvPath);
   process.env.GOOGLE_CLIENT_ID = cleanId;
   process.env.GOOGLE_CLIENT_SECRET = cleanSecret;
