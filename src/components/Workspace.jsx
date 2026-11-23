@@ -735,16 +735,24 @@ export default function Workspace() {
       notify("Offline OPFS downloads are not supported on this browser.");
       return;
     }
-    setOfflineSavingFolder({ folderName: leaf, current: 0, total: needVideos.length });
+    setOfflineSavingFolder({
+      folderName: leaf,
+      current: 0,
+      total: needVideos.length,
+      progress: 0,
+      currentName: "Starting...",
+    });
     let savedCount = 0;
     try {
       for (let i = 0; i < needVideos.length; i++) {
         const v = needVideos[i];
+        const fileWeight = 100 / needVideos.length;
         setOfflineSavingFolder({
           folderName: leaf,
           current: i + 1,
           total: needVideos.length,
-          name: v.name,
+          progress: Math.round(i * fileWeight),
+          currentName: v.name,
         });
         const driveId = v.annotations?.driveFileId;
         const driveAcc = v.annotations?.driveAccountKey;
@@ -757,14 +765,30 @@ export default function Workspace() {
           await saveVideoToOpfs(v.id, streamUrl, {
             mimeType: v.mimeType || "video/mp4",
             name: v.name,
+            onProgress: (p) => {
+              const overall = Math.min(
+                99,
+                Math.round(i * fileWeight + (p.pct || 0) * (fileWeight / 100)),
+              );
+              setOfflineSavingFolder((cur) =>
+                cur ? { ...cur, progress: overall } : null,
+              );
+            },
           });
           savedCount++;
         }
       }
+      setOfflineSavingFolder({
+        folderName: leaf,
+        current: needVideos.length,
+        total: needVideos.length,
+        progress: 100,
+        currentName: "Complete",
+      });
       notify(`Saved folder “${leaf}” offline (${savedCount} videos and all subtitles/files ready).`);
+      setTimeout(() => setOfflineSavingFolder(null), 3000);
     } catch (err) {
       notify(err?.message || "Could not save all items in folder offline.");
-    } finally {
       setOfflineSavingFolder(null);
     }
   }
@@ -818,16 +842,24 @@ export default function Workspace() {
       notify("Offline OPFS downloads are not supported on this browser.");
       return;
     }
-    setOfflineSavingFolder({ folderName: leaf, current: 0, total: needVideos.length });
+    setOfflineSavingFolder({
+      folderName: leaf,
+      current: 0,
+      total: needVideos.length,
+      progress: 0,
+      currentName: "Starting...",
+    });
     let savedCount = 0;
     try {
       for (let i = 0; i < needVideos.length; i++) {
         const v = needVideos[i];
+        const fileWeight = 100 / needVideos.length;
         setOfflineSavingFolder({
           folderName: leaf,
           current: i + 1,
           total: needVideos.length,
-          name: v.name,
+          progress: Math.round(i * fileWeight),
+          currentName: v.name,
         });
         const driveId = v.annotations?.driveFileId;
         const driveAcc = v.annotations?.driveAccountKey;
@@ -840,14 +872,30 @@ export default function Workspace() {
           await saveVideoToOpfs(v.id, streamUrl, {
             mimeType: v.mimeType || "video/mp4",
             name: v.name,
+            onProgress: (p) => {
+              const overall = Math.min(
+                99,
+                Math.round(i * fileWeight + (p.pct || 0) * (fileWeight / 100)),
+              );
+              setOfflineSavingFolder((cur) =>
+                cur ? { ...cur, progress: overall } : null,
+              );
+            },
           });
           savedCount++;
         }
       }
+      setOfflineSavingFolder({
+        folderName: leaf,
+        current: needVideos.length,
+        total: needVideos.length,
+        progress: 100,
+        currentName: "Complete",
+      });
       notify(`Saved folder “${leaf}” offline (${savedCount} videos and all subtitles/files ready).`);
+      setTimeout(() => setOfflineSavingFolder(null), 3000);
     } catch (err) {
       notify(err?.message || "Could not save all items in folder offline.");
-    } finally {
       setOfflineSavingFolder(null);
     }
   }
@@ -1253,6 +1301,29 @@ export default function Workspace() {
           <Button kind="text" onClick={() => setUpload(null)}>
             Dismiss
           </Button>
+        </div>
+      )}
+      {offlineSavingFolder && (
+        <div className="pw-upload-progress" role="status" aria-live="polite">
+          <div style={{ display: "flex", justifyContent: "space-between", width: "100%", marginBottom: 4 }}>
+            <span>
+              <strong>Saving offline: {offlineSavingFolder.folderName}</strong>
+              {offlineSavingFolder.currentName && offlineSavingFolder.currentName !== "Complete"
+                ? ` — ${offlineSavingFolder.currentName} (${offlineSavingFolder.current}/${offlineSavingFolder.total})`
+                : offlineSavingFolder.progress === 100
+                  ? " — Complete ✓"
+                  : ""}
+            </span>
+            <span className="pw-muted" style={{ fontSize: "0.85em" }}>
+              {offlineSavingFolder.progress}%
+            </span>
+          </div>
+          <Progress value={offlineSavingFolder.progress} />
+          {offlineSavingFolder.progress === 100 && (
+            <Button kind="text" onClick={() => setOfflineSavingFolder(null)}>
+              Dismiss
+            </Button>
+          )}
         </div>
       )}
       {selected.length > 0 && (
