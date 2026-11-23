@@ -551,24 +551,28 @@ function Application() {
               <Assistant />
             </div>
           </div>
-          {!assistant &&
-            !location.pathname.includes("/editor/") &&
-            !data.profile.quiet && (
-              <button
-                className="pw-companion-launcher"
-                onClick={() => setAssistant(assistantDog)}
-              >
-                <Mascot
-                  path={`${assistantDog}/launchers/${assistantDog}_launcher_ready_01.png`}
-                  alt=""
-                />
-                <span>
-                  Ask {assistantDog === "max" ? "Max" : "Badi"}
-                  <small>A little help?</small>
-                </span>
-                <MessageIcon />
-              </button>
-            )}
+          {!assistant && !location.pathname.includes("/editor/") && (
+            <button
+              className="pw-companion-launcher"
+              onClick={() => setAssistant(assistantDog)}
+            >
+              <Mascot
+                path={`${assistantDog}/launchers/${assistantDog}_launcher_${data.profile.quiet || data.settings.offline ? "quiet" : "ready"}_01.png`}
+                alt=""
+              />
+              <span>
+                Ask {assistantDog === "max" ? "Max" : "Badi"}
+                <small>
+                  {data.profile.quiet
+                    ? "Quiet mode"
+                    : assistantDog === "badi"
+                      ? "Workouts & meals"
+                      : "Tasks, notes & plans"}
+                </small>
+              </span>
+              <MessageIcon />
+            </button>
+          )}
           <nav className="pw-bottom-nav" aria-label="Mobile workspaces">
             {primary.slice(0, 4).map((s) => (
               <NavLink

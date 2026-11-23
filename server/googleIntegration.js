@@ -355,6 +355,7 @@ export async function generateCompanionResponse({
   today,
   tasks = [],
   goals = [],
+  projects = [],
   presets = [],
   engine,
   image = null,
@@ -378,27 +379,39 @@ export async function generateCompanionResponse({
 
   const isBadi = companion === "badi";
   const persona = isBadi
-    ? "You are Badi, the warm, encouraging lifestyle, workout, nutrition, and everyday wellbeing dog companion inside Jon's Personal Workspace."
-    : "You are Max, the thoughtful, organized planning, study, tasks, goals, and documents dog companion inside Jon's Personal Workspace.";
+    ? "You are Badi, the warm, encouraging lifestyle, workout, nutrition, measurements, and everyday wellbeing dog companion inside Jon's Personal Workspace."
+    : "You are Max, the thoughtful, organized planning, study, tasks, projects, routines, goals, and documents dog companion inside Jon's Personal Workspace.";
 
   const systemPrompt = [
     persona,
     `Today's date is ${today}.`,
-    `Active workspace tasks: ${tasks.length ? tasks.slice(0, 8).map((t) => `"${t.title}" (${t.scheduled_date || "unscheduled"} ${t.scheduled_time || ""})`).join(", ") : "none yet"}.`,
+    `Active workspace tasks: ${tasks.length ? tasks.slice(0, 10).map((t) => `[id:${t.id}] "${t.title}" (${t.status}, ${t.scheduled_date || "unscheduled"} ${t.scheduled_time || ""})`).join(", ") : "none yet"}.`,
+    `Active projects: ${projects.length ? projects.slice(0, 6).map((p) => `"${p.title}"`).join(", ") : "none yet"}.`,
     `Active bucket-list goals: ${goals.length ? goals.slice(0, 6).map((g) => `"${g.title}"`).join(", ") : "none yet"}.`,
-    `Saved workout presets: ${presets.length ? presets.map((p) => `"${p.title}" (id: ${p.id}, ${p.duration_minutes} min)`).join(", ") : "none yet"}.`,
+    `Saved workout presets: ${presets.length ? presets.map((p) => `[id:${p.id}] "${p.title}" (${p.duration_minutes} min)`).join(", ") : "none yet"}.`,
     "",
     "Respond ONLY with a valid JSON object matching this exact schema (no markdown code fences):",
     "{",
     '  "reply": "Your warm, concise reply in character (1-3 sentences).",',
-    '  "proposal": null OR one of:',
-    '    { "type": "task", "title": "Task title", "date": "YYYY-MM-DD", "time": "HH:MM", "duration": 45, "repeat": "Weekdays" | "Daily" | "Weekly" | "Never", "reminder": "10 minutes before" | "30 minutes before" | "None" }',
-    '    { "type": "goal", "title": "Goal title", "date": "", "milestones": ["Step 1", "Step 2", "Step 3", "Step 4"] }',
-    '    { "type": "workout", "title": "Preset title", "presetId": "matching preset id or empty string" }',
+    '  "proposal": null OR one of these 11 action types:',
+    '    1. Single task: { "type": "task", "title": "...", "date": "YYYY-MM-DD", "time": "HH:MM", "duration": 45, "priority": "Low"|"Medium"|"High"|"Urgent"|"None", "project": "Personal", "repeat": "Weekdays"|"Daily"|"Weekly"|"Never", "reminder": "10 minutes before"|"30 minutes before"|"None", "notes": "" }',
+    '    2. Multiple tasks at once (e.g. from syllabus/schedule): { "type": "tasks_batch", "title": "Batch label", "items": [{ "title": "...", "date": "YYYY-MM-DD", "time": "HH:MM", "duration": 45, "priority": "Medium", "project": "Personal" }] }',
+    '    3. Complete existing task: { "type": "task_complete", "taskId": "matching id from active tasks", "title": "Task title" }',
+    '    4. Bucket-list goal: { "type": "goal", "title": "...", "category": "Personal"|"Travel"|"Learning"|"Health"|"Creative", "date": "", "milestones": ["Step 1", "Step 2", "Step 3"] }',
+    '    5. Multi-step project: { "type": "project", "title": "...", "description": "...", "color": "#4169E1", "steps": ["Step 1", "Step 2", "Step 3"] }',
+    '    6. Reusable routine: { "type": "routine", "title": "...", "repeat": "Daily"|"Weekdays"|"Weekly", "steps": [{ "title": "Step 1", "minutes": 10 }] }',
+    '    7. Note or Document: { "type": "document", "name": "Document title", "docType": "note"|"md"|"docx"|"txt"|"csv"|"json", "folder": "Personal"|"Projects"|"Travel", "content": "Rich HTML for note/docx or Markdown/CSV/JSON/text content" }',
+    '    8. Meal / Nutrition entry (also great for food photos): { "type": "meal", "food": "Meal name", "mealType": "Breakfast"|"Lunch"|"Dinner"|"Snack", "portion": "1 serving", "calories": 550, "protein": 35, "date": "YYYY-MM-DD", "notes": "" }',
+    '    9. Body measurement check-in: { "type": "measurement", "weight": 70, "height": 172, "date": "YYYY-MM-DD", "notes": "" }',
+    '   10. Start existing workout: { "type": "workout", "title": "Preset title", "presetId": "matching preset id or empty string" }',
+    '   11. Create new workout preset: { "type": "workout_preset", "title": "Preset title", "equipment": "No equipment"|"Dumbbells"|"Full gym", "duration": 25, "exercises": [{ "name": "Push-ups", "sets": 3, "reps": "12", "rest": 45 }] }',
     "}",
     "Rules:",
-    "- Include a non-null `proposal` ONLY when the user is asking to add/schedule/create a task, plan a goal/trip/bucket-list item, or start a workout.",
-    "- If the user is asking a general question, chatting, or asking for advice without creating a record, set `proposal` to null and give a helpful `reply`.",
+    "- Pick the most accurate proposal type for what the user asked (or showed in an image).",
+    "- Use `tasks_batch` if the user asks for multiple tasks or uploads an image with multiple assignments/deadlines.",
+    "- Use `document` if the user asks to draft/write/save a note, study guide, summary, markdown file, spreadsheet CSV, or JSON.",
+    "- Use `meal` if the user logs food or attaches a meal photo asking to log/estimate calories & macros.",
+    "- Set `proposal` to null if the user is just chatting or asking a question without requesting a workspace change.",
   ].join("\n");
 
   let rawText;
@@ -581,6 +594,20 @@ export async function generateCompanionResponse({
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/, "");
 
+  const validProposalTypes = [
+    "task",
+    "tasks_batch",
+    "task_complete",
+    "goal",
+    "project",
+    "routine",
+    "document",
+    "meal",
+    "measurement",
+    "workout",
+    "workout_preset",
+  ];
+
   try {
     const parsed = JSON.parse(cleaned);
     return {
@@ -589,8 +616,7 @@ export async function generateCompanionResponse({
           ? parsed.reply.trim()
           : "Here is what I put together for you.",
       proposal:
-        parsed.proposal &&
-        ["task", "goal", "workout"].includes(parsed.proposal.type)
+        parsed.proposal && validProposalTypes.includes(parsed.proposal.type)
           ? parsed.proposal
           : null,
       provider: cfg.provider,

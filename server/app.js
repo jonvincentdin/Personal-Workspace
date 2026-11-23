@@ -2405,20 +2405,25 @@ export function createApp() {
             : aiCfg.configured);
       if (useAi) {
         try {
-          const [tasksRes, goalsRes, presetsRes] = await Promise.all([
-            query(
-              "SELECT title, scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE ORDER BY created_at DESC LIMIT 10",
-              [req.userId],
-            ),
-            query(
-              "SELECT title, target_date FROM goals WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE ORDER BY created_at DESC LIMIT 8",
-              [req.userId],
-            ),
-            query(
-              "SELECT id, title, duration_minutes FROM workout_presets WHERE user_id = $1 AND archived = FALSE ORDER BY created_at ASC",
-              [req.userId],
-            ),
-          ]);
+          const [tasksRes, goalsRes, projectsRes, presetsRes] =
+            await Promise.all([
+              query(
+                "SELECT id, title, status, scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE ORDER BY created_at DESC LIMIT 12",
+                [req.userId],
+              ),
+              query(
+                "SELECT id, title, target_date FROM goals WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE ORDER BY created_at DESC LIMIT 8",
+                [req.userId],
+              ),
+              query(
+                "SELECT id, title FROM projects WHERE user_id = $1 AND archived_at IS NULL ORDER BY created_at DESC LIMIT 8",
+                [req.userId],
+              ),
+              query(
+                "SELECT id, title, duration_minutes FROM workout_presets WHERE user_id = $1 AND archived = FALSE ORDER BY created_at ASC",
+                [req.userId],
+              ),
+            ]);
 
           const aiResult = await generateCompanionResponse({
             companion,
@@ -2426,6 +2431,7 @@ export function createApp() {
             today: TODAY,
             tasks: tasksRes.rows,
             goals: goalsRes.rows,
+            projects: projectsRes.rows,
             presets: presetsRes.rows,
             engine: requestedEngine,
             image,
@@ -2460,11 +2466,149 @@ export function createApp() {
                 title: matchedPreset?.title || p.title || "Home Workout",
                 presetId: matchedPreset?.id || null,
               };
+            } else if (p.type === "workout_preset") {
+              intent = "workout_preset.create";
+              payload = {
+                type: "workout_preset",
+                title: p.title || "Custom Workout",
+                equipment: p.equipment || "No equipment",
+                duration: Number(p.duration || 25),
+                exercises:
+                  Array.isArray(p.exercises) && p.exercises.length
+                    ? p.exercises.map((ex) =>
+                        typeof ex === "string"
+                          ? { name: ex, sets: 3, reps: "12", rest: 45 }
+                          : {
+                              name: ex.name || "Exercise",
+                              sets: Number(ex.sets || 3),
+                              reps: String(ex.reps || "12"),
+                              rest: Number(ex.rest || 45),
+                            },
+                      )
+                    : [
+                        { name: "Bodyweight Squats", sets: 3, reps: "15", rest: 45 },
+                        { name: "Push-ups", sets: 3, reps: "12", rest: 45 },
+                        { name: "Plank", sets: 3, reps: "45s", rest: 30 },
+                      ],
+              };
+            } else if (p.type === "tasks_batch") {
+              intent = "tasks.batch_create";
+              const items =
+                Array.isArray(p.items) && p.items.length
+                  ? p.items.map((item) => ({
+                      title: String(item.title || "Task").trim(),
+                      date: item.date || TODAY,
+                      time: item.time || "19:00",
+                      duration: Number(item.duration || 45),
+                      priority: item.priority || "Medium",
+                      project: item.project || "Personal",
+                    }))
+                  : [
+                      {
+                        title: p.title || "New Workspace Task",
+                        date: TODAY,
+                        time: "19:00",
+                        duration: 45,
+                        priority: "Medium",
+                        project: "Personal",
+                      },
+                    ];
+              payload = {
+                type: "tasks_batch",
+                title: p.title || `Create ${items.length} tasks`,
+                items,
+              };
+            } else if (p.type === "task_complete") {
+              const matchedTask =
+                tasksRes.rows.find((t) => t.id === p.taskId) ||
+                tasksRes.rows.find(
+                  (t) =>
+                    p.title &&
+                    t.title.toLowerCase().includes(p.title.toLowerCase()),
+                ) ||
+                tasksRes.rows[0];
+              intent = "task.complete";
+              payload = {
+                type: "task_complete",
+                taskId: matchedTask?.id || p.taskId || "",
+                title: matchedTask?.title || p.title || "Selected task",
+              };
+            } else if (p.type === "project") {
+              intent = "project.create";
+              payload = {
+                type: "project",
+                title: p.title || "New Project",
+                description: p.description || "",
+                color: p.color || "#4169E1",
+                steps:
+                  Array.isArray(p.steps) && p.steps.length
+                    ? p.steps.map((s) => (typeof s === "string" ? s : s.title || "Step"))
+                    : ["Outline scope", "Build core deliverable", "Review and finalize"],
+              };
+            } else if (p.type === "routine") {
+              intent = "routine.create";
+              payload = {
+                type: "routine",
+                title: p.title || "Daily Routine",
+                repeat: ["Daily", "Weekdays", "Weekly"].includes(p.repeat)
+                  ? p.repeat
+                  : "Daily",
+                steps:
+                  Array.isArray(p.steps) && p.steps.length
+                    ? p.steps.map((s) =>
+                        typeof s === "string"
+                          ? { title: s, minutes: 10 }
+                          : { title: s.title || "Step", minutes: Number(s.minutes || 10) },
+                      )
+                    : [
+                        { title: "Review priorities", minutes: 10 },
+                        { title: "Deep work block", minutes: 45 },
+                      ],
+              };
+            } else if (p.type === "document") {
+              intent = "document.create";
+              const allowedDocTypes = ["note", "md", "docx", "txt", "csv", "json"];
+              payload = {
+                type: "document",
+                name: p.name || p.title || "Untitled Note",
+                docType: allowedDocTypes.includes(p.docType) ? p.docType : "note",
+                folder: p.folder || "Personal",
+                content:
+                  typeof p.content === "string" && p.content.trim()
+                    ? p.content
+                    : `<h1>${p.name || p.title || "Untitled Note"}</h1><p></p>`,
+              };
+            } else if (p.type === "meal") {
+              intent = "meal.create";
+              payload = {
+                type: "meal",
+                food: p.food || p.title || "Logged Meal",
+                mealType: ["Breakfast", "Lunch", "Dinner", "Snack"].includes(
+                  p.mealType,
+                )
+                  ? p.mealType
+                  : "Lunch",
+                portion: p.portion || "1 serving",
+                calories: Number(p.calories || 450),
+                protein: Number(p.protein || 25),
+                date: p.date || TODAY,
+                notes: p.notes || "",
+              };
+            } else if (p.type === "measurement") {
+              intent = "measurement.create";
+              payload = {
+                type: "measurement",
+                weight: Number(p.weight || 70),
+                height: Number(p.height || 170),
+                date: p.date || TODAY,
+                notes: p.notes || "",
+              };
             } else if (p.type === "goal") {
               intent = "goal.create";
               payload = {
                 type: "goal",
                 title: p.title || "New Bucket-List Goal",
+                category: p.category || "Personal",
                 date: p.date || "",
                 milestones:
                   Array.isArray(p.milestones) && p.milestones.length
@@ -2483,6 +2627,8 @@ export function createApp() {
                 date: p.date || TODAY,
                 time: p.time || "19:00",
                 duration: Number(p.duration || 45),
+                priority: p.priority || "Medium",
+                project: p.project || "Personal",
                 repeat: ["Weekdays", "Daily", "Weekly", "Never"].includes(
                   p.repeat,
                 )
@@ -2495,6 +2641,7 @@ export function createApp() {
                 ].includes(p.reminder)
                   ? p.reminder
                   : "10 minutes before",
+                notes: p.notes || "",
               };
             }
             reply = aiResult.reply;
@@ -2732,12 +2879,15 @@ export function createApp() {
                 `INSERT INTO tasks (
                   id, user_id, project_name, title, notes, status, priority,
                   scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder
-                ) VALUES ($1,$2,'University',$3,'Created from a reviewed Max proposal.','To do','Medium',$4,$5,$6,$7,$8)
+                ) VALUES ($1,$2,$3,$4,$5,'To do',$6,$7,$8,$9,$10,$11)
                 ON CONFLICT (id) DO NOTHING`,
                 [
                   taskId,
                   req.userId,
+                  p.project || "University",
                   p.title,
+                  p.notes || "Created from a reviewed companion proposal.",
+                  p.priority || "Medium",
                   p.date || TODAY,
                   p.time || "19:00",
                   Number(p.duration || 45),
@@ -2748,6 +2898,170 @@ export function createApp() {
               resultEntityType = "task.create";
               resultEntityId = taskId;
             }
+          } else if (p.type === "tasks_batch") {
+            const createdIds = [];
+            for (const item of p.items || []) {
+              if (!item?.title?.trim()) continue;
+              const taskId = crypto.randomUUID();
+              await client.query(
+                `INSERT INTO tasks (
+                  id, user_id, project_name, title, notes, status, priority,
+                  scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder
+                ) VALUES ($1,$2,$3,$4,'Created from companion batch proposal.','To do',$5,$6,$7,$8,'Never','10 minutes before')`,
+                [
+                  taskId,
+                  req.userId,
+                  item.project || "Personal",
+                  item.title.trim(),
+                  item.priority || "Medium",
+                  item.date || TODAY,
+                  item.time || "19:00",
+                  Number(item.duration || 45),
+                ],
+              );
+              createdIds.push(taskId);
+            }
+            resultEntityType = "tasks.batch_create";
+            resultEntityId = createdIds[0] || prop.id;
+            previousState = { createdIds };
+          } else if (p.type === "task_complete" && p.taskId) {
+            const prev = await client.query(
+              "SELECT * FROM tasks WHERE id = $1 AND user_id = $2",
+              [p.taskId, req.userId],
+            );
+            if (prev.rowCount) {
+              previousState = { status: prev.rows[0].status };
+              await client.query(
+                `UPDATE tasks SET status = 'Completed', completed_at = NOW(), updated_at = NOW()
+                 WHERE id = $1 AND user_id = $2`,
+                [p.taskId, req.userId],
+              );
+              resultEntityType = "task.complete";
+              resultEntityId = p.taskId;
+              await evaluateAchievements(client, req.userId);
+            }
+          } else if (p.type === "project") {
+            const projectId = crypto.randomUUID();
+            const steps = (p.steps || [])
+              .filter(Boolean)
+              .map((s) =>
+                typeof s === "string"
+                  ? { id: crypto.randomUUID(), title: s, done: false }
+                  : { id: crypto.randomUUID(), title: s.title || "Step", done: false },
+              );
+            await client.query(
+              `INSERT INTO projects (id, user_id, title, description, color, status, steps)
+               VALUES ($1,$2,$3,$4,$5,'active',$6)`,
+              [
+                projectId,
+                req.userId,
+                p.title || "New Project",
+                p.description || "",
+                p.color || "#4169E1",
+                JSON.stringify(steps),
+              ],
+            );
+            resultEntityType = "project.create";
+            resultEntityId = projectId;
+          } else if (p.type === "routine") {
+            const routineId = crypto.randomUUID();
+            const steps = (p.steps || [])
+              .filter(Boolean)
+              .map((s) =>
+                typeof s === "string"
+                  ? { title: s, minutes: 10 }
+                  : { title: s.title || "Step", minutes: Number(s.minutes || 10) },
+              );
+            await client.query(
+              `INSERT INTO routine_templates (id, user_id, title, repeat_rule, steps)
+               VALUES ($1,$2,$3,$4,$5)`,
+              [
+                routineId,
+                req.userId,
+                p.title || "Daily Routine",
+                p.repeat || "Daily",
+                JSON.stringify(steps),
+              ],
+            );
+            resultEntityType = "routine.create";
+            resultEntityId = routineId;
+          } else if (p.type === "document") {
+            const fileId = crypto.randomUUID();
+            const content = String(p.content || "");
+            const docType = p.docType || "note";
+            await client.query(
+              `INSERT INTO files (id, user_id, folder_name, name, type, source, content, size_bytes, modified_date, last_opened_at)
+               VALUES ($1,$2,$3,$4,$5,'Companion draft',$6,$7,$8,NOW())`,
+              [
+                fileId,
+                req.userId,
+                p.folder || "Personal",
+                p.name || "Untitled Note",
+                docType,
+                content,
+                Buffer.byteLength(content, "utf8"),
+                TODAY,
+              ],
+            );
+            resultEntityType = "document.create";
+            resultEntityId = fileId;
+          } else if (p.type === "meal") {
+            const mealId = crypto.randomUUID();
+            await client.query(
+              `INSERT INTO nutrition_entries (id, user_id, entry_date, meal_type, food_name, portion, calories, protein_g, notes)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+              [
+                mealId,
+                req.userId,
+                p.date || TODAY,
+                p.mealType || "Lunch",
+                p.food || "Logged Meal",
+                p.portion || "1 serving",
+                Number(p.calories || 0),
+                Number(p.protein || 0),
+                p.notes || "",
+              ],
+            );
+            resultEntityType = "meal.create";
+            resultEntityId = mealId;
+          } else if (p.type === "measurement") {
+            const measId = crypto.randomUUID();
+            await client.query(
+              `INSERT INTO measurements (id, user_id, measured_on, weight_kg, height_cm, notes)
+               VALUES ($1,$2,$3,$4,$5,$6)`,
+              [
+                measId,
+                req.userId,
+                p.date || TODAY,
+                Number(p.weight || 70),
+                Number(p.height || 170),
+                p.notes || "",
+              ],
+            );
+            resultEntityType = "measurement.create";
+            resultEntityId = measId;
+          } else if (p.type === "workout_preset") {
+            const presetId = crypto.randomUUID();
+            const exercises = (p.exercises || []).map((ex) => ({
+              name: ex.name || "Exercise",
+              sets: Number(ex.sets || 3),
+              reps: String(ex.reps || "12"),
+              rest: Number(ex.rest || 45),
+            }));
+            await client.query(
+              `INSERT INTO workout_presets (id, user_id, title, equipment, duration_minutes, exercises)
+               VALUES ($1,$2,$3,$4,$5,$6)`,
+              [
+                presetId,
+                req.userId,
+                p.title || "Custom Workout",
+                p.equipment || "No equipment",
+                Number(p.duration || 25),
+                JSON.stringify(exercises),
+              ],
+            );
+            resultEntityType = "workout_preset.create";
+            resultEntityId = presetId;
           } else if (p.type === "goal") {
             const goalId = p.createdGoalId || crypto.randomUUID();
             const taskId = p.createdTaskId || crypto.randomUUID();
@@ -2758,21 +3072,28 @@ export function createApp() {
               );
             await client.query(
               `INSERT INTO goals (id, user_id, title, category, description, target_date, status, milestones)
-               VALUES ($1,$2,$3,'Travel','A thoughtful plan, ready to make your own.',$4,'Planned',$5)
+               VALUES ($1,$2,$3,$4,'A thoughtful plan, ready to make your own.',$5,'Planned',$6)
                ON CONFLICT (id) DO NOTHING`,
               [
                 goalId,
                 req.userId,
                 p.title,
+                p.category || "Travel",
                 p.date || "",
                 JSON.stringify(milestones),
               ],
             );
             await client.query(
               `INSERT INTO tasks (id, user_id, project_name, goal_id, title, notes, status, priority, duration_minutes)
-               VALUES ($1,$2,'Personal',$3,'Research a Japan itinerary',$4,'To do','Low',30)
+               VALUES ($1,$2,'Personal',$3,$4,$5,'To do','Low',30)
                ON CONFLICT (id) DO NOTHING`,
-              [taskId, req.userId, goalId, `Linked goal: ${p.title}`],
+              [
+                taskId,
+                req.userId,
+                goalId,
+                `First step: ${p.title}`,
+                `Linked goal: ${p.title}`,
+              ],
             );
             resultEntityType = "goal.create";
             resultEntityId = goalId;
@@ -2876,6 +3197,55 @@ export function createApp() {
                 [prop.previous_state.linkedTaskId, req.userId],
               );
             }
+          } else if (
+            prop.result_entity_type === "tasks.batch_create" &&
+            Array.isArray(prop.previous_state?.createdIds)
+          ) {
+            for (const tid of prop.previous_state.createdIds) {
+              await client.query(
+                "DELETE FROM tasks WHERE id = $1 AND user_id = $2",
+                [tid, req.userId],
+              );
+            }
+          } else if (prop.result_entity_type === "task.complete") {
+            await client.query(
+              "UPDATE tasks SET status = $3, completed_at = NULL WHERE id = $1 AND user_id = $2",
+              [
+                prop.result_entity_id,
+                req.userId,
+                prop.previous_state?.status || "To do",
+              ],
+            );
+          } else if (prop.result_entity_type === "project.create") {
+            await client.query(
+              "DELETE FROM projects WHERE id = $1 AND user_id = $2",
+              [prop.result_entity_id, req.userId],
+            );
+          } else if (prop.result_entity_type === "routine.create") {
+            await client.query(
+              "DELETE FROM routine_templates WHERE id = $1 AND user_id = $2",
+              [prop.result_entity_id, req.userId],
+            );
+          } else if (prop.result_entity_type === "document.create") {
+            await client.query(
+              "DELETE FROM files WHERE id = $1 AND user_id = $2",
+              [prop.result_entity_id, req.userId],
+            );
+          } else if (prop.result_entity_type === "meal.create") {
+            await client.query(
+              "DELETE FROM nutrition_entries WHERE id = $1 AND user_id = $2",
+              [prop.result_entity_id, req.userId],
+            );
+          } else if (prop.result_entity_type === "measurement.create") {
+            await client.query(
+              "DELETE FROM measurements WHERE id = $1 AND user_id = $2",
+              [prop.result_entity_id, req.userId],
+            );
+          } else if (prop.result_entity_type === "workout_preset.create") {
+            await client.query(
+              "DELETE FROM workout_presets WHERE id = $1 AND user_id = $2",
+              [prop.result_entity_id, req.userId],
+            );
           }
           await client.query(
             "UPDATE assistant_action_proposals SET status = 'undone', updated_at = NOW() WHERE id = $1 AND user_id = $2",

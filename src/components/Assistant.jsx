@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   X,
   Send,
@@ -8,11 +8,181 @@ import {
   RotateCcw,
   RefreshCw,
   ImagePlus,
+  Trash2,
 } from "lucide-react";
 import { useStore } from "./Store";
 import { TODAY, uid } from "../data/fixtures";
 import { api } from "../lib/apiClient";
 import { Button, IconButton, Badge, Field, Select, Mascot } from "./ui";
+
+function getProposalCostume(dog, proposal) {
+  if (!proposal) return null;
+  switch (proposal.type) {
+    case "task":
+    case "tasks_batch":
+    case "task_complete":
+      return `${dog}/costumes/${dog}_costume_tasks_01.png`;
+    case "goal":
+      return `${dog}/costumes/${dog}_costume_bucket-list_01.png`;
+    case "project":
+    case "routine":
+      return `${dog}/costumes/${dog}_costume_calendar_01.png`;
+    case "document":
+      return proposal.docType === "note" || proposal.docType === "md"
+        ? `${dog}/costumes/${dog}_costume_notes_01.png`
+        : `${dog}/costumes/${dog}_costume_files_01.png`;
+    case "meal":
+      return `${dog}/costumes/${dog}_costume_nutrition_01.png`;
+    case "measurement":
+      return `${dog}/poses/${dog}_pose_active_01.png`;
+    case "workout":
+    case "workout_preset":
+      return /gym|dumbbell|barbell/i.test(
+        `${proposal.equipment || ""} ${proposal.title || ""}`,
+      )
+        ? `${dog}/costumes/${dog}_costume_gym-workout_01.png`
+        : `${dog}/costumes/${dog}_costume_home-workout_01.png`;
+    default:
+      return `${dog}/poses/${dog}_pose_attentive_01.png`;
+  }
+}
+
+function getRouteCostume(dog, pathname) {
+  if (pathname.startsWith("/plan/calendar"))
+    return `${dog}/costumes/${dog}_costume_calendar_01.png`;
+  if (pathname.startsWith("/plan/"))
+    return `${dog}/costumes/${dog}_costume_tasks_01.png`;
+  if (pathname.startsWith("/goals/achievements"))
+    return `${dog}/costumes/${dog}_costume_achievements_01.png`;
+  if (pathname.startsWith("/goals/"))
+    return `${dog}/costumes/${dog}_costume_bucket-list_01.png`;
+  if (pathname.startsWith("/workspace/notes-library"))
+    return `${dog}/costumes/${dog}_costume_notes_01.png`;
+  if (pathname.startsWith("/workspace/"))
+    return `${dog}/costumes/${dog}_costume_files_01.png`;
+  if (pathname.startsWith("/lifestyle/nutrition"))
+    return `${dog}/costumes/${dog}_costume_nutrition_01.png`;
+  if (pathname.startsWith("/lifestyle/"))
+    return `${dog}/costumes/${dog}_costume_home-workout_01.png`;
+  if (pathname.startsWith("/inbox/"))
+    return `${dog}/costumes/${dog}_costume_emails_01.png`;
+  if (pathname.startsWith("/settings"))
+    return `${dog}/costumes/${dog}_costume_settings_01.png`;
+  return null;
+}
+
+function getProposalHeading(proposal) {
+  switch (proposal.type) {
+    case "task":
+      return proposal.taskId ? "Reschedule workspace task" : "Add a task";
+    case "tasks_batch":
+      return `Add ${(proposal.items || []).length} tasks`;
+    case "task_complete":
+      return "Complete workspace task";
+    case "goal":
+      return "Add a bucket-list goal";
+    case "project":
+      return "Create a multi-step project";
+    case "routine":
+      return "Create a reusable routine";
+    case "document":
+      return `Create ${(proposal.docType || "note").toUpperCase()} document`;
+    case "meal":
+      return "Log a meal in Nutrition";
+    case "measurement":
+      return "Log a body check-in";
+    case "workout_preset":
+      return "Create a workout preset";
+    case "workout":
+      return "Ready for a little movement?";
+    default:
+      return "Proposed workspace action";
+  }
+}
+
+function getResultDestination(type, entityId) {
+  switch (type) {
+    case "task":
+    case "tasks_batch":
+    case "task_complete":
+      return {
+        title:
+          type === "tasks_batch"
+            ? "Tasks saved to Neon workspace"
+            : type === "task_complete"
+              ? "Task marked completed"
+              : "Task saved to Neon workspace",
+        path: "/plan/tasks",
+      };
+    case "project":
+      return { title: "Project created in Neon", path: "/plan/projects" };
+    case "routine":
+      return { title: "Routine template saved", path: "/plan/routines" };
+    case "document":
+      return {
+        title: "Document created in Workspace",
+        path: entityId
+          ? `/workspace/editor/${entityId}`
+          : "/workspace/notes-library",
+      };
+    case "meal":
+      return { title: "Meal logged in Nutrition", path: "/lifestyle/nutrition" };
+    case "measurement":
+      return {
+        title: "Measurement logged",
+        path: "/lifestyle/measurements",
+      };
+    case "workout_preset":
+      return {
+        title: "Workout preset saved",
+        path: "/lifestyle/workout-presets",
+      };
+    case "goal":
+      return {
+        title: "Goal and linked task saved to Neon",
+        path: "/goals/bucket-list",
+      };
+    default:
+      return { title: "Workspace updated", path: "/plan/calendar" };
+  }
+}
+
+function getQuickPrompts(dog, pathname) {
+  if (dog === "badi") {
+    if (pathname.startsWith("/lifestyle/nutrition")) {
+      return [
+        "Log chicken & rice bowl for lunch (580 kcal, 42g protein)",
+        "Create a 20-minute no-equipment home workout preset",
+        "Log my body check-in (70 kg, 172 cm)",
+      ];
+    }
+    return [
+      "Create a 20-minute home workout preset",
+      "Log grilled salmon & rice for dinner (620 kcal, 45g protein)",
+      "Start my Home Workout",
+    ];
+  }
+  if (pathname.startsWith("/workspace/")) {
+    return [
+      "Draft a structured study guide note in Personal",
+      "Create a 4-step project plan for my semester capstone",
+      "Add a recurring study task every weekday at 7 PM",
+    ];
+  }
+  if (pathname.startsWith("/goals/")) {
+    return [
+      "Help me plan a Japan trip",
+      "Create a daily morning routine with 3 steps",
+      "Draft a bucket-list planning note",
+    ];
+  }
+  return [
+    "Add Review CSIT340 notes every weekday at 7 PM for 45 min",
+    "Draft a Markdown study note in Projects",
+    "Create a 4-step project plan",
+    "Help me plan a Japan trip",
+  ];
+}
 
 export default function Assistant() {
   const {
@@ -30,11 +200,14 @@ export default function Assistant() {
     fetchServerWorkspace,
   } = useStore();
   const navigate = useNavigate();
+  const location = useLocation();
   const [text, setText] = useState("");
   const [attachedImage, setAttachedImage] = useState(null);
   const [messages, setMessages] = useState([]);
   const [proposal, setProposal] = useState(null);
   const [thinking, setThinking] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [hasError, setHasError] = useState(false);
   const [result, setResult] = useState(null);
   const scroll = useRef(null);
   const fileInputRef = useRef(null);
@@ -42,10 +215,33 @@ export default function Assistant() {
   useEffect(() => () => clearTimeout(timeout.current), []);
   useEffect(() => {
     scroll.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, proposal, thinking]);
+  }, [messages, proposal, thinking, result]);
   if (!assistant) return null;
   const dog = assistant;
   const name = dog === "badi" ? "Badi" : "Max";
+
+  const proposalCostume = getProposalCostume(dog, proposal);
+  const routeCostume = getRouteCostume(dog, location.pathname);
+
+  let headerMascotPath = `animations/helper-loops/${dog}_helper_idle_loop_01.webp`;
+  if (data.settings.offline) {
+    headerMascotPath = `${dog}/poses/${dog}_pose_offline_01.png`;
+  } else if (hasError) {
+    headerMascotPath = `${dog}/poses/${dog}_pose_error_01.png`;
+  } else if (thinking) {
+    headerMascotPath = `${dog}/poses/${dog}_pose_thinking_01.png`;
+  } else if (confirming) {
+    headerMascotPath = `${dog}/poses/${dog}_pose_working_01.png`;
+  } else if (proposalCostume) {
+    headerMascotPath = proposalCostume;
+  } else if (result) {
+    headerMascotPath = `${dog}/poses/${dog}_pose_success_01.png`;
+  } else if (data.profile.quiet) {
+    headerMascotPath =
+      routeCostume || `${dog}/poses/${dog}_pose_greeting_01.png`;
+  } else if (routeCostume && messages.length > 0) {
+    headerMascotPath = routeCostume;
+  }
 
   function handleImageFile(file) {
     if (!file || !file.type.startsWith("image/")) {
@@ -88,6 +284,7 @@ export default function Assistant() {
     setAttachedImage(null);
     setProposal(null);
     setResult(null);
+    setHasError(false);
     setThinking(true);
 
     if (serverConnected && !data.settings.offline) {
@@ -109,6 +306,7 @@ export default function Assistant() {
       } catch (err) {
         if (err.code === "AI_PROVIDER_ERROR") {
           setThinking(false);
+          setHasError(true);
           setMessages((m) => [
             ...m,
             { role: "assistant", text: err.message },
@@ -121,7 +319,70 @@ export default function Assistant() {
 
     timeout.current = setTimeout(() => {
       setThinking(false);
-      if (/workout|exercise|badi/i.test(value)) {
+      const v = promptText;
+      if (/meal|lunch|dinner|breakfast|snack|kcal|calor|protein/i.test(v)) {
+        const calMatch = v.match(/(\d+)\s*kcal/i);
+        const proMatch = v.match(/(\d+)\s*g\s*protein/i);
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: "Got it! Review the nutrition entry below before I log it to your diary.",
+          },
+        ]);
+        setProposal({
+          type: "meal",
+          food: v.replace(/^(log|add)\s+/i, "").slice(0, 60) || "Logged Meal",
+          mealType: /breakfast/i.test(v)
+            ? "Breakfast"
+            : /dinner/i.test(v)
+              ? "Dinner"
+              : /snack/i.test(v)
+                ? "Snack"
+                : "Lunch",
+          portion: "1 serving",
+          calories: calMatch ? Number(calMatch[1]) : 500,
+          protein: proMatch ? Number(proMatch[1]) : 30,
+          date: TODAY,
+          notes: "",
+        });
+      } else if (/weight|height|check-in|measurement|kg|cm/i.test(v)) {
+        const wMatch = v.match(/(\d+(?:\.\d+)?)\s*kg/i);
+        const hMatch = v.match(/(\d+(?:\.\d+)?)\s*cm/i);
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: "Here’s your body measurement check-in ready to log.",
+          },
+        ]);
+        setProposal({
+          type: "measurement",
+          weight: wMatch ? Number(wMatch[1]) : 70,
+          height: hMatch ? Number(hMatch[1]) : 170,
+          date: TODAY,
+          notes: "",
+        });
+      } else if (/preset|create.*workout|build.*workout/i.test(v)) {
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: "Let’s build a fresh workout preset you can start anytime!",
+          },
+        ]);
+        setProposal({
+          type: "workout_preset",
+          title: "20-Min Home Conditioning",
+          equipment: "No equipment",
+          duration: 20,
+          exercises: [
+            { name: "Bodyweight Squats", sets: 3, reps: "15", rest: 45 },
+            { name: "Push-ups", sets: 3, reps: "12", rest: 45 },
+            { name: "Plank Hold", sets: 3, reps: "45s", rest: 30 },
+          ],
+        });
+      } else if (/workout|exercise|badi/i.test(v)) {
         const firstPreset = data.presets.find((p) => !p.archived);
         setMessages((m) => [
           ...m,
@@ -137,7 +398,63 @@ export default function Assistant() {
           title: firstPreset?.title || "Home Workout",
           presetId: firstPreset?.id || "",
         });
-      } else if (/japan|trip|goal|bucket/i.test(value)) {
+      } else if (/note|draft|document|markdown|guide|write/i.test(v)) {
+        const isMd = /markdown|\.md/i.test(v);
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: "I drafted a workspace document for you. Review the title, folder, and content before saving.",
+          },
+        ]);
+        setProposal({
+          type: "document",
+          name: "Study Guide Draft",
+          docType: isMd ? "md" : "note",
+          folder: /project/i.test(v) ? "Projects" : "Personal",
+          content: isMd
+            ? "# Study Guide Draft\n\n- Key concepts\n- Review questions\n- Next steps\n"
+            : "<h1>Study Guide Draft</h1><p>Key concepts, review questions, and next steps.</p>",
+        });
+      } else if (/project/i.test(v)) {
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: "Here’s a multi-step project plan ready to add to Plan → Projects.",
+          },
+        ]);
+        setProposal({
+          type: "project",
+          title: "Semester Capstone Project",
+          description: "Structured milestones from planning to launch.",
+          color: "#4169E1",
+          steps: [
+            "Define scope and architecture",
+            "Build core prototype",
+            "Test and refine edge cases",
+            "Prepare final presentation",
+          ],
+        });
+      } else if (/routine/i.test(v)) {
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: "Here’s a reusable routine template you can run whenever you’re ready.",
+          },
+        ]);
+        setProposal({
+          type: "routine",
+          title: "Morning Focus Routine",
+          repeat: "Daily",
+          steps: [
+            { title: "Hydrate and stretch", minutes: 10 },
+            { title: "Review today’s priorities", minutes: 10 },
+            { title: "First deep work block", minutes: 45 },
+          ],
+        });
+      } else if (/japan|trip|goal|bucket/i.test(v)) {
         setMessages((m) => [
           ...m,
           {
@@ -148,6 +465,7 @@ export default function Assistant() {
         setProposal({
           type: "goal",
           title: "Plan a Japan trip",
+          category: "Travel",
           date: "",
           milestones: [
             "Plan the route",
@@ -156,12 +474,12 @@ export default function Assistant() {
             "Learn everyday Japanese",
           ],
         });
-      } else if (/task|csit|review|weekday|study|recurr|add/i.test(value)) {
+      } else if (/task|csit|review|weekday|study|recurr|add/i.test(v)) {
         setMessages((m) => [
           ...m,
           {
             role: "assistant",
-            text: "Here’s the study task I can add to your workspace. Have a look at the details first.",
+            text: "Here’s the task I can add to your workspace. Have a look at the details first.",
           },
         ]);
         setProposal({
@@ -170,15 +488,18 @@ export default function Assistant() {
           date: TODAY,
           time: "19:00",
           duration: 45,
+          priority: "Medium",
+          project: "Personal",
           repeat: "Weekdays",
           reminder: "10 minutes before",
+          notes: "",
         });
       } else
         setMessages((m) => [
           ...m,
           {
             role: "assistant",
-            text: "I’m your workspace companion. Try “Add Review CSIT340 notes every weekday at 7 PM for 45 minutes”, “Help me plan a Japan trip”, or “Start my Home Workout”. You can always use the workspace controls, too.",
+            text: "I can create tasks, batch schedules, projects, routines, notes/documents, bucket-list goals, workout presets, meals, and body check-ins. Ask me anything or attach a screenshot!",
           },
         ]);
     }, 350);
@@ -186,6 +507,8 @@ export default function Assistant() {
 
   async function confirm() {
     const p = proposal;
+    if (!p) return;
+
     if (p.type === "workout") {
       if (activeWorkout) {
         notify("A workout is already active. Finish or resume it first.");
@@ -210,68 +533,206 @@ export default function Assistant() {
         path: "/lifestyle/workouts",
         workout: true,
         proposalId: p.id,
+        celebrate: true,
       });
-    } else if (p.id && serverConnected && !data.settings.offline) {
+      setProposal(null);
+      return;
+    }
+
+    if (p.id && serverConnected && !data.settings.offline) {
+      setConfirming(true);
       try {
         const res = await api.confirmAssistantAction(p.id, p);
         if (res.data?.workspace) {
           setData((prev) => ({ ...prev, ...res.data.workspace }));
         }
+        const dest = getResultDestination(p.type, res.data?.resultEntityId);
         setResult({
-          title:
-            p.type === "task"
-              ? "Task saved to Neon workspace"
-              : "Goal and linked task saved to Neon",
-          path: p.type === "task" ? "/plan/tasks" : "/goals/bucket-list",
+          ...dest,
           proposalId: p.id,
+          celebrate: [
+            "goal",
+            "project",
+            "tasks_batch",
+            "task_complete",
+            "workout_preset",
+          ].includes(p.type),
         });
         setProposal(null);
         setMessages((m) => [
           ...m,
           {
             role: "assistant",
-            text: "All set. Your change is saved to Neon and can be undone anytime.",
+            text: "All set! Saved to Neon Postgres—you can open it directly or undo anytime.",
           },
         ]);
         return;
       } catch {
         // Fallback to local commit below
+      } finally {
+        setConfirming(false);
       }
     }
 
+    // Local / offline fallback commit for every action type
+    let dest = getResultDestination(p.type, null);
     if (p.type === "task") {
       const task = {
         id: uid(),
         ...p,
         type: undefined,
         status: "To do",
-        priority: "Medium",
-        project: "University",
-        notes: "Created from a reviewed Max proposal.",
+        priority: p.priority || "Medium",
+        project: p.project || "Personal",
+        notes: p.notes || `Created from a reviewed ${name} proposal.`,
         checklist: [],
       };
       commit(
-        "Max added a task to your workspace",
+        `${name} added a task`,
         (d) => ({ ...d, tasks: [...d.tasks, task] }),
         "/plan/tasks",
       );
-      setResult({ title: "Task added", path: "/plan/tasks" });
+    } else if (p.type === "tasks_batch") {
+      const newTasks = (p.items || [])
+        .filter((item) => item?.title?.trim())
+        .map((item) => ({
+          id: uid(),
+          title: item.title.trim(),
+          date: item.date || TODAY,
+          time: item.time || "19:00",
+          duration: Number(item.duration || 45),
+          priority: item.priority || "Medium",
+          project: item.project || "Personal",
+          status: "To do",
+          repeat: "Never",
+          reminder: "10 minutes before",
+          notes: `Created from ${name} batch proposal.`,
+          checklist: [],
+        }));
+      commit(
+        `${name} added ${newTasks.length} tasks`,
+        (d) => ({ ...d, tasks: [...d.tasks, ...newTasks] }),
+        "/plan/tasks",
+      );
+    } else if (p.type === "task_complete" && p.taskId) {
+      commit(
+        `${name} completed a task`,
+        (d) => ({
+          ...d,
+          tasks: d.tasks.map((t) =>
+            t.id === p.taskId ? { ...t, status: "Completed" } : t,
+          ),
+        }),
+        "/plan/tasks",
+      );
+    } else if (p.type === "project") {
+      const project = {
+        id: uid(),
+        title: p.title || "New Project",
+        description: p.description || "",
+        color: p.color || "#4169E1",
+        status: "active",
+        steps: (p.steps || [])
+          .filter(Boolean)
+          .map((s) => ({
+            id: uid(),
+            title: typeof s === "string" ? s : s.title,
+            done: false,
+          })),
+      };
+      commit(
+        `${name} created a project`,
+        (d) => ({ ...d, projects: [...d.projects, project] }),
+        "/plan/projects",
+      );
+    } else if (p.type === "routine") {
+      const routine = {
+        id: uid(),
+        title: p.title || "Daily Routine",
+        repeat: p.repeat || "Daily",
+        steps: (p.steps || []).filter(Boolean),
+      };
+      commit(
+        `${name} created a routine`,
+        (d) => ({ ...d, routines: [...d.routines, routine] }),
+        "/plan/routines",
+      );
+    } else if (p.type === "document") {
+      const fileId = uid();
+      const doc = {
+        id: fileId,
+        name: p.name || "Untitled Note",
+        type: p.docType || "note",
+        folder: p.folder || "Personal",
+        source: `${name} draft`,
+        content: p.content || "",
+        modified: TODAY,
+        lastOpenedAt: new Date().toISOString(),
+      };
+      commit(
+        `${name} drafted a document`,
+        (d) => ({ ...d, files: [...d.files, doc] }),
+        `/workspace/editor/${fileId}`,
+      );
+      dest = getResultDestination("document", fileId);
+    } else if (p.type === "meal") {
+      const meal = {
+        id: uid(),
+        date: p.date || TODAY,
+        type: p.mealType || "Lunch",
+        food: p.food || "Logged Meal",
+        portion: p.portion || "1 serving",
+        calories: Number(p.calories || 0),
+        protein: Number(p.protein || 0),
+        notes: p.notes || "",
+      };
+      commit(
+        `${name} logged a meal`,
+        (d) => ({ ...d, meals: [...d.meals, meal] }),
+        "/lifestyle/nutrition",
+      );
+    } else if (p.type === "measurement") {
+      const meas = {
+        id: uid(),
+        date: p.date || TODAY,
+        weight: Number(p.weight || 70),
+        height: Number(p.height || 170),
+        notes: p.notes || "",
+      };
+      commit(
+        `${name} logged a check-in`,
+        (d) => ({ ...d, measurements: [...d.measurements, meas] }),
+        "/lifestyle/measurements",
+      );
+    } else if (p.type === "workout_preset") {
+      const preset = {
+        id: uid(),
+        title: p.title || "Custom Workout",
+        equipment: p.equipment || "No equipment",
+        duration: Number(p.duration || 25),
+        exercises: p.exercises || [],
+      };
+      commit(
+        `${name} created a workout preset`,
+        (d) => ({ ...d, presets: [...d.presets, preset] }),
+        "/lifestyle/workout-presets",
+      );
     } else if (p.type === "goal") {
       const goal = {
         id: uid(),
         title: p.title,
-        category: "Travel",
+        category: p.category || "Travel",
         description: "A thoughtful plan, ready to make your own.",
         date: p.date,
         status: "Planned",
-        milestones: p.milestones
+        milestones: (p.milestones || [])
           .filter(Boolean)
           .map((title) => ({ title, done: false })),
         memory: "",
       };
       const task = {
         id: uid(),
-        title: "Research a Japan itinerary",
+        title: `First step: ${goal.title}`,
         date: "",
         time: "",
         duration: 30,
@@ -284,15 +745,22 @@ export default function Assistant() {
         goalId: goal.id,
       };
       commit(
-        "Max added a goal and linked research task",
+        `${name} added a goal and linked task`,
         (d) => ({ ...d, goals: [...d.goals, goal], tasks: [...d.tasks, task] }),
         "/goals/bucket-list",
       );
-      setResult({
-        title: "Goal and linked task added",
-        path: "/goals/bucket-list",
-      });
     }
+
+    setResult({
+      ...dest,
+      celebrate: [
+        "goal",
+        "project",
+        "tasks_batch",
+        "task_complete",
+        "workout_preset",
+      ].includes(p.type),
+    });
     setProposal(null);
     setMessages((m) => [
       ...m,
@@ -306,6 +774,8 @@ export default function Assistant() {
   function restartConversation() {
     clearTimeout(timeout.current);
     setThinking(false);
+    setConfirming(false);
+    setHasError(false);
     setMessages([]);
     setProposal(null);
     setResult(null);
@@ -314,16 +784,29 @@ export default function Assistant() {
     notify("Conversation restarted");
   }
 
+  const quickPrompts = getQuickPrompts(dog, location.pathname);
+
+  const isConfirmDisabled =
+    confirming ||
+    (proposal?.type === "document" && !proposal.name?.trim()) ||
+    (proposal?.type === "meal" && !proposal.food?.trim()) ||
+    (proposal?.type === "tasks_batch" &&
+      !(proposal.items || []).some((i) => i.title?.trim())) ||
+    ([
+      "task",
+      "goal",
+      "project",
+      "routine",
+      "workout_preset",
+    ].includes(proposal?.type) &&
+      !proposal?.title?.trim());
+
   return (
     <aside className="pw-assistant" aria-label={`${name} companion`}>
       <header>
         <div className="pw-assistant-identity">
           <Mascot
-            path={
-              thinking || data.profile.quiet
-                ? `${dog}/poses/${dog}_pose_${thinking ? "thinking" : "greeting"}_01.png`
-                : `animations/helper-loops/${dog}_helper_idle_loop_01.webp`
-            }
+            path={headerMascotPath}
             reducedPath={`${dog}/poses/${dog}_pose_greeting_01.png`}
             alt={`Original ${name}`}
           />
@@ -331,8 +814,8 @@ export default function Assistant() {
             <h2>{name}</h2>
             <span>
               {dog === "badi"
-                ? "A little everyday encouragement"
-                : "A little help with your plans"}
+                ? "Workouts, nutrition & wellbeing"
+                : "Plans, projects, notes & goals"}
             </span>
           </div>
         </div>
@@ -381,6 +864,7 @@ export default function Assistant() {
             setMessages([]);
             setProposal(null);
             setResult(null);
+            setHasError(false);
           }}
         >
           Switch to {dog === "max" ? "Badi" : "Max"} <RefreshCw size={12} />
@@ -388,23 +872,44 @@ export default function Assistant() {
       </div>
       <div className="pw-assistant-transcript">
         <div className="pw-assistant-greeting">
-          <h3>Hi, {(data.profile.name || "Jon").split(" ")[0]}. A little help?</h3>
+          {messages.length === 0 && (
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "center",
+                marginBottom: "10px",
+              }}
+            >
+              <Mascot
+                path={
+                  routeCostume || "duo/duo_welcome_01.png"
+                }
+                alt="Max and Badi welcome"
+                style={{
+                  width: "104px",
+                  height: "104px",
+                  objectFit: "contain",
+                  borderRadius: "14px",
+                }}
+              />
+            </div>
+          )}
+          <h3>
+            Hi, {(data.profile.name || "Jon").split(" ")[0]}. A little help?
+          </h3>
           <p>
             {dog === "badi"
-              ? "We can start a workout, or make a little space for your wellbeing."
-              : "Let’s turn a thought into a small, doable next step."}
+              ? "We can build workouts, log meals or food photos, track measurements, and keep your streaks steady."
+              : "We can schedule tasks, scan assignment screenshots, build projects & routines, draft notes, and plan goals."}
           </p>
           <small>
             {providers?.aiConfigured
-              ? `Shared AI API (${providers.aiProvider} · ${providers.aiModel}) · Proposals require your confirmation.`
-              : "Deterministic command parser · Configure shared AI_API_KEY in Settings → Companions & AI."}
+              ? `Shared AI API (${providers.aiProvider} · ${providers.aiModel}) · 11 workspace actions with confirmation.`
+              : "Deterministic command parser · Configure AI in Settings → Companions & AI."}
           </small>
         </div>
         <div className="pw-quick-prompts">
-          {(dog === "badi"
-            ? ["Start my Home Workout", "Help me plan a Japan trip"]
-            : ["Add a recurring study task", "Help me plan a Japan trip"]
-          ).map((p) => (
+          {quickPrompts.map((p) => (
             <button key={p} disabled={thinking} onClick={() => request(p)}>
               {p}
               <ArrowRight size={15} />
@@ -433,7 +938,12 @@ export default function Assistant() {
         ))}
         {thinking && (
           <div className="pw-thinking" role="status">
-            {name} is preparing a proposal…
+            <Mascot
+              path={`${dog}/poses/${dog}_pose_thinking_01.png`}
+              alt={`${name} thinking`}
+              style={{ width: "28px", height: "28px", objectFit: "contain" }}
+            />
+            {name} is thinking…
             <span />
             <span />
             <span />
@@ -441,30 +951,49 @@ export default function Assistant() {
         )}
         {proposal && (
           <div className="pw-action-proposal">
-            <Badge>Review proposed action</Badge>
-            <h3>
-              {proposal.type === "task"
-                ? "A recurring study task"
-                : proposal.type === "goal"
-                  ? "A little plan for Japan"
-                  : "Ready for a little movement?"}
-            </h3>
-            {proposal.type !== "workout" && (
-              <Field
-                label="Title"
-                value={proposal.title}
-                onChange={(e) =>
-                  setProposal({ ...proposal, title: e.target.value })
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "10px",
+                marginBottom: "8px",
+              }}
+            >
+              <Mascot
+                path={
+                  proposalCostume || `${dog}/poses/${dog}_pose_attentive_01.png`
                 }
+                alt={`${name} ready`}
+                style={{
+                  width: "48px",
+                  height: "48px",
+                  objectFit: "contain",
+                  borderRadius: "10px",
+                  flexShrink: 0,
+                }}
               />
-            )}
+              <div>
+                <Badge>Review proposed action</Badge>
+                <h3 style={{ margin: "4px 0 0" }}>
+                  {getProposalHeading(proposal)}
+                </h3>
+              </div>
+            </div>
+
             {proposal.type === "task" && (
               <>
+                <Field
+                  label="Title"
+                  value={proposal.title}
+                  onChange={(e) =>
+                    setProposal({ ...proposal, title: e.target.value })
+                  }
+                />
                 <div className="pw-form-grid">
                   <Field
                     label="Start date"
                     type="date"
-                    value={proposal.date}
+                    value={proposal.date || ""}
                     onChange={(e) =>
                       setProposal({ ...proposal, date: e.target.value })
                     }
@@ -472,7 +1001,7 @@ export default function Assistant() {
                   <Field
                     label="Time"
                     type="time"
-                    value={proposal.time}
+                    value={proposal.time || ""}
                     onChange={(e) =>
                       setProposal({ ...proposal, time: e.target.value })
                     }
@@ -482,7 +1011,7 @@ export default function Assistant() {
                     type="number"
                     min="1"
                     max="1440"
-                    value={proposal.duration}
+                    value={proposal.duration || 45}
                     onChange={(e) =>
                       setProposal({
                         ...proposal,
@@ -492,37 +1021,163 @@ export default function Assistant() {
                   />
                   <Select
                     label="Repeat"
-                    options={["Weekdays", "Daily", "Weekly", "Never"]}
-                    value={proposal.repeat}
+                    options={["Never", "Weekdays", "Daily", "Weekly"]}
+                    value={proposal.repeat || "Never"}
                     onChange={(e) =>
                       setProposal({ ...proposal, repeat: e.target.value })
                     }
                   />
                 </div>
-                <Select
-                  label="Reminder"
-                  options={["None", "10 minutes before", "30 minutes before"]}
-                  value={proposal.reminder}
-                  onChange={(e) =>
-                    setProposal({ ...proposal, reminder: e.target.value })
-                  }
-                />
+                <div className="pw-form-grid">
+                  <Select
+                    label="Priority"
+                    options={["None", "Low", "Medium", "High", "Urgent"]}
+                    value={proposal.priority || "Medium"}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, priority: e.target.value })
+                    }
+                  />
+                  <Select
+                    label="Reminder"
+                    options={["None", "10 minutes before", "30 minutes before"]}
+                    value={proposal.reminder || "10 minutes before"}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, reminder: e.target.value })
+                    }
+                  />
+                </div>
               </>
             )}
+
+            {proposal.type === "tasks_batch" && (
+              <div style={{ display: "grid", gap: "8px" }}>
+                {(proposal.items || []).map((item, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      display: "grid",
+                      gap: "6px",
+                      padding: "8px",
+                      borderRadius: "10px",
+                      border: "1px solid var(--border)",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        gap: "6px",
+                        alignItems: "center",
+                      }}
+                    >
+                      <input
+                        value={item.title}
+                        onChange={(e) => {
+                          const nextItems = [...proposal.items];
+                          nextItems[idx] = { ...item, title: e.target.value };
+                          setProposal({ ...proposal, items: nextItems });
+                        }}
+                        style={{ flex: 1 }}
+                      />
+                      <IconButton
+                        label="Remove task from batch"
+                        onClick={() =>
+                          setProposal({
+                            ...proposal,
+                            items: proposal.items.filter((_, j) => j !== idx),
+                          })
+                        }
+                      >
+                        <Trash2 size={14} />
+                      </IconButton>
+                    </div>
+                    <div className="pw-form-grid">
+                      <input
+                        type="date"
+                        value={item.date || ""}
+                        onChange={(e) => {
+                          const nextItems = [...proposal.items];
+                          nextItems[idx] = { ...item, date: e.target.value };
+                          setProposal({ ...proposal, items: nextItems });
+                        }}
+                      />
+                      <input
+                        type="time"
+                        value={item.time || ""}
+                        onChange={(e) => {
+                          const nextItems = [...proposal.items];
+                          nextItems[idx] = { ...item, time: e.target.value };
+                          setProposal({ ...proposal, items: nextItems });
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {proposal.type === "task_complete" && (
+              <Select
+                label="Task to mark completed"
+                options={
+                  data.tasks.filter(
+                    (t) => !t.archived && t.status !== "Completed",
+                  ).length
+                    ? data.tasks
+                        .filter((t) => !t.archived && t.status !== "Completed")
+                        .map((t) => ({ value: t.id, label: t.title }))
+                    : [{ value: proposal.taskId || "", label: proposal.title }]
+                }
+                value={proposal.taskId || ""}
+                onChange={(e) => {
+                  const chosen = data.tasks.find(
+                    (t) => t.id === e.target.value,
+                  );
+                  setProposal({
+                    ...proposal,
+                    taskId: e.target.value,
+                    title: chosen?.title || proposal.title,
+                  });
+                }}
+              />
+            )}
+
             {proposal.type === "goal" && (
               <>
                 <Field
-                  label="Date (optional)"
-                  type="date"
-                  value={proposal.date}
+                  label="Title"
+                  value={proposal.title}
                   onChange={(e) =>
-                    setProposal({ ...proposal, date: e.target.value })
+                    setProposal({ ...proposal, title: e.target.value })
                   }
                 />
+                <div className="pw-form-grid">
+                  <Select
+                    label="Category"
+                    options={[
+                      "Personal",
+                      "Travel",
+                      "Learning",
+                      "Health",
+                      "Creative",
+                    ]}
+                    value={proposal.category || "Personal"}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, category: e.target.value })
+                    }
+                  />
+                  <Field
+                    label="Target date (optional)"
+                    type="date"
+                    value={proposal.date || ""}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, date: e.target.value })
+                    }
+                  />
+                </div>
                 <Field label="Milestones (one per line)">
                   <textarea
-                    rows="5"
-                    value={proposal.milestones.join("\n")}
+                    rows="4"
+                    value={(proposal.milestones || []).join("\n")}
                     onChange={(e) =>
                       setProposal({
                         ...proposal,
@@ -532,10 +1187,290 @@ export default function Assistant() {
                   />
                 </Field>
                 <small>
-                  Also creates one unscheduled, linked research task.
+                  Also creates one unscheduled, linked first-step task.
                 </small>
               </>
             )}
+
+            {proposal.type === "project" && (
+              <>
+                <Field
+                  label="Project title"
+                  value={proposal.title}
+                  onChange={(e) =>
+                    setProposal({ ...proposal, title: e.target.value })
+                  }
+                />
+                <Field
+                  label="Description"
+                  value={proposal.description || ""}
+                  onChange={(e) =>
+                    setProposal({ ...proposal, description: e.target.value })
+                  }
+                />
+                <Field label="Ordered steps (one per line)">
+                  <textarea
+                    rows="4"
+                    value={(proposal.steps || []).join("\n")}
+                    onChange={(e) =>
+                      setProposal({
+                        ...proposal,
+                        steps: e.target.value.split("\n"),
+                      })
+                    }
+                  />
+                </Field>
+              </>
+            )}
+
+            {proposal.type === "routine" && (
+              <>
+                <Field
+                  label="Routine title"
+                  value={proposal.title}
+                  onChange={(e) =>
+                    setProposal({ ...proposal, title: e.target.value })
+                  }
+                />
+                <Select
+                  label="Repeat"
+                  options={["Daily", "Weekdays", "Weekly"]}
+                  value={proposal.repeat || "Daily"}
+                  onChange={(e) =>
+                    setProposal({ ...proposal, repeat: e.target.value })
+                  }
+                />
+                <Field label="Steps (one per line)">
+                  <textarea
+                    rows="4"
+                    value={(proposal.steps || [])
+                      .map((s) => (typeof s === "string" ? s : s.title))
+                      .join("\n")}
+                    onChange={(e) =>
+                      setProposal({
+                        ...proposal,
+                        steps: e.target.value.split("\n").map((line) => ({
+                          title: line,
+                          minutes: 10,
+                        })),
+                      })
+                    }
+                  />
+                </Field>
+              </>
+            )}
+
+            {proposal.type === "document" && (
+              <>
+                <Field
+                  label="Document title"
+                  value={proposal.name || ""}
+                  onChange={(e) =>
+                    setProposal({ ...proposal, name: e.target.value })
+                  }
+                />
+                <div className="pw-form-grid">
+                  <Select
+                    label="Format"
+                    options={[
+                      { value: "note", label: "Personal Note (.note)" },
+                      { value: "md", label: "Markdown (.md)" },
+                      { value: "docx", label: "Word Document (.docx)" },
+                      { value: "txt", label: "Plain Text (.txt)" },
+                      { value: "csv", label: "CSV Table (.csv)" },
+                      { value: "json", label: "JSON (.json)" },
+                    ]}
+                    value={proposal.docType || "note"}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, docType: e.target.value })
+                    }
+                  />
+                  <Select
+                    label="Folder"
+                    options={
+                      data.folders?.length
+                        ? data.folders
+                        : ["Personal", "Projects", "Travel"]
+                    }
+                    value={proposal.folder || "Personal"}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, folder: e.target.value })
+                    }
+                  />
+                </div>
+                <Field label="Draft content">
+                  <textarea
+                    rows="5"
+                    value={proposal.content || ""}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, content: e.target.value })
+                    }
+                  />
+                </Field>
+              </>
+            )}
+
+            {proposal.type === "meal" && (
+              <>
+                <Field
+                  label="Food / Meal"
+                  value={proposal.food || ""}
+                  onChange={(e) =>
+                    setProposal({ ...proposal, food: e.target.value })
+                  }
+                />
+                <div className="pw-form-grid">
+                  <Select
+                    label="Meal type"
+                    options={["Breakfast", "Lunch", "Dinner", "Snack"]}
+                    value={proposal.mealType || "Lunch"}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, mealType: e.target.value })
+                    }
+                  />
+                  <Field
+                    label="Date"
+                    type="date"
+                    value={proposal.date || TODAY}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, date: e.target.value })
+                    }
+                  />
+                  <Field
+                    label="Calories (kcal)"
+                    type="number"
+                    min="0"
+                    value={proposal.calories ?? 0}
+                    onChange={(e) =>
+                      setProposal({
+                        ...proposal,
+                        calories: Number(e.target.value),
+                      })
+                    }
+                  />
+                  <Field
+                    label="Protein (g)"
+                    type="number"
+                    min="0"
+                    value={proposal.protein ?? 0}
+                    onChange={(e) =>
+                      setProposal({
+                        ...proposal,
+                        protein: Number(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+                <Field
+                  label="Portion"
+                  value={proposal.portion || "1 serving"}
+                  onChange={(e) =>
+                    setProposal({ ...proposal, portion: e.target.value })
+                  }
+                />
+              </>
+            )}
+
+            {proposal.type === "measurement" && (
+              <div className="pw-form-grid">
+                <Field
+                  label="Weight (kg)"
+                  type="number"
+                  step="0.1"
+                  value={proposal.weight ?? 70}
+                  onChange={(e) =>
+                    setProposal({
+                      ...proposal,
+                      weight: Number(e.target.value),
+                    })
+                  }
+                />
+                <Field
+                  label="Height (cm)"
+                  type="number"
+                  step="0.1"
+                  value={proposal.height ?? 170}
+                  onChange={(e) =>
+                    setProposal({
+                      ...proposal,
+                      height: Number(e.target.value),
+                    })
+                  }
+                />
+                <Field
+                  label="Date"
+                  type="date"
+                  value={proposal.date || TODAY}
+                  onChange={(e) =>
+                    setProposal({ ...proposal, date: e.target.value })
+                  }
+                />
+              </div>
+            )}
+
+            {proposal.type === "workout_preset" && (
+              <>
+                <Field
+                  label="Preset title"
+                  value={proposal.title || ""}
+                  onChange={(e) =>
+                    setProposal({ ...proposal, title: e.target.value })
+                  }
+                />
+                <div className="pw-form-grid">
+                  <Select
+                    label="Equipment"
+                    options={["No equipment", "Dumbbells", "Full gym"]}
+                    value={proposal.equipment || "No equipment"}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, equipment: e.target.value })
+                    }
+                  />
+                  <Field
+                    label="Minutes"
+                    type="number"
+                    min="5"
+                    max="180"
+                    value={proposal.duration || 25}
+                    onChange={(e) =>
+                      setProposal({
+                        ...proposal,
+                        duration: Number(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+                <Field label="Exercises (Name · Sets x Reps, one per line)">
+                  <textarea
+                    rows="4"
+                    value={(proposal.exercises || [])
+                      .map(
+                        (ex) => `${ex.name} - ${ex.sets || 3}x${ex.reps || "12"}`,
+                      )
+                      .join("\n")}
+                    onChange={(e) =>
+                      setProposal({
+                        ...proposal,
+                        exercises: e.target.value
+                          .split("\n")
+                          .filter(Boolean)
+                          .map((line) => {
+                            const [exName, sr] = line.split("-").map((s) => s.trim());
+                            const match = /(\d+)\s*x\s*(.+)/i.exec(sr || "");
+                            return {
+                              name: exName || "Exercise",
+                              sets: match ? Number(match[1]) : 3,
+                              reps: match ? match[2].trim() : "12",
+                              rest: 45,
+                            };
+                          }),
+                      })
+                    }
+                  />
+                </Field>
+              </>
+            )}
+
             {proposal.type === "workout" && (
               <Select
                 label="Saved preset"
@@ -549,12 +1484,13 @@ export default function Assistant() {
                         }))
                     : [{ value: "", label: "No presets yet (open presets)" }]
                 }
-                value={proposal.presetId}
+                value={proposal.presetId || ""}
                 onChange={(e) =>
                   setProposal({ ...proposal, presetId: e.target.value })
                 }
               />
             )}
+
             <p>Changes are persisted to your workspace after confirmation.</p>
             <div className="pw-row-wrap">
               <Button
@@ -574,64 +1510,83 @@ export default function Assistant() {
               <Button
                 kind="primary"
                 icon={Check}
-                disabled={proposal.type !== "workout" && !proposal.title.trim()}
+                disabled={isConfirmDisabled}
                 onClick={confirm}
               >
-                Confirm action
+                {confirming ? "Saving…" : "Confirm action"}
               </Button>
             </div>
           </div>
         )}
         {result && (
           <div className="pw-action-result">
-            <Check size={19} />
-            <strong>{result.title}</strong>
-            <div className="pw-row-wrap">
-              <Button
-                kind="text"
-                onClick={() => {
-                  navigate(result.path);
-                  if (window.innerWidth < 1000) setAssistant(null);
-                }}
-              >
-                Open <ArrowRight size={14} />
-              </Button>
-              <Button
-                kind="text"
-                icon={RotateCcw}
-                onClick={async () => {
-                  if (result.workout) {
-                    setActiveWorkout(null);
-                  } else if (
-                    result.proposalId &&
-                    serverConnected &&
-                    !data.settings.offline
-                  ) {
-                    try {
-                      const res = await api.undoAssistantAction(
-                        result.proposalId,
-                      );
-                      if (res.data?.workspace) {
-                        setData((prev) => ({ ...prev, ...res.data.workspace }));
+            <Mascot
+              path={
+                result.celebrate
+                  ? "duo/duo_celebration_01.png"
+                  : `${dog}/poses/${dog}_pose_success_01.png`
+              }
+              alt="Action saved"
+              style={{
+                width: "44px",
+                height: "44px",
+                objectFit: "contain",
+                borderRadius: "8px",
+                flexShrink: 0,
+              }}
+            />
+            <div style={{ flex: 1 }}>
+              <strong>{result.title}</strong>
+              <div className="pw-row-wrap">
+                <Button
+                  kind="text"
+                  onClick={() => {
+                    navigate(result.path);
+                    if (window.innerWidth < 1000) setAssistant(null);
+                  }}
+                >
+                  Open <ArrowRight size={14} />
+                </Button>
+                <Button
+                  kind="text"
+                  icon={RotateCcw}
+                  onClick={async () => {
+                    if (result.workout) {
+                      setActiveWorkout(null);
+                    } else if (
+                      result.proposalId &&
+                      serverConnected &&
+                      !data.settings.offline
+                    ) {
+                      try {
+                        const res = await api.undoAssistantAction(
+                          result.proposalId,
+                        );
+                        if (res.data?.workspace) {
+                          setData((prev) => ({
+                            ...prev,
+                            ...res.data.workspace,
+                          }));
+                        }
+                      } catch {
+                        undo();
                       }
-                    } catch {
+                    } else {
                       undo();
                     }
-                  } else {
-                    undo();
-                  }
-                  setResult(null);
-                  setMessages((m) => [
-                    ...m,
-                    {
-                      role: "assistant",
-                      text: "Undone. The change has been reversed.",
-                    },
-                  ]);
-                }}
-              >
-                Undo
-              </Button>
+                    setResult(null);
+                    setMessages((m) => [
+                      ...m,
+                      {
+                        role: "assistant",
+                        text: "Undone. The change has been reversed.",
+                      },
+                    ]);
+                  }}
+                >
+                  Undo
+                </Button>
+              </div>
             </div>
           </div>
         )}
@@ -746,7 +1701,7 @@ export default function Assistant() {
         </div>
         <small>
           {providers?.aiConfigured
-            ? `Powered by ${providers.aiProvider} (${providers.aiModel}) · Images & actions supported`
+            ? `Powered by ${providers.aiProvider} (${providers.aiModel}) · 11 workspace actions & vision`
             : "Deterministic companion · Actions require your confirmation"}
         </small>
       </form>
