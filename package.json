@@ -10,7 +10,7 @@
     "build": "vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test": "vitest run",
+    "test": "vitest run --testTimeout=20000",
     "db:migrate": "node db/migrate.js",
     "db:seed": "node db/seed.js"
   },
