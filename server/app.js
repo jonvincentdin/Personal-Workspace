@@ -88,6 +88,20 @@ export function createApp() {
   const app = express();
   app.disable("x-powered-by");
 
+  // Vercel rewrites every /api/v1/* request to one static function endpoint.
+  // Restore the original API route before Express matches its handlers.
+  app.use((req, _res, next) => {
+    if (process.env.VERCEL) {
+      const url = new URL(req.url || "/", "https://personal-workspace.invalid");
+      const route = url.searchParams.get("__api_route");
+      if (route) {
+        url.searchParams.delete("__api_route");
+        req.url = `/api/${route.replace(/^\/+/, "")}${url.search}`;
+      }
+    }
+    next();
+  });
+
   const allowedOrigins = new Set([
     process.env.FRONTEND_ORIGIN || "http://localhost:5173",
     "http://localhost:5173",

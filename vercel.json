@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    {
+      "source": "/api/v1/:route*",
+      "destination": "/api/internal-handler?__api_route=v1/:route*"
+    }
+  ]
+}
