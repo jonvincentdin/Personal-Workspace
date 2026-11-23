@@ -2,6 +2,40 @@ const DB_NAME = "pw-local-media-v1";
 const STORE_NAME = "handles";
 const OPFS_INDEX_KEY = "pw-opfs-videos-v1";
 const OPFS_DIR_NAME = "offline-videos";
+const OFFLINE_SUBS_KEY = "pw-offline-subtitles-v1";
+
+export function isSubtitleFile(file) {
+  if (!file) return false;
+  const name = String(file.name || file.original_name || "").toLowerCase();
+  const type = String(file.type || "").toLowerCase();
+  return (
+    ["srt", "vtt", "sub", "ass", "ssa"].includes(type) ||
+    /\.(srt|vtt|sub|ass|ssa)$/i.test(name)
+  );
+}
+
+export function getOfflineSubtitle(fileId) {
+  if (!fileId) return "";
+  try {
+    const raw = localStorage.getItem(OFFLINE_SUBS_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    return typeof map?.[fileId] === "string" ? map[fileId] : "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveOfflineSubtitle(fileId, content) {
+  if (!fileId || typeof content !== "string") return;
+  try {
+    const raw = localStorage.getItem(OFFLINE_SUBS_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    map[fileId] = content;
+    localStorage.setItem(OFFLINE_SUBS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
 
 const sessionBlobUrls = new Map();
 

@@ -32,6 +32,7 @@ import {
   Target,
   FileText,
   Utensils,
+  Download,
 } from "lucide-react";
 import "@fontsource/plus-jakarta-sans/500.css";
 import "@fontsource/plus-jakarta-sans/600.css";
@@ -61,7 +62,7 @@ import {
   PrivateVault,
 } from "./components/Utilities";
 import { emails, navigation, route, slug } from "./data/fixtures";
-import { Button, Icon, IconButton, Mascot, Modal } from "./components/ui";
+import { Button, Icon, IconButton, Mascot, Modal, Progress } from "./components/ui";
 import "./styles.css";
 
 class ErrorBoundary extends Component {
@@ -123,6 +124,9 @@ function Application() {
     syncState,
     pinConfigured,
     fetchServerWorkspace,
+    backgroundDownloads,
+    cancelBackgroundDownload,
+    dismissBackgroundDownload,
   } = useStore();
   const [reminderQueue, setReminderQueue] = useState([]);
   const startupPrompted = useRef(false);
@@ -847,6 +851,45 @@ function Application() {
               </NavLink>
             ))}
           </nav>
+          {(backgroundDownloads || []).length > 0 && (
+            <div className="pw-background-downloads-dock" role="status" aria-live="polite">
+              {backgroundDownloads.map((task) => (
+                <div key={task.id} className="pw-bg-download-card">
+                  <div className="pw-bg-download-header">
+                    <span className="pw-bg-download-title">
+                      <Download size={14} />
+                      <span>
+                        {task.status === "downloading"
+                          ? `Downloading offline: ${task.name}`
+                          : task.status === "completed"
+                            ? `Ready offline: ${task.name}`
+                            : `Download failed: ${task.name}`}
+                      </span>
+                    </span>
+                    <span className="pw-bg-download-pct">{task.progress}%</span>
+                    <IconButton
+                      label={task.status === "downloading" ? "Cancel download" : "Dismiss"}
+                      onClick={() =>
+                        task.status === "downloading"
+                          ? cancelBackgroundDownload(task.id)
+                          : dismissBackgroundDownload(task.id)
+                      }
+                    >
+                      <X size={13} />
+                    </IconButton>
+                  </div>
+                  {task.status === "downloading" && (
+                    <div className="pw-bg-download-meta">
+                      {task.currentName && task.type === "folder" ? (
+                        <small>{task.currentName} ({task.current}/{task.total})</small>
+                      ) : null}
+                      <Progress value={task.progress} />
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           {toast && (
             <div className="pw-toast" role="status">
               <Check size={18} />

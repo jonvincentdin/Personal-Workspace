@@ -3,6 +3,39 @@ const WINDOW_BYTES = 512 * 1024;
 const CACHED_WINDOWS = 12;
 
 export function videoByteRanges(url, signal, fetchBytes = fetch) {
+  if (typeof url === "string" && url.startsWith("blob:")) {
+    let pendingBlob;
+    function getBlob() {
+      pendingBlob ??= fetchBytes(url, { signal }).then((res) => {
+        if (!res.ok) throw new Error("Could not read offline video file.");
+        return res.blob();
+      });
+      return pendingBlob;
+    }
+    return {
+      async size() {
+        const blob = await getBlob();
+        return blob.size;
+      },
+      async read(start, length, into, readSignal) {
+        if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(length) ||
+            length < 0 || length > 32 * 1024 * 1024) {
+          throw new RangeError("The media reader requested an invalid byte range.");
+        }
+        readSignal?.throwIfAborted();
+        const blob = await getBlob();
+        if (start + length > blob.size) throw new RangeError("The media reader requested bytes past the end of the file.");
+        const slice = new Uint8Array(await blob.slice(start, start + length).arrayBuffer());
+        readSignal?.throwIfAborted();
+        if (into?.length >= length) {
+          into.set(slice, 0);
+          return into.subarray(0, length);
+        }
+        return slice;
+      },
+    };
+  }
+
   async function request(start, end) {
     const response = await fetchBytes(url, {
       headers: { Range: `bytes=${start}-${end - 1}` },

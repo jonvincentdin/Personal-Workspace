@@ -9,6 +9,13 @@ import {
 import { initialData, TODAY, uid } from "../data/fixtures";
 import { api } from "../lib/apiClient";
 import { computeBmi, computeWorkoutStreak } from "../lib/companionMoments";
+import {
+  subscribeToDownloads,
+  downloadFileInBackground,
+  downloadFolderInBackground,
+  cancelDownload,
+  dismissDownload,
+} from "../lib/backgroundDownloads";
 
 const Store = createContext(null);
 const KEY = "personal-workspace-v2-clean";
@@ -132,6 +139,11 @@ export function StoreProvider({ children }) {
   const [assistant, setAssistant] = useState(null);
   const [assistantDocs, setAssistantDocs] = useState([]);
   const [companionActivity, setCompanionActivity] = useState(null);
+  const [backgroundDownloads, setBackgroundDownloads] = useState([]);
+
+  useEffect(() => {
+    return subscribeToDownloads(setBackgroundDownloads);
+  }, []);
 
   const bringDocumentsToAssistant = useCallback((docIds, dog = "max") => {
     const incoming = Array.isArray(docIds) ? docIds : [docIds];
@@ -866,6 +878,11 @@ export function StoreProvider({ children }) {
         fetchServerWorkspace,
         mergeDriveImport,
         pushToServer,
+        backgroundDownloads,
+        startBackgroundFileDownload: downloadFileInBackground,
+        startBackgroundFolderDownload: downloadFolderInBackground,
+        cancelBackgroundDownload: cancelDownload,
+        dismissBackgroundDownload: dismissDownload,
       }}
     >
       {children}

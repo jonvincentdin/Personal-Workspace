@@ -69,6 +69,15 @@ describe("video byte ranges", () => {
     await expect(source.size()).rejects.toThrow("usable byte range");
     expect(cancel).toHaveBeenCalledOnce();
   });
+
+  it("reads byte ranges from offline OPFS blob URLs without HTTP 206", async () => {
+    const payload = new Uint8Array([10, 20, 30, 40, 50, 60]);
+    const fetchBytes = vi.fn().mockResolvedValue(new Response(payload, { status: 200 }));
+    const source = videoByteRanges("blob:https://personal-workspace.test/offline-mkv", new AbortController().signal, fetchBytes);
+    await expect(source.size()).resolves.toBe(6);
+    await expect(source.read(2, 3)).resolves.toEqual(Uint8Array.of(30, 40, 50));
+    expect(fetchBytes).toHaveBeenCalledOnce();
+  });
 });
 
 describe("embedded subtitle text", () => {

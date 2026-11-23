@@ -63,6 +63,8 @@ import {
   saveVideoToOpfs,
   removeOpfsVideo,
   isVideoSavedOffline,
+  isSubtitleFile,
+  getOfflineSubtitle,
   formatFileSize,
   formatTimestamp,
 } from "../lib/localMediaStore";
@@ -1909,17 +1911,22 @@ function VideoPlayer({
   driveConnected,
   notify,
   siblingFiles = [],
+  backgroundDownloads = [],
+  startBackgroundFileDownload,
+  cancelBackgroundDownload,
+  onSubtitleSaved,
 }) {
   const videoRef = useRef(null);
   const filePickerRef = useRef(null);
-  const downloadAbortRef = useRef(null);
   const [videoUrl, setVideoUrl] = useState(file.url || "");
   const [playbackMode, setPlaybackMode] = useState("native"); // native | iframe
   const [sourceKind, setSourceKind] = useState("loading"); // loading | opfs | local | server | drive | direct | iframe | needs-permission | missing
   const [savedOffline, setSavedOffline] = useState(() =>
     isVideoSavedOffline(file.id),
   );
-  const [downloading, setDownloading] = useState(null); // { pct, received, total } | null
+  const activeDownload = (backgroundDownloads || []).find(
+    (d) => d.type === "file" && d.fileId === file.id && d.status === "downloading",
+  );
   const [speed, setSpeed] = useState(1);
   const [currentTime, setCurrentTime] = useState(0);
   const [bookmarkNote, setBookmarkNote] = useState("");
@@ -1929,21 +1936,12 @@ function VideoPlayer({
 
   const externalSubtitles = useMemo(() => {
     return (siblingFiles || [])
-      .filter((f) => {
-        const name = (f.name || f.original_name || "").toLowerCase();
-        return (
-          f.content &&
-          (name.endsWith(".srt") ||
-            name.endsWith(".vtt") ||
-            name.endsWith(".sub") ||
-            name.endsWith(".ass") ||
-            name.endsWith(".ssa") ||
-            ["srt", "vtt", "sub", "ass", "ssa"].includes(f.type))
-        );
-      })
+      .filter((f) => isSubtitleFile(f))
       .map((f) => {
         try {
-          const vtt = srtToVtt(f.content);
+          const text = f.content || getOfflineSubtitle(f.id);
+          if (!text) return null;
+          const vtt = srtToVtt(text);
           const blob = new Blob([vtt], { type: "text/vtt" });
           const url = URL.createObjectURL(blob);
           return { id: f.id, name: f.name || "Subtitle", url };
@@ -2053,7 +2051,6 @@ function VideoPlayer({
     hydrateSource();
     return () => {
       active = false;
-      downloadAbortRef.current?.abort();
     };
   }, [
     file.id,
@@ -2078,26 +2075,33 @@ function VideoPlayer({
       );
       return;
     }
-    const ctrl = new AbortController();
-    downloadAbortRef.current = ctrl;
-    setDownloading({ pct: 1, received: 0, total: file.sizeBytes || 0 });
+    const siblingSubtitles = (siblingFiles || []).filter(isSubtitleFile);
+    notify(`Downloading “${file.name}” in background. You can navigate away anytime.`);
     try {
-      const saved = await saveVideoToOpfs(file.id, downloadableStreamUrl, {
-        mimeType: file.mimeType || "video/mp4",
-        name: file.name,
-        signal: ctrl.signal,
-        onProgress: (p) => setDownloading(p),
-      });
-      setVideoUrl(saved.url);
-      setPlaybackMode("native");
-      setSourceKind("opfs");
-      setSavedOffline(true);
-      setDownloading(null);
+      const saved = startBackgroundFileDownload
+        ? await startBackgroundFileDownload({
+            fileId: file.id,
+            name: file.name,
+            streamUrl: downloadableStreamUrl,
+            mimeType: file.mimeType || "video/mp4",
+            folderName: file.folder,
+            subtitles: siblingSubtitles,
+            onSubtitleSaved,
+          })
+        : await saveVideoToOpfs(file.id, downloadableStreamUrl, {
+            mimeType: file.mimeType || "video/mp4",
+            name: file.name,
+          });
+      if (saved?.url) {
+        setVideoUrl(saved.url);
+        setPlaybackMode("native");
+        setSourceKind("opfs");
+        setSavedOffline(true);
+      }
       notify(
-        `Saved “${file.name}” (${formatFileSize(saved.size)}) offline on this device. 0 KB added to Neon.`,
+        `Saved “${file.name}” (${formatFileSize(saved?.size || 0)}) offline on this device. 0 KB added to Neon.`,
       );
     } catch (err) {
-      setDownloading(null);
       if (err?.name !== "AbortError") {
         notify(err?.message || "Could not save video offline.");
       }
@@ -2445,17 +2449,17 @@ function VideoPlayer({
           {file.sizeBytes > 0 && <span>{formatFileSize(file.sizeBytes)}</span>}
         </div>
         <div className="pw-row-wrap">
-          {downloading ? (
+          {activeDownload ? (
             <>
               <Badge tone="brand">
-                Saving offline {downloading.pct}%
-                {downloading.received
-                  ? ` (${formatFileSize(downloading.received)})`
+                Saving offline {activeDownload.pct}%
+                {activeDownload.received
+                  ? ` (${formatFileSize(activeDownload.received)})`
                   : ""}
               </Badge>
               <Button
                 type="button"
-                onClick={() => downloadAbortRef.current?.abort()}
+                onClick={() => cancelBackgroundDownload?.(activeDownload.id)}
               >
                 Cancel
               </Button>
@@ -2540,6 +2544,9 @@ export default function Editors() {
     update,
     serverConnected,
     bringDocumentsToAssistant,
+    backgroundDownloads,
+    startBackgroundFileDownload,
+    cancelBackgroundDownload,
   } = useStore();
   const navigate = useNavigate();
   const file = data.files.find((f) => f.id === id && !f.deleted);
@@ -2902,6 +2909,10 @@ export default function Editors() {
           siblingFiles={data.files.filter(
             (f) => !f.deleted && f.folder === file.folder && f.id !== file.id,
           )}
+          backgroundDownloads={backgroundDownloads}
+          startBackgroundFileDownload={startBackgroundFileDownload}
+          cancelBackgroundDownload={cancelBackgroundDownload}
+          onSubtitleSaved={(subId, text) => update("files", subId, { content: text }, "")}
         />
       ) : (
         <ImageEditor
