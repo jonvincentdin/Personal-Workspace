@@ -320,6 +320,7 @@ export function StoreProvider({ children }) {
         lastSyncedAt,
         pendingSyncCount,
         providers,
+        setProviders,
         fetchServerWorkspace,
         pushToServer,
       }}
