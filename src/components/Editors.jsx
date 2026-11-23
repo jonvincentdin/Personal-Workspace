@@ -45,7 +45,6 @@ import {
   Sparkles,
   Film,
   Bookmark,
-  RotateCcw,
   FolderOpen,
   CloudDownload,
   HardDrive,
@@ -1913,7 +1912,6 @@ function VideoPlayer({
   const [downloading, setDownloading] = useState(null); // { pct, received, total } | null
   const [speed, setSpeed] = useState(1);
   const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
   const [bookmarkNote, setBookmarkNote] = useState("");
   const [embeddedTracks, setEmbeddedTracks] = useState(null);
   const [nativePlaybackError, setNativePlaybackError] = useState(null);
@@ -2196,22 +2194,196 @@ function VideoPlayer({
           e.target.value = "";
         }}
       />
-      <div className="pw-video-offline-banner">
-        <div className="pw-row-wrap">
-          <HardDrive size={16} />
-          <span>
-            {sourceKind === "opfs"
-              ? "Playing 100% offline from this device’s persistent storage · 0 KB in Neon"
-              : sourceKind === "drive"
-                ? "Streaming directly from Google Drive (PC can stay off) · 0 KB in Neon"
-                : sourceKind === "iframe"
-                  ? "Streaming via Google Drive player · Connect Google Drive in Settings to enable 1-click offline download"
-                  : sourceKind === "local"
-                    ? "Playing zero-copy from your local file · 0 KB in Neon"
-                    : sourceKind === "server"
-                      ? "Streaming from local disk storage · 0 KB in Neon"
-                      : "Video metadata synced in Neon (~0.5 KB)"}
-          </span>
+      <section className={`pw-video-watch${ready ? " is-ready" : ""}`} aria-label="Video playback">
+        <div className="pw-video-stage">
+          {ready && playbackMode === "iframe" ? (
+            <iframe
+              className="pw-video-iframe"
+              src={videoUrl}
+              title={file.name}
+              allow="autoplay; fullscreen"
+              allowFullScreen
+            />
+          ) : ready ? (
+            <video
+              key={videoUrl}
+              ref={videoRef}
+              className="pw-video-player"
+              src={videoUrl}
+              controls
+              playsInline
+              preload="metadata"
+              onError={(event) => setNativePlaybackError({
+                url: videoUrl,
+                code: event.currentTarget.error?.code,
+              })}
+              onLoadedMetadata={(e) => {
+                setNativePlaybackError(null);
+                const el = e.currentTarget;
+                el.playbackRate = speed;
+                if (!restoredRef.current && savedResume > 5 && savedResume < (el.duration || 0) - 5) {
+                  el.currentTime = savedResume;
+                  restoredRef.current = true;
+                }
+              }}
+              onTimeUpdate={(e) => {
+                const t = Math.floor(e.currentTarget.currentTime || 0);
+                setCurrentTime(t);
+                if (t % 5 === 0) {
+                  try {
+                    localStorage.setItem(`pw-video-pos-${file.id}`, String(t));
+                  } catch {
+                    // ignore storage errors
+                  }
+                }
+              }}
+              onPause={(e) => {
+                const t = Math.floor(e.currentTarget.currentTime || 0);
+                try {
+                  localStorage.setItem(`pw-video-pos-${file.id}`, String(t));
+                } catch {
+                  // ignore
+                }
+                if (t > 0 && Math.abs(t - Number(annotations.resumeSeconds || 0)) >= 5) {
+                  onAnnotate({ ...annotations, resumeSeconds: t });
+                }
+              }}
+            />
+          ) : (
+            <div className="pw-video-relink">
+              <Film size={36} />
+              <h3>
+                {sourceKind === "needs-permission"
+                  ? "Reconnect offline video file"
+                  : offline && (driveFileId || cloudUrl)
+                    ? "Not saved offline on this device yet"
+                    : "Select your local video file to play offline"}
+              </h3>
+              <p>
+                {sourceKind === "needs-permission"
+                  ? "Your browser asks for one-click read permission after a restart. Zero bytes are uploaded to Neon."
+                  : offline && (driveFileId || cloudUrl)
+                    ? "Reconnect to Wi-Fi once and click “Save offline on this device” so you can watch this movie with zero internet."
+                    : "This video stays on your device or Google Drive with zero Neon storage bloat. Locate an MP4 on this device to play immediately."}
+              </p>
+              <div className="pw-row-wrap">
+                {sourceKind === "needs-permission" && (
+                  <Button kind="primary" icon={FolderOpen} onClick={grantLocalAccess}>
+                    Grant read access &amp; play
+                  </Button>
+                )}
+                <Button
+                  kind={sourceKind === "needs-permission" ? "" : "primary"}
+                  icon={FolderOpen}
+                  onClick={relinkLocalFile}
+                >
+                  Locate local video
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {ready && playbackMode === "native" && (
+          <div className="pw-video-controls">
+            <div className="pw-video-skip" role="group" aria-label="Skip through video">
+              <Button type="button" aria-label="Back 10 seconds" onClick={() => skip(-10)}>-10s</Button>
+              <Button type="button" aria-label="Forward 10 seconds" onClick={() => skip(10)}>+10s</Button>
+            </div>
+            <Select
+              label="Speed"
+              value={String(speed)}
+              options={[0.75, 1, 1.25, 1.5, 2].map((rate) => ({ value: String(rate), label: `${rate}×` }))}
+              onChange={(event) => applySpeed(Number(event.target.value))}
+            />
+            {videoTracks?.subtitles?.options.some((track) => track.supported) && (
+              <Select
+                label="Subtitles"
+                value={String(videoTracks.subtitleIndex)}
+                options={[
+                  { value: "-1", label: "Off" },
+                  ...videoTracks.subtitles.options.filter((track) => track.supported)
+                    .map((track) => ({ value: String(track.index), label: track.label })),
+                ]}
+                onChange={(event) => {
+                  const subtitleIndex = Number(event.target.value);
+                  setEmbeddedTracks((current) => ({ ...current, subtitleIndex, subtitlesLoading: false, subtitleError: "" }));
+                  videoTracks.subtitles.select(subtitleIndex);
+                }}
+              />
+            )}
+            {audioControls && audioVolume && (
+              <div className="pw-video-volume" role="group" aria-label="Audio controls">
+                <IconButton
+                  type="button"
+                  label={audioVolume.muted ? "Unmute audio" : "Mute audio"}
+                  onClick={audioControls.toggleMute}
+                >
+                  {audioVolume.muted ? <VolumeX size={18} aria-hidden="true" /> : <Volume2 size={18} aria-hidden="true" />}
+                </IconButton>
+                <label>
+                  <span>Volume</span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    value={audioVolume.muted ? 0 : Math.round(audioVolume.level * 100)}
+                    onChange={(event) => audioControls.setVolume(Number(event.target.value) / 100)}
+                  />
+                </label>
+              </div>
+            )}
+            {videoTracks?.resumeAudio && ["needs-gesture", "error"].includes(videoTracks.audioStatus) && (
+              <Button type="button" onClick={videoTracks.resumeAudio}>
+                {videoTracks.audioStatus === "error" ? "Retry audio" : "Enable audio"}
+              </Button>
+            )}
+          </div>
+        )}
+
+        {ready && playbackMode === "native" && (
+          (videoError || !videoTracks?.audioScanned || videoTracks?.subtitleScanning || videoTracks?.subtitlesLoading || videoTracks?.trackError || videoTracks?.audioError || videoTracks?.subtitleError || videoTracks?.subtitles?.options.some((track) => !track.supported)) && (
+            <div className="pw-video-feedback">
+            {videoError && (
+              <p className="pw-error" role="alert">
+                {videoError.code === 4
+                  ? "This browser could not play the video format."
+                  : "The video stream stopped. Reload the video to try again."}
+              </p>
+            )}
+            {(!videoTracks?.audioScanned || videoTracks?.subtitleScanning) && (
+              <p className="pw-muted" role="status">Checking embedded audio and subtitles…</p>
+            )}
+            {videoTracks?.subtitlesLoading && <p className="pw-muted" role="status">Reading subtitles…</p>}
+            {videoTracks?.subtitleError && videoTracks.subtitles && videoTracks.subtitleIndex >= 0 && (
+              <Button type="button" onClick={() => videoTracks.subtitles.select(videoTracks.subtitleIndex)}>
+                Retry subtitles
+              </Button>
+            )}
+            {videoTracks?.subtitles?.options.some((track) => !track.supported) && (
+              <p className="pw-muted">Some embedded subtitle tracks use an unsupported format.</p>
+            )}
+            {(videoTracks?.trackError || videoTracks?.audioError || videoTracks?.subtitleError) && (
+              <p className="pw-muted" role="status">
+                {videoTracks.trackError || videoTracks.audioError || videoTracks.subtitleError}
+              </p>
+            )}
+            </div>
+          )
+        )}
+      </section>
+      <div className="pw-video-source">
+        <div className="pw-video-source-label">
+          <HardDrive size={16} aria-hidden="true" />
+          <span>{{
+            opfs: "Offline copy",
+            drive: "Google Drive",
+            iframe: "Google Drive preview",
+            local: "Device file",
+            server: "App Drive",
+            direct: "Online video",
+          }[sourceKind] || "Video source"}</span>
+          {file.sizeBytes > 0 && <span>{formatFileSize(file.sizeBytes)}</span>}
         </div>
         <div className="pw-row-wrap">
           {downloading ? (
@@ -2239,231 +2411,33 @@ function VideoPlayer({
           ) : supportsOpfs() && downloadableStreamUrl ? (
             <Button
               type="button"
-              kind="primary"
               icon={CloudDownload}
               onClick={saveForOfflinePlayback}
             >
-              Save offline on this device
+              Save offline
             </Button>
           ) : null}
+          {ready && playbackMode === "native" && (
+            <Button type="button" icon={FolderOpen} onClick={relinkLocalFile}>Relink file</Button>
+          )}
         </div>
       </div>
-
-      {ready && playbackMode === "native" && (
-        <div className="pw-row-wrap pw-video-tracks">
-          {videoError && (
-            <p className="pw-error" role="alert">
-              {videoError.code === 4
-                ? "This browser could not play the video format."
-                : "The video stream stopped. Reload the video to try again."}
-            </p>
-          )}
-          {(!videoTracks?.audioScanned || videoTracks?.subtitleScanning) && (
-            <p className="pw-muted" role="status">Checking embedded audio and subtitles…</p>
-          )}
-          {videoTracks?.subtitles?.options.some((track) => track.supported) && (
-            <Select
-              label="Subtitles"
-              value={String(videoTracks.subtitleIndex)}
-              options={[
-                { value: "-1", label: "Off" },
-                ...videoTracks.subtitles.options.filter((track) => track.supported)
-                  .map((track) => ({ value: String(track.index), label: track.label })),
-              ]}
-              onChange={(event) => {
-                const subtitleIndex = Number(event.target.value);
-                setEmbeddedTracks((current) => ({ ...current, subtitleIndex, subtitlesLoading: false, subtitleError: "" }));
-                videoTracks.subtitles.select(subtitleIndex);
-              }}
-            />
-          )}
-          {videoTracks?.subtitlesLoading && <p className="pw-muted" role="status">Reading subtitles…</p>}
-          {videoTracks?.subtitleError && videoTracks.subtitles && videoTracks.subtitleIndex >= 0 && (
-            <Button type="button" onClick={() => videoTracks.subtitles.select(videoTracks.subtitleIndex)}>
-              Retry subtitles
-            </Button>
-          )}
-          {videoTracks?.subtitles?.options.some((track) => !track.supported) && (
-            <p className="pw-muted">Some embedded subtitle tracks use an unsupported format.</p>
-          )}
-          {audioControls && audioVolume && (
-            <div className="pw-video-volume" role="group" aria-label="Audio controls">
-              <IconButton
-                type="button"
-                label={audioVolume.muted ? "Unmute audio" : "Mute audio"}
-                onClick={audioControls.toggleMute}
-              >
-                {audioVolume.muted ? <VolumeX size={18} aria-hidden="true" /> : <Volume2 size={18} aria-hidden="true" />}
-              </IconButton>
-              <label>
-                <span>Volume</span>
-                <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  value={audioVolume.muted ? 0 : Math.round(audioVolume.level * 100)}
-                  onChange={(event) => audioControls.setVolume(Number(event.target.value) / 100)}
-                />
-              </label>
-            </div>
-          )}
-          {videoTracks?.resumeAudio && ["needs-gesture", "error"].includes(videoTracks.audioStatus) && (
-            <Button type="button" onClick={videoTracks.resumeAudio}>
-              {videoTracks.audioStatus === "error" ? "Retry audio" : "Enable audio"}
-            </Button>
-          )}
-          {(videoTracks?.trackError || videoTracks?.audioError || videoTracks?.subtitleError) && (
-            <p className="pw-muted" role="status">
-              {videoTracks.trackError || videoTracks.audioError || videoTracks.subtitleError}
-            </p>
-          )}
-        </div>
-      )}
-
-      <div className="pw-video-stage">
-        {ready && playbackMode === "iframe" ? (
-          <iframe
-            className="pw-video-iframe"
-            src={videoUrl}
-            title={file.name}
-            allow="autoplay; fullscreen"
-            allowFullScreen
-          />
-        ) : ready ? (
-          <video
-            key={videoUrl}
-            ref={videoRef}
-            className="pw-video-player"
-            src={videoUrl}
-            controls
-            playsInline
-            preload="metadata"
-            onError={(event) => setNativePlaybackError({
-              url: videoUrl,
-              code: event.currentTarget.error?.code,
-            })}
-            onLoadedMetadata={(e) => {
-              setNativePlaybackError(null);
-              const el = e.currentTarget;
-              setDuration(el.duration || 0);
-              el.playbackRate = speed;
-              if (!restoredRef.current && savedResume > 5 && savedResume < (el.duration || 0) - 5) {
-                el.currentTime = savedResume;
-                restoredRef.current = true;
-              }
-            }}
-            onTimeUpdate={(e) => {
-              const t = Math.floor(e.currentTarget.currentTime || 0);
-              setCurrentTime(t);
-              if (t % 5 === 0) {
-                try {
-                  localStorage.setItem(`pw-video-pos-${file.id}`, String(t));
-                } catch {
-                  // ignore storage errors
-                }
-              }
-            }}
-            onPause={(e) => {
-              const t = Math.floor(e.currentTarget.currentTime || 0);
-              try {
-                localStorage.setItem(`pw-video-pos-${file.id}`, String(t));
-              } catch {
-                // ignore
-              }
-              if (t > 0 && Math.abs(t - Number(annotations.resumeSeconds || 0)) >= 5) {
-                onAnnotate({ ...annotations, resumeSeconds: t });
-              }
-            }}
-          />
-        ) : (
-          <div className="pw-video-relink">
-            <Film size={36} />
-            <h3>
-              {sourceKind === "needs-permission"
-                ? "Reconnect offline video file"
-                : offline && (driveFileId || cloudUrl)
-                  ? "Not saved offline on this device yet"
-                  : "Select your local video file to play offline"}
-            </h3>
-            <p>
-              {sourceKind === "needs-permission"
-                ? "Your browser asks for one-click read permission after a restart. Zero bytes are uploaded to Neon."
-                : offline && (driveFileId || cloudUrl)
-                  ? "Reconnect to Wi-Fi once and click “Save offline on this device” so you can watch this movie with zero internet."
-                  : "This video stays on your device or Google Drive with zero Neon storage bloat. Locate an MP4 on this device to play immediately."}
-            </p>
-            <div className="pw-row-wrap">
-              {sourceKind === "needs-permission" && (
-                <Button kind="primary" icon={FolderOpen} onClick={grantLocalAccess}>
-                  Grant read access &amp; play
-                </Button>
-              )}
-              <Button
-                kind={sourceKind === "needs-permission" ? "" : "primary"}
-                icon={FolderOpen}
-                onClick={relinkLocalFile}
-              >
-                Locate local video
-              </Button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {playbackMode === "native" && (
-        <div className="pw-video-bar">
-          <div className="pw-row-wrap">
-            <Button type="button" icon={RotateCcw} onClick={() => skip(-10)}>
-              -10s
-            </Button>
-            <Button type="button" onClick={() => skip(10)}>
-              +10s
-            </Button>
-            <span className="pw-video-time">
-              {formatTimestamp(currentTime)}
-              {duration > 0 ? ` / ${formatTimestamp(duration)}` : ""}
-              {file.sizeBytes ? ` · ${formatFileSize(file.sizeBytes)}` : ""}
-            </span>
-          </div>
-          <div className="pw-row-wrap">
-            <div className="pw-video-speeds" role="group" aria-label="Playback speed">
-              {[0.75, 1, 1.25, 1.5, 2].map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  className={speed === r ? "active" : ""}
-                  onClick={() => applySpeed(r)}
-                >
-                  {r}×
-                </button>
-              ))}
-            </div>
-            <Button type="button" icon={FolderOpen} onClick={relinkLocalFile}>
-              Relink file
-            </Button>
-          </div>
-        </div>
-      )}
 
       <section className="pw-video-bookmarks">
         <div className="pw-row-between">
-          <div>
-            <h3>Timestamped notes &amp; bookmarks</h3>
-            <p className="pw-muted">
-              Only these lightweight timestamps are saved in Neon — never the video file.
-            </p>
-          </div>
+          <h3>Bookmarks</h3>
           <Badge>{bookmarks.length} saved</Badge>
         </div>
         <form className="pw-video-bm-form" onSubmit={addBookmark}>
           <input
             type="text"
-            placeholder={`Add a note at ${formatTimestamp(currentTime)}…`}
+            aria-label="Bookmark note"
+            placeholder="Add a note"
             value={bookmarkNote}
             onChange={(e) => setBookmarkNote(e.target.value)}
             maxLength={180}
           />
-          <Button kind="primary" type="submit" icon={Bookmark}>
+          <Button type="submit" icon={Bookmark}>
             Bookmark {formatTimestamp(currentTime)}
           </Button>
         </form>
@@ -2671,8 +2645,51 @@ export default function Editors() {
     notify("Exported copy downloaded");
   }
 
+  const isVideo = file.type === "video";
+  const fileActions = (
+    <>
+        <Button kind="text" onClick={() => setHistory(true)}>
+          Version history ({file.versions?.length || 0})
+        </Button>
+        <Button kind="text" onClick={() => setConflict(true)}>
+          Compare versions
+        </Button>
+        <Button
+          kind="text"
+          className={isVideo ? "" : "pw-mobile-only"}
+          icon={Download}
+          onClick={exportFile}
+        >
+          Export copy
+        </Button>
+        <Button
+          kind="text"
+          icon={Copy}
+          onClick={() => {
+            const copy = {
+              ...file,
+              id: uid(),
+              name: file.name + " copy",
+              content: value,
+              annotations: activeAnnotations,
+              source: "App copy",
+              url: undefined,
+            };
+            commit(
+              "Document copied",
+              (d) => ({ ...d, files: [...d.files, copy] }),
+              "/workspace/editor/" + copy.id,
+            );
+            navigate("/workspace/editor/" + copy.id);
+          }}
+        >
+          Save a copy
+        </Button>
+    </>
+  );
+
   return (
-    <div className={`pw-editor ${focus ? "focus" : ""}`}>
+    <div className={`pw-editor${isVideo ? " pw-editor-video" : ""}${focus ? " focus" : ""}`}>
       <div className="pw-doc-tabs" role="group" aria-label="Open documents">
         {openDocs.map((docId) => {
           const doc = data.files.find((f) => f.id === docId);
@@ -2714,9 +2731,9 @@ export default function Editors() {
             <ArrowLeft size={19} />
           </IconButton>
           <div>
-            <h1>{file.name}</h1>
+            <h1 title={isVideo ? file.name : undefined}>{file.name}</h1>
             <p>
-              {file.type.toUpperCase()} · {file.source} ·{" "}
+              {isVideo ? "Video" : `${file.type.toUpperCase()} · ${file.source}`} ·{" "}
               {dirty
                 ? "Unsaved changes"
                 : serverConnected && !data.settings.offline
@@ -2727,26 +2744,43 @@ export default function Editors() {
           </div>
         </div>
         <div className="pw-row-wrap pw-editor-head-actions">
-          <IconButton
-            className="pw-desktop-only"
-            label="Focus editor"
-            onClick={() => setFocus(!focus)}
-          >
-            <Maximize2 size={18} />
-          </IconButton>
-          <Button
-            icon={Sparkles}
-            onClick={() => bringDocumentsToAssistant([file.id], "max")}
-          >
-            Max
-          </Button>
-          <Button
-            className="pw-desktop-only"
-            icon={Download}
-            onClick={exportFile}
-          >
-            Export copy
-          </Button>
+          {isVideo ? (
+            <details className="pw-video-file-options">
+              <summary className="pw-btn"><SlidersHorizontal size={16} aria-hidden="true" /> File options</summary>
+              <div className="pw-video-file-menu">
+                <Button kind="text" icon={Maximize2} onClick={() => setFocus(!focus)}>
+                  {focus ? "Exit focus mode" : "Focus editor"}
+                </Button>
+                <Button kind="text" icon={Sparkles} onClick={() => bringDocumentsToAssistant([file.id], "max")}>
+                  Ask Max
+                </Button>
+                {fileActions}
+              </div>
+            </details>
+          ) : (
+            <>
+              <IconButton
+                className="pw-desktop-only"
+                label="Focus editor"
+                onClick={() => setFocus(!focus)}
+              >
+                <Maximize2 size={18} />
+              </IconButton>
+              <Button
+                icon={Sparkles}
+                onClick={() => bringDocumentsToAssistant([file.id], "max")}
+              >
+                Max
+              </Button>
+              <Button
+                className="pw-desktop-only"
+                icon={Download}
+                onClick={exportFile}
+              >
+                Export copy
+              </Button>
+            </>
+          )}
           <Button
             kind="primary"
             icon={Save}
@@ -2757,45 +2791,7 @@ export default function Editors() {
           </Button>
         </div>
       </div>
-      <div className="pw-editor-secondary">
-        <Button kind="text" onClick={() => setHistory(true)}>
-          Version history ({file.versions?.length || 0})
-        </Button>
-        <Button kind="text" onClick={() => setConflict(true)}>
-          Compare versions
-        </Button>
-        <Button
-          kind="text"
-          className="pw-mobile-only"
-          icon={Download}
-          onClick={exportFile}
-        >
-          Export copy
-        </Button>
-        <Button
-          kind="text"
-          icon={Copy}
-          onClick={() => {
-            const copy = {
-              ...file,
-              id: uid(),
-              name: file.name + " copy",
-              content: value,
-              annotations: activeAnnotations,
-              source: "App copy",
-              url: undefined,
-            };
-            commit(
-              "Document copied",
-              (d) => ({ ...d, files: [...d.files, copy] }),
-              "/workspace/editor/" + copy.id,
-            );
-            navigate("/workspace/editor/" + copy.id);
-          }}
-        >
-          Save a copy
-        </Button>
-      </div>
+      {!isVideo && <div className="pw-editor-secondary">{fileActions}</div>}
       {file.type === "note" ? (
         <RichCanvas
           key={id}
