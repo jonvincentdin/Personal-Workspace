@@ -1006,31 +1006,61 @@ export async function fetchGoogleDriveFilesForUser(userId) {
   const json = await res.json();
   return (json.files || []).map((f) => {
     const mime = f.mimeType || "";
+    const lowerName = String(f.name || "").toLowerCase();
     const type =
-      mime.includes("spreadsheet") || f.name?.endsWith(".xlsx")
-        ? "xlsx"
-        : mime.includes("csv") || f.name?.endsWith(".csv")
-          ? "csv"
-          : mime.includes("pdf") || f.name?.endsWith(".pdf")
-            ? "pdf"
-            : mime.includes("image")
-              ? "image"
-              : mime.includes("json")
-                ? "json"
-                : mime.includes("markdown") || f.name?.endsWith(".md")
-                  ? "md"
-                  : mime.includes("plain") || f.name?.endsWith(".txt")
-                    ? "txt"
-                    : "docx";
+      mime.startsWith("video/") ||
+      /\.(mp4|webm|mov|m4v|mkv|ogv)$/.test(lowerName)
+        ? "video"
+        : mime.includes("spreadsheet") || lowerName.endsWith(".xlsx")
+          ? "xlsx"
+          : mime.includes("csv") || lowerName.endsWith(".csv")
+            ? "csv"
+            : mime.includes("pdf") || lowerName.endsWith(".pdf")
+              ? "pdf"
+              : mime.includes("image")
+                ? "image"
+                : mime.includes("json")
+                  ? "json"
+                  : mime.includes("markdown") || lowerName.endsWith(".md")
+                    ? "md"
+                    : mime.includes("plain") || lowerName.endsWith(".txt")
+                      ? "txt"
+                      : "docx";
     return {
       id: f.id,
       name: f.name,
       mimeType: mime,
       type,
+      sizeBytes: Number(f.size || 0),
       modified: f.modifiedTime ? f.modifiedTime.slice(0, 10) : "",
       webViewLink: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
     };
   });
+}
+
+export async function streamGoogleDriveFile(userId, driveFileId, rangeHeader) {
+  const auth = await getValidAccessToken(userId, "drive");
+  if (!auth?.accessToken) {
+    const err = new Error("Google Drive is not connected for this account.");
+    err.code = "DRIVE_NOT_CONNECTED";
+    err.status = 400;
+    throw err;
+  }
+  const headers = { Authorization: `Bearer ${auth.accessToken}` };
+  if (rangeHeader) {
+    headers.Range = rangeHeader;
+  }
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}?alt=media`,
+    { headers },
+  );
+  if (!res.ok && res.status !== 206) {
+    const err = new Error(`Google Drive stream failed (HTTP ${res.status}).`);
+    err.code = "DRIVE_STREAM_ERROR";
+    err.status = res.status;
+    throw err;
+  }
+  return res;
 }
 
 export async function sendPinResetEmail({

@@ -9764,6 +9764,36 @@ body {
   background: #000;
   display: block;
 }
+.pw-video-iframe {
+  width: 100%;
+  height: min(68dvh, 560px);
+  border: 0;
+  background: #000;
+  display: block;
+}
+.pw-video-offline-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--brand) 28%, var(--border));
+  background: color-mix(in srgb, var(--brand) 7%, var(--surface));
+  font-size: 13px;
+  color: var(--ink);
+}
+.pw-offline-movie-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--canvas);
+  margin-bottom: 12px;
+}
 .pw-video-relink {
   display: flex;
   flex-direction: column;
@@ -9891,5 +9921,249 @@ body {
   .pw-bottom-nav {
     user-select: none;
     -webkit-user-select: none;
+  }
+}
+
+/* ==========================================================================
+   Global Mobile Readability & Anti-Clutter Pass (All Pages <= 780px)
+   ========================================================================== */
+.pw-mobile-only,
+.pw-mobile-type-tag {
+  display: none;
+}
+
+@media (max-width: 780px) {
+  .pw-desktop-only {
+    display: none !important;
+  }
+  .pw-mobile-only {
+    display: inline-flex !important;
+  }
+  .pw-mobile-type-tag {
+    display: inline !important;
+    font-weight: 700;
+    color: var(--brand);
+  }
+
+  /* 1. Top Header: NEVER crush the page title to "A..." */
+  .pw-global-header {
+    padding: 0 12px 0 16px;
+    gap: 8px;
+  }
+  .pw-breadcrumb {
+    flex: 1;
+    min-width: 0;
+  }
+  .pw-breadcrumb > strong {
+    font-size: 19px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Max in bottom nav already shows check-in badge; Search is in menu + page bars */
+  .pw-global-utilities > .pw-pulse-pill,
+  .pw-global-utilities > .pw-mobile-search {
+    display: none !important;
+  }
+  .pw-global-utilities {
+    flex-shrink: 0;
+    gap: 4px;
+  }
+  .pw-global-utilities .pw-icon-btn,
+  .pw-mobile-menu-btn {
+    min-width: 40px;
+    width: 40px;
+    height: 40px;
+  }
+
+  /* 2. Page Header: clean full-width rhythm, no squished 2-col text */
+  .pw-page-title {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .pw-page-title > .pw-actions {
+    width: 100%;
+    display: flex;
+    gap: 8px;
+  }
+  .pw-page-title > .pw-actions > .pw-btn {
+    flex: 1;
+    justify-content: center;
+  }
+
+  /* 3. All Documents: compact 2-row toolbar + single horizontal folder strip */
+  .pw-docs-toolbar {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    margin: 0 0 12px;
+  }
+  .pw-docs-toolbar-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    width: 100%;
+  }
+  .pw-docs-toolbar-actions > .pw-btn {
+    width: 100%;
+    justify-content: center;
+  }
+  .pw-folder-strip {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 4px;
+    margin: 0 0 12px;
+  }
+  .pw-folder-strip::-webkit-scrollbar {
+    display: none;
+  }
+  .pw-folder-chip,
+  .pw-folder-chip-wrap {
+    flex-shrink: 0;
+  }
+
+  /* 4. Document rows: FULL readable titles (no "Study Guid..." clipping) */
+  .pw-file-row:not(.tile) {
+    padding: 14px 12px;
+    gap: 12px;
+    min-height: 70px;
+  }
+  .pw-file-row:not(.tile) > input[type="checkbox"],
+  .pw-file-row:not(.tile) > .pw-badge,
+  .pw-file-row:not(.tile) > .pw-file-date,
+  .pw-file-row:not(.tile) .pw-file-row-actions > .pw-icon-btn:first-child {
+    display: none !important;
+  }
+  .pw-file-row .pw-file-name {
+    flex: 1;
+    min-width: 0;
+  }
+  .pw-file-row .pw-file-name strong {
+    font-size: 15px;
+    line-height: 1.35;
+    white-space: normal;
+    word-break: break-word;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .pw-file-row .pw-file-name small {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 2px;
+  }
+
+  /* 5. Segments (Plan, Goals, Calendar, Notifications): never clip labels */
+  .pw-segments {
+    display: flex;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  .pw-segments::-webkit-scrollbar {
+    display: none;
+  }
+  .pw-segments button {
+    flex: 1 0 auto;
+    white-space: nowrap;
+    padding: 8px 12px;
+    font-size: 13px !important;
+  }
+
+  /* 6. Tasks rows: full readable titles, no horizontal crowding */
+  .pw-task-row {
+    padding: 14px 12px;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .pw-task-title {
+    flex: 1;
+    min-width: 0;
+  }
+  .pw-task-title strong {
+    white-space: normal;
+    line-height: 1.35;
+    font-size: 15px;
+  }
+  .pw-task-row > .pw-task-time {
+    display: none;
+  }
+  .pw-task-row > .pw-priority {
+    font-size: 12px !important;
+  }
+
+  /* 7. Calendar toolbar: cleaner compact header */
+  .pw-calendar-toolbar {
+    gap: 10px;
+  }
+  .pw-calendar-toolbar > .pw-row-wrap:first-child {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .pw-calendar-toolbar h2 {
+    font-size: 18px;
+  }
+
+  /* 8. Lifestyle Nutrition, Meals & Workouts: remove clutter */
+  .pw-toolbar > .pw-badge {
+    display: none;
+  }
+  .pw-meal-row {
+    flex-wrap: nowrap;
+    align-items: center;
+    padding: 12px 0;
+    gap: 10px;
+  }
+  .pw-meal-row > button:not(.pw-icon-btn) {
+    flex: 1;
+    min-width: 0;
+  }
+  .pw-meal-row > button:not(.pw-icon-btn) strong {
+    font-size: 15px;
+    white-space: normal;
+    line-height: 1.3;
+  }
+  .pw-meal-row > strong {
+    font-size: 14px !important;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .pw-workout-preset .pw-row-wrap .pw-btn.primary {
+    flex: 1;
+    justify-content: center;
+  }
+
+  /* 9. Editor top bar: clean Back + Title + Max + Save */
+  .pw-editor-heading {
+    padding: 14px 16px;
+    gap: 10px;
+  }
+  .pw-editor-head-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .pw-editor-head-actions > .pw-btn {
+    flex: 1;
+    justify-content: center;
+  }
+  .pw-video-offline-banner {
+    padding: 12px;
+    gap: 10px;
+  }
+  .pw-video-offline-banner > .pw-row-wrap:last-child {
+    width: 100%;
+  }
+  .pw-video-offline-banner > .pw-row-wrap:last-child > .pw-btn {
+    width: 100%;
+    justify-content: center;
   }
 }

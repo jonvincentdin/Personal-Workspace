@@ -13,6 +13,8 @@ import { computeBmi, computeWorkoutStreak } from "../lib/companionMoments";
 const Store = createContext(null);
 const KEY = "personal-workspace-v2-clean";
 const MUTE_KEY = "pw-muted-notifications";
+const PENDING_KEY = "pw-pending-sync-count";
+const LAST_SYNC_KEY = "pw-last-synced-at";
 
 function loadMutedPrefs() {
   try {
@@ -21,6 +23,75 @@ function loadMutedPrefs() {
   } catch {
     return null;
   }
+}
+
+function loadPendingCount() {
+  try {
+    const n = Number(localStorage.getItem(PENDING_KEY) || 0);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function loadLastSyncedAt() {
+  try {
+    return localStorage.getItem(LAST_SYNC_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+function mergeLocalAndServerWorkspace(localWs, serverWs) {
+  const mergeById = (localArr = [], serverArr = []) => {
+    const byId = new Map();
+    for (const item of serverArr || []) {
+      if (item?.id) byId.set(item.id, item);
+    }
+    for (const item of localArr || []) {
+      if (item?.id) {
+        byId.set(item.id, {
+          ...(byId.get(item.id) || {}),
+          ...item,
+          pending: false,
+        });
+      }
+    }
+    return Array.from(byId.values());
+  };
+  const folders = Array.from(
+    new Set([
+      "Personal",
+      "Projects",
+      "Travel",
+      ...(serverWs?.folders || []),
+      ...(localWs?.folders || []),
+    ]),
+  );
+  return {
+    ...structuredClone(initialData),
+    ...serverWs,
+    tasks: mergeById(localWs?.tasks, serverWs?.tasks),
+    goals: mergeById(localWs?.goals, serverWs?.goals),
+    projects: mergeById(localWs?.projects, serverWs?.projects),
+    routines: mergeById(localWs?.routines, serverWs?.routines),
+    instances: mergeById(localWs?.instances, serverWs?.instances),
+    automations: mergeById(localWs?.automations, serverWs?.automations),
+    runs: mergeById(localWs?.runs, serverWs?.runs),
+    files: mergeById(localWs?.files, serverWs?.files),
+    folders,
+    presets: mergeById(localWs?.presets, serverWs?.presets),
+    sessions: mergeById(localWs?.sessions, serverWs?.sessions),
+    meals: mergeById(localWs?.meals, serverWs?.meals),
+    measurements: mergeById(localWs?.measurements, serverWs?.measurements),
+    profile: { ...(serverWs?.profile || {}), ...(localWs?.profile || {}) },
+    settings: {
+      ...initialData.settings,
+      ...(serverWs?.settings || {}),
+      ...(localWs?.settings || {}),
+      offline: false,
+    },
+  };
 }
 
 function load() {
@@ -88,9 +159,14 @@ export function StoreProvider({ children }) {
   );
   const [pinVerified, setPinVerified] = useState(false);
   const [serverConnected, setServerConnected] = useState(false);
-  const [syncState, setSyncState] = useState("idle"); // idle | syncing | synced | pending | offline | error
-  const [lastSyncedAt, setLastSyncedAt] = useState(null);
-  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [networkOnline, setNetworkOnline] = useState(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true,
+  );
+  const [syncState, setSyncState] = useState(() =>
+    loadPendingCount() > 0 ? "pending" : "idle",
+  ); // idle | syncing | synced | pending | offline | error
+  const [lastSyncedAt, setLastSyncedAt] = useState(loadLastSyncedAt);
+  const [pendingSyncCount, setPendingSyncCount] = useState(loadPendingCount);
   const [providers, setProviders] = useState({
     googleOAuthConfigured: false,
     notionOAuthConfigured: false,
@@ -102,13 +178,26 @@ export function StoreProvider({ children }) {
   const dataRef = useRef(data);
   const hydratedFromServerRef = useRef(false);
   const userMutatedRef = useRef(false);
-  const pendingSyncRef = useRef(0);
+  const pendingSyncRef = useRef(pendingSyncCount);
   useEffect(() => {
     dataRef.current = data;
   }, [data]);
   useEffect(() => {
     pendingSyncRef.current = pendingSyncCount;
+    try {
+      localStorage.setItem(PENDING_KEY, String(pendingSyncCount));
+    } catch {
+      // ignore
+    }
   }, [pendingSyncCount]);
+  useEffect(() => {
+    if (!lastSyncedAt) return;
+    try {
+      localStorage.setItem(LAST_SYNC_KEY, lastSyncedAt);
+    } catch {
+      // ignore
+    }
+  }, [lastSyncedAt]);
 
   const notify = useCallback((message, undo = false) => {
     const muted = dataRef.current?.settings?.mutedNotifications || {};
@@ -149,29 +238,57 @@ export function StoreProvider({ children }) {
         const wsRes = await api.getWorkspace();
         if (wsRes?.data) {
           const savedMutes = loadMutedPrefs();
+          const hasLocalPending = pendingSyncRef.current > 0;
+          const localOfflineFlag = Boolean(dataRef.current?.settings?.offline);
           const mergeWorkspace = (prev) => {
-            const merged = {
-              ...structuredClone(initialData),
-              ...prev,
-              ...wsRes.data,
-            };
-            merged.settings = {
+            const base = hasLocalPending
+              ? mergeLocalAndServerWorkspace(prev, wsRes.data)
+              : {
+                  ...structuredClone(initialData),
+                  ...prev,
+                  ...wsRes.data,
+                };
+            base.settings = {
               ...initialData.settings,
-              ...(merged.settings || {}),
+              ...(base.settings || {}),
+              offline: localOfflineFlag ? true : Boolean(base.settings?.offline),
               mutedNotifications: {
                 ...initialData.settings.mutedNotifications,
                 ...(prev?.settings?.mutedNotifications || {}),
                 ...(savedMutes || {}),
               },
             };
-            return merged;
+            return base;
           };
-          setData(mergeWorkspace);
-          dataRef.current = mergeWorkspace(dataRef.current);
+          const nextMerged = mergeWorkspace(dataRef.current);
+          setData(nextMerged);
+          dataRef.current = nextMerged;
           hydratedFromServerRef.current = true;
-          setSyncState("synced");
-          setLastSyncedAt(wsRes.meta?.syncedAt || new Date().toISOString());
-          setPendingSyncCount(0);
+
+          // If user queued offline edits before reconnecting, flush them to Neon right away
+          if (
+            hasLocalPending &&
+            !nextMerged.settings?.offline &&
+            nextMerged.settings?.syncEnabled
+          ) {
+            try {
+              const syncRes = await api.syncWorkspace(nextMerged, {
+                allowEmptyOverwrite: false,
+              });
+              if (syncRes?.data) {
+                const syncedAt = syncRes.meta?.syncedAt || new Date().toISOString();
+                setSyncState("synced");
+                setLastSyncedAt(syncedAt);
+                setPendingSyncCount(0);
+              }
+            } catch {
+              setSyncState("pending");
+            }
+          } else {
+            setSyncState(nextMerged.settings?.offline ? "offline" : "synced");
+            setLastSyncedAt(wsRes.meta?.syncedAt || new Date().toISOString());
+            if (!hasLocalPending) setPendingSyncCount(0);
+          }
         }
       } else {
         setAuthUser(null);
@@ -195,11 +312,6 @@ export function StoreProvider({ children }) {
 
   const pushToServer = useCallback(async (snapshot, force = false) => {
     const current = snapshot || dataRef.current;
-    // Never push an unhydrated local state (e.g. brand-new installed PWA) over shared Neon data
-    if (!hydratedFromServerRef.current) {
-      setSyncState("pending");
-      return false;
-    }
     if (!current.settings?.syncEnabled) {
       setSyncState("pending");
       return false;
@@ -212,31 +324,71 @@ export function StoreProvider({ children }) {
       setSyncState("pending");
       return false;
     }
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setNetworkOnline(false);
+      setSyncState("offline");
+      return false;
+    }
+    // Never push an unhydrated local state automatically; on explicit manual force-sync,
+    // reconnect session & merge with Neon first so zero cloud data is ever wiped.
+    let payloadToPush = {
+      ...current,
+      files: (current.files || []).map((f) => ({ ...f, pending: false })),
+    };
     try {
       setSyncState("syncing");
-      const res = await api.syncWorkspace(current, {
+      if (!hydratedFromServerRef.current) {
+        if (!force) {
+          setSyncState("pending");
+          return false;
+        }
+        let sessionRes = await api.getSession();
+        let s = sessionRes.data;
+        if (!s?.authenticated) {
+          const ownerRes = await api.ensureOwnerSession();
+          s = ownerRes.data;
+        }
+        if (!s?.authenticated) {
+          setServerConnected(false);
+          setSyncState("pending");
+          return false;
+        }
+        setAuthUser(s.user);
+        setServerConnected(true);
+        const wsRes = await api.getWorkspace();
+        if (wsRes?.data) {
+          payloadToPush =
+            pendingSyncRef.current > 0
+              ? mergeLocalAndServerWorkspace(payloadToPush, wsRes.data)
+              : { ...structuredClone(initialData), ...wsRes.data };
+          hydratedFromServerRef.current = true;
+        }
+      }
+      const res = await api.syncWorkspace(payloadToPush, {
         allowEmptyOverwrite:
           hydratedFromServerRef.current && userMutatedRef.current,
       });
       if (res?.data) {
-        if (res.meta?.preservedServerData) {
-          const savedMutes = loadMutedPrefs();
-          const restored = {
-            ...structuredClone(initialData),
-            ...res.data,
-            settings: {
-              ...initialData.settings,
-              ...(res.data.settings || {}),
-              mutedNotifications: {
-                ...initialData.settings.mutedNotifications,
-                ...(current.settings?.mutedNotifications || {}),
-                ...(savedMutes || {}),
-              },
+        const savedMutes = loadMutedPrefs();
+        const syncedData = {
+          ...structuredClone(initialData),
+          ...res.data,
+          files: (res.data.files || []).map((f) => {
+            const localMatch = (current.files || []).find((lf) => lf.id === f.id);
+            return localMatch?.url ? { ...f, url: localMatch.url } : f;
+          }),
+          settings: {
+            ...initialData.settings,
+            ...(res.data.settings || {}),
+            mutedNotifications: {
+              ...initialData.settings.mutedNotifications,
+              ...(current.settings?.mutedNotifications || {}),
+              ...(savedMutes || {}),
             },
-          };
-          setData(restored);
-          dataRef.current = restored;
-        }
+          },
+        };
+        setData(syncedData);
+        dataRef.current = syncedData;
         setServerConnected(true);
         setSyncState("synced");
         setLastSyncedAt(res.meta?.syncedAt || new Date().toISOString());
@@ -249,24 +401,40 @@ export function StoreProvider({ children }) {
     return false;
   }, []);
 
-  // Keep shared Neon database in sync across browser tabs and installed standalone app windows
+  // Keep shared Neon database in sync across browser tabs, standalone app windows, and online/offline transitions
   useEffect(() => {
-    const refreshSharedDb = () => {
+    const handleOffline = () => {
+      setNetworkOnline(false);
+      setSyncState("offline");
+    };
+    const refreshSharedDb = (isReconnect = false) => {
       if (document.visibilityState === "hidden") return;
-      if (dataRef.current?.settings?.offline) return;
-      if (pendingSyncRef.current > 0 && hydratedFromServerRef.current) {
-        pushToServer(dataRef.current, false);
+      const online = typeof navigator === "undefined" ? true : navigator.onLine;
+      setNetworkOnline(online);
+      if (!online) {
+        setSyncState("offline");
+        return;
+      }
+      const curSettings = dataRef.current?.settings;
+      if (curSettings?.offline) return;
+      if (isReconnect && curSettings?.reconnect === false) return;
+      if (pendingSyncRef.current > 0) {
+        pushToServer(dataRef.current, true);
         return;
       }
       fetchServerWorkspace();
     };
-    window.addEventListener("focus", refreshSharedDb);
-    window.addEventListener("online", refreshSharedDb);
-    document.addEventListener("visibilitychange", refreshSharedDb);
+    const onOnline = () => refreshSharedDb(true);
+    const onFocus = () => refreshSharedDb(false);
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
     return () => {
-      window.removeEventListener("focus", refreshSharedDb);
-      window.removeEventListener("online", refreshSharedDb);
-      document.removeEventListener("visibilitychange", refreshSharedDb);
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
     };
   }, [fetchServerWorkspace, pushToServer]);
 
@@ -274,7 +442,6 @@ export function StoreProvider({ children }) {
   useEffect(() => {
     const s = data.settings;
     if (
-      !serverConnected ||
       !s?.syncEnabled ||
       s?.offline ||
       s?.mode !== "Automatic" ||
@@ -284,22 +451,25 @@ export function StoreProvider({ children }) {
     }
     const intervalMs = Math.max(1, Number(s.interval || 10)) * 60_000;
     const id = setInterval(() => {
-      pushToServer(dataRef.current, false);
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      if (pendingSyncRef.current > 0) {
+        pushToServer(dataRef.current, true);
+      } else {
+        fetchServerWorkspace();
+      }
     }, intervalMs);
     return () => clearInterval(id);
   }, [
-    serverConnected,
     data.settings,
     pushToServer,
+    fetchServerWorkspace,
   ]);
 
   useEffect(() => {
     try {
       const serializable = {
         ...data,
-        files: data.files
-          .filter((f) => !f.temporary)
-          .map((f) => ({ ...f, url: undefined })),
+        files: data.files.map((f) => ({ ...f, url: undefined })),
         meals: data.meals.map((m) => ({ ...m, photo: undefined })),
         profile: { ...data.profile, avatar: undefined },
       };
@@ -655,6 +825,7 @@ export function StoreProvider({ children }) {
         setPinVerified,
         serverConnected,
         setServerConnected,
+        networkOnline,
         syncState,
         lastSyncedAt,
         pendingSyncCount,

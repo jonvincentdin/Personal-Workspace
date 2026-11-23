@@ -26,6 +26,11 @@ import { useStore } from "./Store";
 import { initialData, navigation, route, uid } from "../data/fixtures";
 import { api } from "../lib/apiClient";
 import {
+  listOpfsVideos,
+  removeOpfsVideo,
+  formatFileSize,
+} from "../lib/localMediaStore";
+import {
   Button,
   IconButton,
   Badge,
@@ -276,6 +281,7 @@ export function Settings({ onLock, onReplay }) {
     setData,
     setAssistant,
     serverConnected,
+    networkOnline,
     syncState,
     lastSyncedAt,
     pendingSyncCount,
@@ -286,6 +292,9 @@ export function Settings({ onLock, onReplay }) {
     setAuthUser,
     setServerConnected,
   } = useStore();
+  const [opfsVideos, setOpfsVideos] = useState(() =>
+    Object.values(listOpfsVideos()),
+  );
   const navigate = useNavigate();
   const location = useLocation();
   const [section, setSection] = useState(() =>
@@ -340,24 +349,69 @@ export function Settings({ onLock, onReplay }) {
 
   async function syncNow() {
     if (!settings.syncEnabled || settings.offline) return;
+    if (!networkOnline) {
+      notify("You are currently offline. Changes will sync automatically once internet returns.");
+      return;
+    }
     setSync(true);
-    const ok = await pushToServer(data, true);
+    let ok;
+    if (pendingSyncCount > 0) {
+      ok = await pushToServer(data, true);
+    } else {
+      const session = await fetchServerWorkspace();
+      ok = Boolean(session?.authenticated);
+      if (ok && data.files.some((f) => f.pending)) {
+        ok = await pushToServer(data, true);
+      }
+    }
     setSync(false);
     if (ok) {
-      notify("Workspace synced to Neon Postgres.");
-      commit(
-        "Workspace sync finished",
-        (d) => ({
-          ...d,
-          files: d.files.map((f) => ({ ...f, pending: false })),
-        }),
-        null,
-        { undo: false },
-      );
+      notify("Workspace synced with Neon Postgres.");
     } else {
       notify(
-        "Server sync unavailable (sign in to connect Neon cloud sync). Local changes remain saved on this device.",
+        "Server sync unavailable right now. Local changes remain safely queued on this device.",
       );
+    }
+  }
+
+  async function pullFromNeon() {
+    if (settings.offline || !networkOnline) {
+      notify("Turn off Offline mode and connect to internet to pull from Neon.");
+      return;
+    }
+    setSync(true);
+    const session = await fetchServerWorkspace();
+    setSync(false);
+    if (session?.authenticated) {
+      notify("Pulled latest workspace data from Neon Postgres.");
+    } else {
+      notify("Could not reach Neon server right now.");
+    }
+  }
+
+  function handleToggleOffline(nextOffline) {
+    const updated = {
+      ...data,
+      settings: { ...data.settings, offline: nextOffline },
+    };
+    commit(
+      nextOffline ? "Offline mode enabled" : "Offline mode turned off",
+      (d) => ({
+        ...d,
+        settings: { ...d.settings, offline: nextOffline },
+      }),
+      null,
+      { undo: false },
+    );
+    if (!nextOffline && settings.syncEnabled && settings.reconnect !== false) {
+      setTimeout(async () => {
+        if (pendingSyncCount > 0) {
+          const ok = await pushToServer(updated, true);
+          if (ok) notify("Reconnected and synced offline changes to Neon.");
+        } else {
+          await fetchServerWorkspace();
+        }
+      }, 50);
     }
   }
 
@@ -637,39 +691,51 @@ export function Settings({ onLock, onReplay }) {
               />
               <Toggle
                 label="Work offline"
-                description="Keep local editing available; pause server and provider connections."
+                description="Keep local editing and offline videos available; queue Neon changes until you reconnect."
                 checked={settings.offline}
-                onChange={(v) => setting("offline", v)}
+                onChange={handleToggleOffline}
               />
               <div className="pw-setting-row">
                 <div>
                   <strong>Sync status</strong>
                   <p>
-                    {pendingSyncCount} pending local changes
+                    {!networkOnline
+                      ? "No internet detected · "
+                      : ""}
+                    {pendingSyncCount} pending local{" "}
+                    {pendingSyncCount === 1 ? "change" : "changes"}
                     {lastSyncedAt
                       ? ` · Last synced ${new Date(lastSyncedAt).toLocaleTimeString()}`
                       : ""}
                   </p>
                 </div>
-                <Badge tone={syncState === "synced" ? "teal" : ""}>
-                  {settings.offline
+                <Badge tone={syncState === "synced" && networkOnline && !settings.offline ? "teal" : ""}>
+                  {settings.offline || !networkOnline
                     ? "Offline"
-                    : !serverConnected
-                      ? "Saved on device"
-                      : settings.mode === "Manual"
-                        ? "Manual sync"
-                        : syncState === "synced"
-                          ? "Saved to Neon"
-                          : "Sync pending"}
+                    : syncState === "syncing"
+                      ? "Syncing…"
+                      : !serverConnected
+                        ? "Saved on device"
+                        : pendingSyncCount > 0
+                          ? "Sync pending"
+                          : settings.mode === "Manual"
+                            ? "Manual sync"
+                            : "Saved to Neon"}
                 </Badge>
               </div>
               <div className="pw-row-wrap">
                 <Button
                   kind="primary"
-                  disabled={!settings.syncEnabled || settings.offline || sync}
+                  disabled={!settings.syncEnabled || settings.offline || !networkOnline || sync}
                   onClick={syncNow}
                 >
                   {sync ? "Syncing…" : "Sync now"}
+                </Button>
+                <Button
+                  disabled={settings.offline || !networkOnline || sync}
+                  onClick={pullFromNeon}
+                >
+                  Pull latest from Neon
                 </Button>
                 <Button onClick={() => setReset(true)}>
                   Reset sync defaults
@@ -1173,6 +1239,44 @@ export function Settings({ onLock, onReplay }) {
                   Export workspace data
                 </Button>
               </div>
+              <div className="pw-setting-row">
+                <div>
+                  <strong>Offline saved movies (this device)</strong>
+                  <p>
+                    {opfsVideos.length
+                      ? `${opfsVideos.length} ${opfsVideos.length === 1 ? "movie" : "movies"} saved locally · ${formatFileSize(opfsVideos.reduce((s, v) => s + Number(v.size || 0), 0))} on device · 0 KB in Neon`
+                      : "No movies downloaded for offline playback on this device yet."}
+                  </p>
+                </div>
+                <Button
+                  onClick={() => setOpfsVideos(Object.values(listOpfsVideos()))}
+                >
+                  Refresh
+                </Button>
+              </div>
+              {opfsVideos.length > 0 && (
+                <div className="pw-offline-movie-list">
+                  {opfsVideos.map((v) => (
+                    <div key={v.id} className="pw-setting-row">
+                      <div>
+                        <strong>{v.name || "Saved movie"}</strong>
+                        <p>
+                          {formatFileSize(v.size)} · Saved offline on this device
+                        </p>
+                      </div>
+                      <Button
+                        onClick={async () => {
+                          await removeOpfsVideo(v.id);
+                          setOpfsVideos(Object.values(listOpfsVideos()));
+                          notify("Removed offline copy from this device (cloud copy kept).");
+                        }}
+                      >
+                        Remove local copy
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
               <Button onClick={() => navigate("/workspace/trash")}>
                 Manage document trash
               </Button>

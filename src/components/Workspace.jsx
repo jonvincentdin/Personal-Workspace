@@ -32,6 +32,8 @@ import {
   rememberSessionMediaUrl,
   deleteLocalFileHandle,
   formatFileSize,
+  isVideoSavedOffline,
+  parseCloudVideoUrl,
 } from "../lib/localMediaStore";
 import {
   Button,
@@ -297,24 +299,35 @@ function GoogleDrive() {
               <Button
                 icon={Copy}
                 onClick={() => {
+                  const isVideo = f.type === "video";
                   const file = add(
                     "files",
                     {
                       name: f.name.replace(/\.[^.]+$/, ""),
                       originalName: f.name,
                       type: f.type,
-                      folder: "Personal",
-                      source: "Imported Google Drive copy",
-                      content:
-                        f.type === "xlsx"
+                      mimeType: f.mimeType || (isVideo ? "video/mp4" : "text/plain"),
+                      folder: isVideo ? "Movies" : "Personal",
+                      sizeBytes: Number(f.sizeBytes || 0),
+                      source: isVideo
+                        ? "Google Drive video · 0 KB in Neon"
+                        : "Imported Google Drive copy",
+                      content: isVideo
+                        ? ""
+                        : f.type === "xlsx"
                           ? JSON.stringify([
                               ["Imported from Google Drive", f.name],
                               ["Source ID", f.id],
                             ])
                           : `<h1>${f.name.replace(/[<>&]/g, "")}</h1><p>Imported copy from Google Drive.</p>`,
+                      annotations: isVideo
+                        ? { driveFileId: f.id, cloudUrl: f.webViewLink || "" }
+                        : {},
                       modified: TODAY,
                     },
-                    "File imported as a separate App Drive copy",
+                    isVideo
+                      ? "Google Drive video linked (0 KB video data in Neon)"
+                      : "File imported as a separate App Drive copy",
                     "/workspace/all-documents",
                   );
                   navigate("/workspace/editor/" + file.id);
@@ -389,6 +402,11 @@ export default function Workspace() {
   const [folderNew, setFolderNew] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [folderError, setFolderError] = useState("");
+  const [cloudVideoModal, setCloudVideoModal] = useState(false);
+  const [cloudVideoName, setCloudVideoName] = useState("");
+  const [cloudVideoUrl, setCloudVideoUrl] = useState("");
+  const [cloudVideoError, setCloudVideoError] = useState("");
+  const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const input = useRef(null);
   const activeFilterCount =
@@ -667,6 +685,51 @@ export default function Workspace() {
     }
   }
 
+  function handleAddCloudVideo(e) {
+    e.preventDefault();
+    const parsed = parseCloudVideoUrl(cloudVideoUrl);
+    if (!parsed) {
+      setCloudVideoError(
+        "Paste a valid Google Drive share link, Drive file ID, or direct MP4/WebM URL.",
+      );
+      return;
+    }
+    const titleText =
+      cloudVideoName.trim() ||
+      (parsed.provider === "google-drive"
+        ? "Google Drive Movie"
+        : "Cloud Video");
+    const targetFolder = folder === "All folders" ? "Personal" : folder;
+    const record = add(
+      "files",
+      {
+        name: titleText,
+        originalName: `${titleText}.mp4`,
+        type: "video",
+        mimeType: "video/mp4",
+        folder: targetFolder,
+        source:
+          parsed.provider === "google-drive"
+            ? "Google Drive video · 0 KB in Neon"
+            : "Cloud video stream · 0 KB in Neon",
+        content: "",
+        annotations: {
+          driveFileId: parsed.driveFileId || "",
+          cloudUrl: parsed.cloudUrl || "",
+          previewUrl: parsed.previewUrl || "",
+        },
+        modified: TODAY,
+      },
+      `Linked cloud movie “${titleText}”`,
+      "/workspace/all-documents",
+    );
+    setCloudVideoName("");
+    setCloudVideoUrl("");
+    setCloudVideoError("");
+    setCloudVideoModal(false);
+    navigate(`/workspace/editor/${record.id}`);
+  }
+
   function downloadSelection() {
     const bundle = {};
     for (const id of selected) {
@@ -722,27 +785,17 @@ export default function Workspace() {
             : "Local workspace library · Selected files are stored as local browser copies for your workspace."}
         </div>
       )}
-      <div className="pw-toolbar">
+      <div className="pw-toolbar pw-docs-toolbar">
         <SearchField
           value={query}
           onChange={setQuery}
           placeholder="Search documents…"
         />
-        <div className="pw-row-wrap">
+        <div className="pw-row-wrap pw-docs-toolbar-actions">
           {!trash && (
-            <>
-              <Button icon={Upload} onClick={() => input.current.click()}>
-                Import
-              </Button>
-              {supportsFileSystemAccess() && (
-                <Button icon={Film} onClick={linkOfflineLocalVideo}>
-                  Link local video
-                </Button>
-              )}
-              <Button icon={FolderPlus} onClick={openNewFolderModal}>
-                New folder
-              </Button>
-            </>
+            <Button icon={Upload} onClick={() => setImportMenuOpen(true)}>
+              Import / Media
+            </Button>
           )}
           <Button
             type="button"
@@ -753,6 +806,7 @@ export default function Workspace() {
             Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
           </Button>
           <IconButton
+            className="pw-desktop-only"
             label={grid ? "Switch to list" : "Switch to grid"}
             onClick={() => setGrid(!grid)}
           >
@@ -808,6 +862,14 @@ export default function Workspace() {
             onClick={() => setFavorites(!favorites)}
           >
             Favorites
+          </Button>
+          <Button
+            type="button"
+            className="pw-mobile-only"
+            icon={grid ? List : Grid2X2}
+            onClick={() => setGrid(!grid)}
+          >
+            {grid ? "List view" : "Grid view"}
           </Button>
         </div>
         <select
@@ -959,9 +1021,16 @@ export default function Workspace() {
               >
                 <strong>{f.name}</strong>
                 <small>
-                  {f.folder} ·{" "}
-                  {f.pending ? "Saved on device · pending sync" : f.source}
+                  <span className="pw-mobile-type-tag">
+                    {f.type.toUpperCase()} ·{" "}
+                  </span>
+                  {f.folder}
                   {f.sizeBytes ? ` · ${formatFileSize(f.sizeBytes)}` : ""}
+                  {f.type === "video" && isVideoSavedOffline(f.id)
+                    ? " · Offline ✓"
+                    : f.pending
+                      ? " · Pending sync"
+                      : ""}
                   {drafts[f.id] !== undefined ? " · Draft" : ""}
                 </small>
               </button>
@@ -1209,6 +1278,129 @@ export default function Workspace() {
             setSelected((s) => s.filter((id) => id !== confirm.id));
           }}
         />
+      )}
+      {importMenuOpen && (
+        <Modal
+          title="Import & organize"
+          onClose={() => setImportMenuOpen(false)}
+        >
+          <div className="pw-quick-grid">
+            <button
+              type="button"
+              className="pw-quick-card tone-workspace"
+              onClick={() => {
+                setImportMenuOpen(false);
+                input.current?.click();
+              }}
+            >
+              <span className="pw-quick-icon">
+                <Upload size={20} />
+              </span>
+              <span className="pw-quick-copy">
+                <strong>Import files</strong>
+                <small>Docs, PDFs, images, or MP4</small>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="pw-quick-card tone-plan"
+              onClick={() => {
+                setImportMenuOpen(false);
+                setCloudVideoName("");
+                setCloudVideoUrl("");
+                setCloudVideoError("");
+                setCloudVideoModal(true);
+              }}
+            >
+              <span className="pw-quick-icon">
+                <Cloud size={20} />
+              </span>
+              <span className="pw-quick-copy">
+                <strong>Cloud movie</strong>
+                <small>Google Drive or MP4 link</small>
+              </span>
+            </button>
+            {supportsFileSystemAccess() && (
+              <button
+                type="button"
+                className="pw-quick-card tone-lifestyle"
+                onClick={() => {
+                  setImportMenuOpen(false);
+                  linkOfflineLocalVideo();
+                }}
+              >
+                <span className="pw-quick-icon">
+                  <Film size={20} />
+                </span>
+                <span className="pw-quick-copy">
+                  <strong>Local video</strong>
+                  <small>Offline 0-copy from PC</small>
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="pw-quick-card tone-goals"
+              onClick={() => {
+                setImportMenuOpen(false);
+                openNewFolderModal();
+              }}
+            >
+              <span className="pw-quick-icon">
+                <FolderPlus size={20} />
+              </span>
+              <span className="pw-quick-copy">
+                <strong>New folder</strong>
+                <small>Group your documents</small>
+              </span>
+            </button>
+          </div>
+        </Modal>
+      )}
+      {cloudVideoModal && (
+        <Modal
+          title="Link cloud or Google Drive movie"
+          onClose={() => setCloudVideoModal(false)}
+        >
+          <form className="pw-form" onSubmit={handleAddCloudVideo}>
+            <p className="pw-muted">
+              Stream on your phone even when your PC is off — and save a copy
+              offline on your phone anytime. Neon stores only ~0.5 KB metadata.
+            </p>
+            <Field
+              label="Movie / video title"
+              value={cloudVideoName}
+              onChange={(e) => setCloudVideoName(e.target.value)}
+              placeholder="e.g. Interstellar (3h)"
+              required
+              autoFocus
+              maxLength={120}
+            />
+            <Field
+              label="Google Drive link or direct MP4 URL"
+              value={cloudVideoUrl}
+              onChange={(e) => {
+                setCloudVideoUrl(e.target.value);
+                if (cloudVideoError) setCloudVideoError("");
+              }}
+              placeholder="https://drive.google.com/file/d/.../view"
+              required
+            />
+            {cloudVideoError && (
+              <p className="pw-error" role="alert">
+                {cloudVideoError}
+              </p>
+            )}
+            <div className="pw-form-actions">
+              <Button type="button" onClick={() => setCloudVideoModal(false)}>
+                Cancel
+              </Button>
+              <Button kind="primary" type="submit" icon={Cloud}>
+                Link movie
+              </Button>
+            </div>
+          </form>
+        </Modal>
       )}
       {folderNew && (
         <Modal title="New folder" onClose={() => setFolderNew(false)}>

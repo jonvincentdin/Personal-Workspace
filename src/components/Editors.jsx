@@ -47,15 +47,21 @@ import {
   Bookmark,
   RotateCcw,
   FolderOpen,
+  CloudDownload,
+  HardDrive,
 } from "lucide-react";
 import { useStore } from "./Store";
 import { TODAY, uid } from "../data/fixtures";
 import {
   supportsFileSystemAccess,
+  supportsOpfs,
   pickLocalVideoHandle,
   saveLocalFileHandle,
   rememberSessionMediaUrl,
   resolveLocalVideoUrl,
+  saveVideoToOpfs,
+  removeOpfsVideo,
+  isVideoSavedOffline,
   formatFileSize,
   formatTimestamp,
 } from "../lib/localMediaStore";
@@ -1883,16 +1889,49 @@ function ImageEditor({ file, annotations = {}, onAnnotate }) {
   );
 }
 
-function VideoPlayer({ file, annotations = {}, onAnnotate, serverConnected, offline }) {
+function VideoPlayer({
+  file,
+  annotations = {},
+  onAnnotate,
+  serverConnected,
+  offline,
+  driveConnected,
+  notify,
+}) {
   const videoRef = useRef(null);
   const filePickerRef = useRef(null);
+  const downloadAbortRef = useRef(null);
   const [videoUrl, setVideoUrl] = useState(file.url || "");
-  const [status, setStatus] = useState("loading"); // loading | ready | needs-permission | missing
+  const [playbackMode, setPlaybackMode] = useState("native"); // native | iframe
+  const [sourceKind, setSourceKind] = useState("loading"); // loading | opfs | local | server | drive | direct | iframe | needs-permission | missing
+  const [savedOffline, setSavedOffline] = useState(() =>
+    isVideoSavedOffline(file.id),
+  );
+  const [downloading, setDownloading] = useState(null); // { pct, received, total } | null
   const [speed, setSpeed] = useState(1);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [bookmarkNote, setBookmarkNote] = useState("");
   const restoredRef = useRef(false);
+
+  const driveFileId = annotations?.driveFileId || "";
+  const cloudUrl = annotations?.cloudUrl || "";
+  const drivePreviewUrl =
+    annotations?.previewUrl ||
+    (driveFileId
+      ? `https://drive.google.com/file/d/${driveFileId}/preview`
+      : "");
+  const isDirectVideoUrl = Boolean(
+    cloudUrl && !/drive\.google\.com/i.test(cloudUrl),
+  );
+  const downloadableStreamUrl =
+    driveFileId && driveConnected && serverConnected && !offline
+      ? `/api/v1/drive/files/${driveFileId}/stream`
+      : file.storageKey && serverConnected && !offline
+        ? `/api/v1/files/${file.id}/stream`
+        : isDirectVideoUrl && !offline
+          ? cloudUrl
+          : "";
 
   const bookmarks = Array.isArray(annotations.bookmarks)
     ? annotations.bookmarks
@@ -1914,36 +1953,124 @@ function VideoPlayer({ file, annotations = {}, onAnnotate, serverConnected, offl
       if (!active) return;
       if (localRes.status === "ready") {
         setVideoUrl(localRes.url);
-        setStatus("ready");
+        setPlaybackMode("native");
+        setSourceKind(localRes.source === "opfs" ? "opfs" : "local");
+        setSavedOffline(isVideoSavedOffline(file.id));
         return;
       }
       if (file.url) {
         setVideoUrl(file.url);
-        setStatus("ready");
+        setPlaybackMode("native");
+        setSourceKind("local");
         return;
       }
       if (file.storageKey && serverConnected && !offline) {
         setVideoUrl(`/api/v1/files/${file.id}/stream`);
-        setStatus("ready");
+        setPlaybackMode("native");
+        setSourceKind("server");
+        return;
+      }
+      if (driveFileId && !offline) {
+        if (driveConnected && serverConnected) {
+          setVideoUrl(`/api/v1/drive/files/${driveFileId}/stream`);
+          setPlaybackMode("native");
+          setSourceKind("drive");
+          return;
+        }
+        setVideoUrl(drivePreviewUrl);
+        setPlaybackMode("iframe");
+        setSourceKind("iframe");
+        return;
+      }
+      if (isDirectVideoUrl && !offline) {
+        setVideoUrl(cloudUrl);
+        setPlaybackMode("native");
+        setSourceKind("direct");
         return;
       }
       if (localRes.status === "needs-permission") {
-        setStatus("needs-permission");
+        setSourceKind("needs-permission");
         return;
       }
-      setStatus("missing");
+      setSourceKind("missing");
     }
     hydrateSource();
     return () => {
       active = false;
+      downloadAbortRef.current?.abort();
     };
-  }, [file.id, file.url, file.storageKey, serverConnected, offline]);
+  }, [
+    file.id,
+    file.url,
+    file.storageKey,
+    serverConnected,
+    offline,
+    driveFileId,
+    driveConnected,
+    drivePreviewUrl,
+    cloudUrl,
+    isDirectVideoUrl,
+  ]);
+
+  async function saveForOfflinePlayback() {
+    if (!downloadableStreamUrl) {
+      notify(
+        driveFileId && !driveConnected
+          ? "Connect Google Drive in Settings → Connected Apps to download Drive movies for offline playback."
+          : "Connect to the internet first to download this movie to your device.",
+      );
+      return;
+    }
+    const ctrl = new AbortController();
+    downloadAbortRef.current = ctrl;
+    setDownloading({ pct: 1, received: 0, total: file.sizeBytes || 0 });
+    try {
+      const saved = await saveVideoToOpfs(file.id, downloadableStreamUrl, {
+        mimeType: file.mimeType || "video/mp4",
+        name: file.name,
+        signal: ctrl.signal,
+        onProgress: (p) => setDownloading(p),
+      });
+      setVideoUrl(saved.url);
+      setPlaybackMode("native");
+      setSourceKind("opfs");
+      setSavedOffline(true);
+      setDownloading(null);
+      notify(
+        `Saved “${file.name}” (${formatFileSize(saved.size)}) offline on this device. 0 KB added to Neon.`,
+      );
+    } catch (err) {
+      setDownloading(null);
+      if (err?.name !== "AbortError") {
+        notify(err?.message || "Could not save video offline.");
+      }
+    }
+  }
+
+  async function removeOfflineCopy() {
+    await removeOpfsVideo(file.id);
+    setSavedOffline(false);
+    if (downloadableStreamUrl) {
+      setVideoUrl(downloadableStreamUrl);
+      setPlaybackMode("native");
+      setSourceKind(driveFileId ? "drive" : file.storageKey ? "server" : "direct");
+    } else if (drivePreviewUrl && !offline) {
+      setVideoUrl(drivePreviewUrl);
+      setPlaybackMode("iframe");
+      setSourceKind("iframe");
+    } else {
+      setVideoUrl("");
+      setSourceKind("missing");
+    }
+    notify("Removed local offline copy from this device (cloud copy kept).");
+  }
 
   async function grantLocalAccess() {
     const res = await resolveLocalVideoUrl(file.id, true);
     if (res.status === "ready") {
       setVideoUrl(res.url);
-      setStatus("ready");
+      setPlaybackMode("native");
+      setSourceKind("local");
     } else {
       await relinkLocalFile();
     }
@@ -1958,7 +2085,8 @@ function VideoPlayer({ file, annotations = {}, onAnnotate, serverConnected, offl
         await saveLocalFileHandle(file.id, picked.handle);
         rememberSessionMediaUrl(file.id, url);
         setVideoUrl(url);
-        setStatus("ready");
+        setPlaybackMode("native");
+        setSourceKind("local");
         return;
       } catch (err) {
         if (err?.name === "AbortError") return;
@@ -2004,6 +2132,10 @@ function VideoPlayer({ file, annotations = {}, onAnnotate, serverConnected, offl
     el.play?.().catch(() => {});
   }
 
+  const ready =
+    Boolean(videoUrl) &&
+    !["loading", "needs-permission", "missing"].includes(sourceKind);
+
   return (
     <div className="pw-video-workspace">
       <input
@@ -2017,13 +2149,75 @@ function VideoPlayer({ file, annotations = {}, onAnnotate, serverConnected, offl
             const url = URL.createObjectURL(picked);
             rememberSessionMediaUrl(file.id, url);
             setVideoUrl(url);
-            setStatus("ready");
+            setPlaybackMode("native");
+            setSourceKind("local");
           }
           e.target.value = "";
         }}
       />
+      <div className="pw-video-offline-banner">
+        <div className="pw-row-wrap">
+          <HardDrive size={16} />
+          <span>
+            {sourceKind === "opfs"
+              ? "Playing 100% offline from this device’s persistent storage · 0 KB in Neon"
+              : sourceKind === "drive"
+                ? "Streaming directly from Google Drive (PC can stay off) · 0 KB in Neon"
+                : sourceKind === "iframe"
+                  ? "Streaming via Google Drive player · Connect Google Drive in Settings to enable 1-click offline download"
+                  : sourceKind === "local"
+                    ? "Playing zero-copy from your local file · 0 KB in Neon"
+                    : sourceKind === "server"
+                      ? "Streaming from local disk storage · 0 KB in Neon"
+                      : "Video metadata synced in Neon (~0.5 KB)"}
+          </span>
+        </div>
+        <div className="pw-row-wrap">
+          {downloading ? (
+            <>
+              <Badge tone="brand">
+                Saving offline {downloading.pct}%
+                {downloading.received
+                  ? ` (${formatFileSize(downloading.received)})`
+                  : ""}
+              </Badge>
+              <Button
+                type="button"
+                onClick={() => downloadAbortRef.current?.abort()}
+              >
+                Cancel
+              </Button>
+            </>
+          ) : savedOffline ? (
+            <>
+              <Badge tone="teal">Saved offline ✓</Badge>
+              <Button type="button" onClick={removeOfflineCopy}>
+                Remove local copy
+              </Button>
+            </>
+          ) : supportsOpfs() && downloadableStreamUrl ? (
+            <Button
+              type="button"
+              kind="primary"
+              icon={CloudDownload}
+              onClick={saveForOfflinePlayback}
+            >
+              Save offline on this device
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
       <div className="pw-video-stage">
-        {status === "ready" && videoUrl ? (
+        {ready && playbackMode === "iframe" ? (
+          <iframe
+            className="pw-video-iframe"
+            src={videoUrl}
+            title={file.name}
+            allow="autoplay; fullscreen"
+            allowFullScreen
+          />
+        ) : ready ? (
           <video
             ref={videoRef}
             className="pw-video-player"
@@ -2067,23 +2261,27 @@ function VideoPlayer({ file, annotations = {}, onAnnotate, serverConnected, offl
           <div className="pw-video-relink">
             <Film size={36} />
             <h3>
-              {status === "needs-permission"
+              {sourceKind === "needs-permission"
                 ? "Reconnect offline video file"
-                : "Select your local video file to play offline"}
+                : offline && (driveFileId || cloudUrl)
+                  ? "Not saved offline on this device yet"
+                  : "Select your local video file to play offline"}
             </h3>
             <p>
-              {status === "needs-permission"
+              {sourceKind === "needs-permission"
                 ? "Your browser asks for one-click read permission after a restart. Zero bytes are uploaded to Neon."
-                : "This video stays on your computer with zero database storage bloat. Pick the MP4 file on disk to resume playback."}
+                : offline && (driveFileId || cloudUrl)
+                  ? "Reconnect to Wi-Fi once and click “Save offline on this device” so you can watch this movie with zero internet."
+                  : "This video stays on your device or Google Drive with zero Neon storage bloat. Locate an MP4 on this device to play immediately."}
             </p>
             <div className="pw-row-wrap">
-              {status === "needs-permission" && (
+              {sourceKind === "needs-permission" && (
                 <Button kind="primary" icon={FolderOpen} onClick={grantLocalAccess}>
                   Grant read access &amp; play
                 </Button>
               )}
               <Button
-                kind={status === "needs-permission" ? "" : "primary"}
+                kind={sourceKind === "needs-permission" ? "" : "primary"}
                 icon={FolderOpen}
                 onClick={relinkLocalFile}
               >
@@ -2094,38 +2292,40 @@ function VideoPlayer({ file, annotations = {}, onAnnotate, serverConnected, offl
         )}
       </div>
 
-      <div className="pw-video-bar">
-        <div className="pw-row-wrap">
-          <Button type="button" icon={RotateCcw} onClick={() => skip(-10)}>
-            -10s
-          </Button>
-          <Button type="button" onClick={() => skip(10)}>
-            +10s
-          </Button>
-          <span className="pw-video-time">
-            {formatTimestamp(currentTime)}
-            {duration > 0 ? ` / ${formatTimestamp(duration)}` : ""}
-            {file.sizeBytes ? ` · ${formatFileSize(file.sizeBytes)}` : ""}
-          </span>
-        </div>
-        <div className="pw-row-wrap">
-          <div className="pw-video-speeds" role="group" aria-label="Playback speed">
-            {[0.75, 1, 1.25, 1.5, 2].map((r) => (
-              <button
-                key={r}
-                type="button"
-                className={speed === r ? "active" : ""}
-                onClick={() => applySpeed(r)}
-              >
-                {r}×
-              </button>
-            ))}
+      {playbackMode === "native" && (
+        <div className="pw-video-bar">
+          <div className="pw-row-wrap">
+            <Button type="button" icon={RotateCcw} onClick={() => skip(-10)}>
+              -10s
+            </Button>
+            <Button type="button" onClick={() => skip(10)}>
+              +10s
+            </Button>
+            <span className="pw-video-time">
+              {formatTimestamp(currentTime)}
+              {duration > 0 ? ` / ${formatTimestamp(duration)}` : ""}
+              {file.sizeBytes ? ` · ${formatFileSize(file.sizeBytes)}` : ""}
+            </span>
           </div>
-          <Button type="button" icon={FolderOpen} onClick={relinkLocalFile}>
-            Relink file
-          </Button>
+          <div className="pw-row-wrap">
+            <div className="pw-video-speeds" role="group" aria-label="Playback speed">
+              {[0.75, 1, 1.25, 1.5, 2].map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  className={speed === r ? "active" : ""}
+                  onClick={() => applySpeed(r)}
+                >
+                  {r}×
+                </button>
+              ))}
+            </div>
+            <Button type="button" icon={FolderOpen} onClick={relinkLocalFile}>
+              Relink file
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
 
       <section className="pw-video-bookmarks">
         <div className="pw-row-between">
@@ -2386,17 +2586,25 @@ export default function Editors() {
             </p>
           </div>
         </div>
-        <div className="pw-row-wrap">
-          <IconButton label="Focus editor" onClick={() => setFocus(!focus)}>
+        <div className="pw-row-wrap pw-editor-head-actions">
+          <IconButton
+            className="pw-desktop-only"
+            label="Focus editor"
+            onClick={() => setFocus(!focus)}
+          >
             <Maximize2 size={18} />
           </IconButton>
           <Button
             icon={Sparkles}
             onClick={() => bringDocumentsToAssistant([file.id], "max")}
           >
-            Bring to Max
+            Max
           </Button>
-          <Button icon={Download} onClick={exportFile}>
+          <Button
+            className="pw-desktop-only"
+            icon={Download}
+            onClick={exportFile}
+          >
             Export copy
           </Button>
           <Button
@@ -2415,6 +2623,14 @@ export default function Editors() {
         </Button>
         <Button kind="text" onClick={() => setConflict(true)}>
           Compare versions
+        </Button>
+        <Button
+          kind="text"
+          className="pw-mobile-only"
+          icon={Download}
+          onClick={exportFile}
+        >
+          Export copy
         </Button>
         <Button
           kind="text"
@@ -2484,6 +2700,8 @@ export default function Editors() {
           onAnnotate={changeAnnotations}
           serverConnected={serverConnected}
           offline={data.settings.offline}
+          driveConnected={Boolean(data.connections?.drive)}
+          notify={notify}
         />
       ) : (
         <ImageEditor

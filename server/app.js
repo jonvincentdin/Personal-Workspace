@@ -39,7 +39,9 @@ import {
   sendPinResetEmail,
   fetchGmailMessagesForUser,
   fetchGoogleDriveFilesForUser,
+  streamGoogleDriveFile,
 } from "./googleIntegration.js";
+import { Readable } from "node:stream";
 import {
   retrieveDocumentContext,
   buildDeterministicRagAnswer,
@@ -4090,6 +4092,59 @@ function buildWorkspaceTableQuery(text, ctx) {
       return sendError(res, 500, "DRIVE_FETCH_ERROR", err.message);
     }
   });
+
+  app.get(
+    "/api/v1/drive/files/:driveFileId/stream",
+    requireAuth,
+    async (req, res) => {
+      try {
+        const driveId = String(req.params.driveFileId || "").trim();
+        if (!driveId || !/^[a-zA-Z0-9_-]{8,128}$/.test(driveId)) {
+          return sendError(
+            res,
+            400,
+            "INVALID_DRIVE_ID",
+            "Invalid Google Drive file ID.",
+          );
+        }
+        const upstream = await streamGoogleDriveFile(
+          req.userId,
+          driveId,
+          req.headers.range,
+        );
+        res.status(upstream.status);
+        res.setHeader(
+          "Content-Type",
+          upstream.headers.get("content-type") || "video/mp4",
+        );
+        res.setHeader(
+          "Accept-Ranges",
+          upstream.headers.get("accept-ranges") || "bytes",
+        );
+        const contentLength = upstream.headers.get("content-length");
+        if (contentLength) res.setHeader("Content-Length", contentLength);
+        const contentRange = upstream.headers.get("content-range");
+        if (contentRange) res.setHeader("Content-Range", contentRange);
+        res.setHeader("Cache-Control", "private, max-age=3600");
+
+        if (!upstream.body) return res.end();
+        const nodeStream = Readable.fromWeb(upstream.body);
+        nodeStream.on("error", () => {
+          if (!res.headersSent) res.status(502);
+          res.end();
+        });
+        req.on("close", () => nodeStream.destroy());
+        return nodeStream.pipe(res);
+      } catch (err) {
+        return sendError(
+          res,
+          err.status || 502,
+          err.code || "DRIVE_STREAM_ERROR",
+          err.message || "Could not stream file from Google Drive.",
+        );
+      }
+    },
+  );
 
   return app;
 }

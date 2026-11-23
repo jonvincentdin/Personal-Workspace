@@ -9,6 +9,7 @@ import { runSeed } from "../db/seed.js";
 import { query } from "../db/pool.js";
 import { initialData, emails } from "../src/data/fixtures.js";
 import { evaluateFormula, parseWorkbook } from "../src/components/Editors.jsx";
+import { parseCloudVideoUrl } from "../src/lib/localMediaStore.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = createApp();
@@ -618,4 +619,33 @@ describe("Personal Workspace — Neon Postgres API, Security, Isolation & Editor
     expect(after.status).toBe(200);
     expect(after.body.data.files.length).toBe(before.body.data.files.length);
   }, 20000);
+
+  it("parses Google Drive / direct cloud video links and validates Drive stream route", async () => {
+    const parsedDrive = parseCloudVideoUrl(
+      "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view?usp=sharing",
+    );
+    expect(parsedDrive).toMatchObject({
+      provider: "google-drive",
+      driveFileId: "1AbCdEfGhIjKlMnOpQrStUvWxYz",
+      previewUrl:
+        "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/preview",
+    });
+
+    const parsedDirect = parseCloudVideoUrl("https://example.com/movie.mp4");
+    expect(parsedDirect).toMatchObject({
+      provider: "direct",
+      driveFileId: null,
+      cloudUrl: "https://example.com/movie.mp4",
+    });
+
+    const invalidIdRes = await jonAgent.get("/api/v1/drive/files/bad!/stream");
+    expect(invalidIdRes.status).toBe(400);
+    expect(invalidIdRes.body.error.code).toBe("INVALID_DRIVE_ID");
+
+    const notConnRes = await jonAgent.get(
+      "/api/v1/drive/files/1AbCdEfGhIjKlMnOpQrStUvWxYz/stream",
+    );
+    expect(notConnRes.status).toBe(400);
+    expect(notConnRes.body.error.code).toBe("DRIVE_NOT_CONNECTED");
+  }, 15000);
 });

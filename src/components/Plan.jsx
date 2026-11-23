@@ -596,6 +596,7 @@ export function TaskRow({ task, onOpen }) {
         </strong>
         <span>
           {task.project}
+          {task.time ? ` · ${task.time}` : ""}
           {task.repeat !== "Never" && ` · ${task.repeat}`}
         </span>
       </button>
@@ -609,7 +610,11 @@ export function TaskRow({ task, onOpen }) {
           {task.priority}
         </span>
       )}
-      <IconButton label={`Edit ${task.title}`} onClick={() => onOpen(task)}>
+      <IconButton
+        className="pw-desktop-only"
+        label={`Edit ${task.title}`}
+        onClick={() => onOpen(task)}
+      >
         <MoreHorizontal size={18} />
       </IconButton>
     </div>
