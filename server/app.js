@@ -33,6 +33,7 @@ import {
   verifyGoogleOAuthState,
   exchangeGoogleCodeForTokens,
   isDriveAccountKey,
+  isGoogleEntryId,
   resolveDriveAuthorization,
   saveAiCredentialsToEnv,
   getAiConfig,
@@ -42,6 +43,7 @@ import {
   fetchGoogleDriveFilesForUser,
   streamGoogleDriveFile,
 } from "./googleIntegration.js";
+import { copyGoogleDriveItem } from "./driveImport.js";
 import { Readable } from "node:stream";
 import {
   retrieveDocumentContext,
@@ -1454,7 +1456,7 @@ export function createApp() {
         }
       }
 
-      await syncWorkspaceSnapshot(req.userId, snapshot);
+      await syncWorkspaceSnapshot(req.userId, snapshot, req.body?.knownLibrary);
       const updated = await getWorkspaceState(req.userId);
       return res.json({
         data: updated,
@@ -2143,7 +2145,7 @@ export function createApp() {
       [
         id,
         req.userId,
-        req.body?.folder || "Personal",
+        req.body?.folder ?? "Personal",
         name,
         req.body?.originalName || name,
         type,
@@ -2164,7 +2166,7 @@ export function createApp() {
   app.post("/api/v1/files/upload-stream", requireAuth, async (req, res) => {
     const decodeHeader = (key, fallback = "") => {
       const raw = req.headers[key];
-      if (!raw || typeof raw !== "string") return fallback;
+      if (typeof raw !== "string") return fallback;
       try {
         return decodeURIComponent(raw).trim();
       } catch {
@@ -4069,12 +4071,18 @@ function buildWorkspaceTableQuery(text, ctx) {
   // Live Google Drive Files
   app.get("/api/v1/drive/files", requireAuth, async (req, res) => {
     const account = req.query.account;
+    const folder = req.query.folder ?? "root";
+    const pageToken = req.query.pageToken;
     if (account !== undefined && !isDriveAccountKey(account)) {
       return sendError(res, 400, "INVALID_DRIVE_ACCOUNT", "Select a valid Google Drive account.");
     }
+    if (!isGoogleEntryId(folder) || (pageToken !== undefined &&
+        (typeof pageToken !== "string" || pageToken.length > 4096))) {
+      return sendError(res, 400, "INVALID_DRIVE_FOLDER", "Select a valid Google Drive folder.");
+    }
     try {
-      const files = await fetchGoogleDriveFilesForUser(req.userId, account);
-      return res.json({ data: files });
+      const page = await fetchGoogleDriveFilesForUser(req.userId, account, { folder, pageToken });
+      return res.json({ data: page.entries, meta: { path: page.path, nextPageToken: page.nextPageToken } });
     } catch (err) {
       if (err.code === "DRIVE_NOT_CONNECTED") {
         return sendError(res, 403, err.code, err.message);
@@ -4084,6 +4092,23 @@ function buildWorkspaceTableQuery(text, ctx) {
       }
       return sendError(
         res, 502, "DRIVE_FETCH_ERROR", "Google Drive files could not be loaded.",
+      );
+    }
+  });
+
+  app.post("/api/v1/drive/import", requireAuth, async (req, res) => {
+    const { account, id, requestId } = req.body || {};
+    if (!isDriveAccountKey(account) || !isGoogleEntryId(id) || id === "root" ||
+        typeof requestId !== "string" || !/^[0-9a-f-]{36}$/i.test(requestId)) {
+      return sendError(res, 400, "INVALID_DRIVE_IMPORT", "Select a valid Drive item to copy.");
+    }
+    try {
+      return res.json({ data: await copyGoogleDriveItem(req.userId, account, id, requestId) });
+    } catch (err) {
+      return sendError(
+        res, err.status || (err.code === "DRIVE_NOT_CONNECTED" ? 403 : 502),
+        err.code?.startsWith("DRIVE_") ? err.code : "DRIVE_IMPORT_FAILED",
+        err.code?.startsWith("DRIVE_") ? err.message : "The Drive item could not be copied. Try again.",
       );
     }
   });

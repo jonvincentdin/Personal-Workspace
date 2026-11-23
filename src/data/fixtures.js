@@ -12,8 +12,6 @@ export const navigation = {
   ],
   workspace: [
     "All Documents",
-    "Recent Documents",
-    "Open Documents",
     "App Drive",
     "Google Drive",
     "Trash",

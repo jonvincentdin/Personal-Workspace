@@ -125,7 +125,7 @@ export function mapFileRow(r) {
     originalName: r.original_name || r.name,
     type: r.type,
     mimeType: r.mime_type || "text/plain",
-    folder: r.folder_name || "Personal",
+    folder: r.folder_name ?? "Personal",
     source: r.source || "App copy",
     content: r.content || "",
     storageKey: r.storage_key || null,
@@ -454,8 +454,13 @@ export async function getWorkspaceState(userId) {
   };
 }
 
-export async function syncWorkspaceSnapshot(userId, snapshot) {
+export async function syncWorkspaceSnapshot(userId, snapshot, knownLibrary) {
   return withTransaction(async (client) => {
+    const knownFolders = Array.isArray(knownLibrary?.folders) ? knownLibrary.folders : [];
+    const knownFiles = Array.isArray(knownLibrary?.files) ? knownLibrary.files : [];
+    if (Array.isArray(snapshot.folders) || Array.isArray(snapshot.files)) {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [userId]);
+    }
     if (snapshot.profile) {
       const p = snapshot.profile;
       await client.query(
@@ -815,22 +820,20 @@ export async function syncWorkspaceSnapshot(userId, snapshot) {
         await client.query(
           `UPDATE folders
            SET deleted_at = NOW()
-           WHERE user_id = $1 AND deleted_at IS NULL AND NOT (name = ANY($2::text[]))`,
-          [userId, cleanFolders],
+           WHERE user_id = $1 AND deleted_at IS NULL AND NOT (name = ANY($2::text[]))
+             AND (source <> 'google-drive-import' OR name = ANY($3::text[]))`,
+          [userId, cleanFolders, knownFolders],
         );
       }
     }
 
     if (Array.isArray(snapshot.files)) {
       const keepFileIds = snapshot.files.map((f) => f.id);
-      if (keepFileIds.length) {
-        await client.query(
-          "DELETE FROM files WHERE user_id = $1 AND NOT (id = ANY($2::text[]))",
-          [userId, keepFileIds],
-        );
-      } else {
-        await client.query("DELETE FROM files WHERE user_id = $1", [userId]);
-      }
+      await client.query(
+        `DELETE FROM files WHERE user_id = $1 AND NOT (id = ANY($2::text[]))
+           AND (NOT starts_with(id, 'drive-import-') OR id = ANY($3::text[]))`,
+        [userId, keepFileIds, knownFiles],
+      );
       for (const f of snapshot.files) {
         await client.query(
           `INSERT INTO files (
@@ -852,7 +855,7 @@ export async function syncWorkspaceSnapshot(userId, snapshot) {
           [
             f.id,
             userId,
-            f.folder || "Personal",
+            f.folder ?? "Personal",
             f.name,
             f.originalName || f.name,
             f.type,

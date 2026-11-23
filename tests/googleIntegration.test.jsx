@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../server/app.js";
-import { query } from "../db/pool.js";
+import { collectDriveImport, copyGoogleDriveItem } from "../server/driveImport.js";
+import { query, withTransaction } from "../db/pool.js";
 import { encryptVaultValue } from "../server/crypto.js";
 import {
   createGoogleAuthUrl,
@@ -34,6 +35,7 @@ describe("Google OAuth deployment configuration", () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     query.mockReset();
+    withTransaction.mockReset();
   });
 
   function driveAuthUrl() {
@@ -129,6 +131,101 @@ describe("Google OAuth deployment configuration", () => {
     expect(query).toHaveBeenCalledTimes(1);
     expect(query.mock.calls[0][1]).toEqual(["owner", "drive:MjAy"]);
   });
+
+  it("lists direct folder children with a breadcrumb and forwards pagination", async () => {
+    query.mockResolvedValueOnce({
+      rowCount: 1,
+      rows: [{
+        token_encrypted: encryptVaultValue(JSON.stringify({ access_token: "test-token" })),
+        expires_at: new Date(Date.now() + 3_600_000),
+      }],
+    });
+    const folderMime = "application/vnd.google-apps.folder";
+    const fetchDrive = vi.fn(async (url) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname.endsWith("/files")) {
+        expect(searchParams.get("q")).toBe("'reports' in parents and trashed = false");
+        return Response.json({ nextPageToken: "more", files: [
+          { id: "documents", name: "Documents", mimeType: folderMime },
+          { id: "notes", name: "Notes.md", mimeType: "text/markdown" },
+        ] });
+      }
+      return Response.json(pathname.endsWith("/reports")
+        ? { id: "reports", name: "Reports", mimeType: folderMime, parents: ["driveRoot"] }
+        : { id: "driveRoot", name: "My Drive", mimeType: folderMime });
+    });
+    vi.stubGlobal("fetch", fetchDrive);
+    const page = await fetchGoogleDriveFilesForUser("owner", "drive", { folder: "reports" });
+    expect(page.path).toEqual([{ id: "reports", name: "Reports" }]);
+    expect(page.entries.map(({ type }) => type)).toEqual(["folder", "md"]);
+    expect(page.nextPageToken).toBe("more");
+  });
+
+  it("saves a folder tree and its file records under one owner transaction", async () => {
+    query.mockResolvedValue({
+      rowCount: 1,
+      rows: [{
+        token_encrypted: encryptVaultValue(JSON.stringify({ access_token: "test-token" })),
+        expires_at: new Date(Date.now() + 3_600_000),
+      }],
+    });
+    const folderMime = "application/vnd.google-apps.folder";
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      const { pathname, searchParams } = new URL(url);
+      if (searchParams.get("alt") === "media") return new Response("Complete report");
+      if (!pathname.endsWith("/files")) return Response.json({ id: "reports", name: "Reports", mimeType: folderMime });
+      return Response.json({ files: searchParams.get("q").includes("'reports'") ? [
+        { id: "archive", name: "Archive", mimeType: folderMime },
+        { id: "readme", name: "Readme.txt", mimeType: "text/plain" },
+        { id: "recording", name: "Recording.mkv", mimeType: "video/matroska", size: "4000000000" },
+      ] : [] });
+    }));
+
+    const folderRows = [];
+    const fileRows = [];
+    const client = { query: vi.fn(async (sql, values) => {
+      expect(values.includes("owner")).toBe(true);
+      if (sql.startsWith("SELECT name FROM folders") && sql.includes("UNION")) return { rows: [{ name: "Reports" }] };
+      if (sql.startsWith("INSERT INTO folders")) folderRows.push({ name: values[2] });
+      if (sql.startsWith("INSERT INTO files")) {
+        const [id, , folder, name, original, type, mime, source, content, size, annotations] = values;
+        fileRows.push({ id, folder_name: folder, name, original_name: original, type, mime_type: mime, source, content, size_bytes: size, annotations: JSON.parse(annotations) });
+      }
+      if (sql.startsWith("SELECT * FROM files")) return { rows: fileRows };
+      if (sql.startsWith("SELECT name FROM folders") && sql.includes("starts_with")) return { rows: folderRows };
+      return { rows: [], rowCount: 0 };
+    }) };
+    withTransaction.mockImplementation((work) => work(client));
+    const saved = await copyGoogleDriveItem("owner", "drive", "reports", "b31e9c85-9f61-4bbd-bfcc-8be82fee89e0");
+    expect(withTransaction).toHaveBeenCalledTimes(1);
+    expect(client.query.mock.calls[0][0]).toContain("pg_advisory_xact_lock");
+    expect(saved.folder).toBe("Reports (2)");
+    expect(saved.folders).toEqual(["Reports (2)", "Reports (2)/Archive"]);
+    expect(saved.files).toMatchObject([
+      { name: "Readme", content: "Complete report", source: "Google Drive text copy" },
+      { type: "video", sizeBytes: 4_000_000_000, annotations: { driveFileId: "recording", driveAccountKey: "drive" } },
+    ]);
+  });
+});
+
+it("copies nested and empty folders, preserves text, and keeps large video linked", async () => {
+  const root = { id: "rootFolder", name: "Reports", type: "folder" };
+  const empty = { id: "empty", name: "Empty", type: "folder" };
+  const text = { id: "text", name: "Report.txt", type: "txt", mimeType: "text/plain", canDownload: true, sizeBytes: 7 };
+  const video = { id: "video", name: "Presentation.mkv", type: "video", sizeBytes: 5_000_000_000 };
+  const list = vi.fn(async (id, token) => {
+    if (id === empty.id) return { entries: [] };
+    return token ? { entries: [video] } : { entries: [empty, text], nextPageToken: "page2" };
+  });
+  const bytes = vi.fn(async () => new Response("Summary"));
+  const plan = await collectDriveImport({ item: async () => root, list, bytes }, root.id);
+  expect(plan.folders).toEqual([[], ["Empty"]]);
+  expect(plan.files.map(({ item, path, content }) => ({ id: item.id, path, content }))).toEqual([
+    { id: text.id, path: [], content: "Summary" },
+    { id: video.id, path: [], content: null },
+  ]);
+  expect(list).toHaveBeenCalledWith(root.id, "page2");
+  expect(bytes).toHaveBeenCalledExactlyOnceWith(text.id);
 });
 
 function render(path, configured = false, driveAccounts = []) {

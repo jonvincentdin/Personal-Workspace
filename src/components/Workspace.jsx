@@ -18,8 +18,9 @@ import {
   SlidersHorizontal,
   Sparkles,
   FolderPlus,
-  X,
   Film,
+  ChevronRight,
+  FolderOpen,
 } from "lucide-react";
 import { zipSync, strToU8 } from "fflate";
 import { useStore } from "./Store";
@@ -55,7 +56,7 @@ export function NewDocument({ onClose, defaultFolder = "Personal" }) {
   const navigate = useNavigate();
   const [type, setType] = useState(null);
   const [name, setName] = useState("");
-  const [folder, setFolder] = useState(defaultFolder || "Personal");
+  const [folder, setFolder] = useState(defaultFolder);
   const [template, setTemplate] = useState("Blank");
   const selected = formats.find((f) => f.type === type);
   const folderOptions = Array.from(
@@ -155,7 +156,7 @@ export function NewDocument({ onClose, defaultFolder = "Personal" }) {
           <div className="pw-form-grid">
             <Select
               label="Folder"
-              options={folderOptions}
+              options={defaultFolder === "" ? [{ value: "", label: "App Drive" }, ...folderOptions] : folderOptions}
               value={folder}
               onChange={(e) => setFolder(e.target.value)}
             />
@@ -185,22 +186,53 @@ export function NewDocument({ onClose, defaultFolder = "Personal" }) {
   );
 }
 
+function DriveFolderPath({ rootLabel, path, onOpen, children }) {
+  return (
+    <nav className="pw-drive-path" aria-label="Folder path">
+      <button type="button" className="pw-drive-crumb" aria-current={!path.length ? "location" : undefined} onClick={() => onOpen("")}>
+        <FolderOpen size={15} aria-hidden="true" />
+        {rootLabel}
+      </button>
+      {path.map(({ id, name }, index) => (
+        <span key={id} className="pw-drive-crumb-seg">
+          <ChevronRight size={14} aria-hidden="true" />
+          <button type="button" className="pw-drive-crumb" aria-current={index === path.length - 1 ? "location" : undefined} onClick={() => onOpen(id)}>
+            {name}
+          </button>
+        </span>
+      ))}
+      {children}
+    </nav>
+  );
+}
+
 function GoogleDrive() {
-  const { data, setData, add, notify, providers, serverConnected } = useStore();
+  const { data, setData, mergeDriveImport, notify, providers, serverConnected } = useStore();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [driveResult, setDriveResult] = useState(null);
   const [pending, setPending] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [copyDialog, setCopyDialog] = useState(null);
+  const [copying, setCopying] = useState(false);
+  const [copyError, setCopyError] = useState("");
+  const [copyResult, setCopyResult] = useState(null);
+  const [morePending, setMorePending] = useState(false);
+  const [filter, setFilter] = useState("");
   const accounts = data.driveAccounts || [];
   const account = accounts.find(({ key }) => key === params.get("account")) || accounts[0];
   const accountKey = account?.key;
+  const folderId = params.get("folder") || "root";
   const canUseDrive = serverConnected && !data.settings.offline;
   const canLoad = canUseDrive && Boolean(accountKey);
-  const result = driveResult?.accountKey === accountKey && driveResult?.retry === retry
+  const result = driveResult?.accountKey === accountKey && driveResult?.folderId === folderId && driveResult?.retry === retry
     ? driveResult
     : null;
-  const driveFiles = result?.files || [];
+  const driveFiles = (result?.files || []).filter((file) =>
+    file.name.toLowerCase().includes(filter.trim().toLowerCase()),
+  );
+  const folders = driveFiles.filter((file) => file.type === "folder");
+  const files = driveFiles.filter((file) => file.type !== "folder");
   const needsReconnect = result?.code === "DRIVE_NOT_CONNECTED";
   const oauthFailed = params.has("oauth_error");
 
@@ -208,13 +240,17 @@ function GoogleDrive() {
     if (!canLoad) return;
     let active = true;
     api
-      .getDriveFiles(accountKey)
+      .getDriveFiles(accountKey, folderId)
       .then((res) => {
-        if (active) setDriveResult({ accountKey, retry, files: res.data || [] });
+        if (active) setDriveResult({
+          accountKey, folderId, retry, files: res.data || [],
+          path: res.meta?.path || [], nextPageToken: res.meta?.nextPageToken,
+        });
       })
       .catch((err) => {
         if (active) setDriveResult({
           accountKey,
+          folderId,
           retry,
           code: err.code || "DRIVE_FETCH_ERROR",
           message: err.status ? err.message : "Google Drive files could not be loaded. Try again.",
@@ -223,7 +259,57 @@ function GoogleDrive() {
     return () => {
       active = false;
     };
-  }, [canLoad, accountKey, retry]);
+  }, [canLoad, accountKey, folderId, retry]);
+
+  function openFolder(id) {
+    setFilter("");
+    setParams(id ? { account: accountKey, folder: id } : { account: accountKey });
+  }
+
+  function prepareCopy(item) {
+    setCopyError("");
+    setCopyResult(null);
+    setCopyDialog({ item, account: accountKey, requestId: crypto.randomUUID() });
+  }
+
+  async function copyItem() {
+    setCopying(true);
+    setCopyError("");
+    try {
+      const { data: saved } = await api.copyDriveItem({
+        account: copyDialog.account,
+        id: copyDialog.item.id,
+        requestId: copyDialog.requestId,
+      });
+      if (!Array.isArray(saved?.files) || !Array.isArray(saved.folders)) {
+        throw new Error("The server did not confirm the copy.");
+      }
+      mergeDriveImport(saved);
+      notify(copyDialog.item.type === "folder" ? "Folder added to App Drive" : "File added to App Drive");
+      setCopyResult({ name: copyDialog.item.name, folder: saved.folder });
+      setCopyDialog(null);
+    } catch (error) {
+      setCopyError(error.message);
+    } finally {
+      setCopying(false);
+    }
+  }
+
+  async function loadMore() {
+    setMorePending(true);
+    try {
+      const page = await api.getDriveFiles(accountKey, folderId, result.nextPageToken);
+      setDriveResult((current) => current === result ? {
+        ...current,
+        files: [...new Map([...current.files, ...page.data].map((file) => [file.id, file])).values()],
+        nextPageToken: page.meta?.nextPageToken,
+      } : current);
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setMorePending(false);
+    }
+  }
 
   async function connect(reconnectAccount) {
     setPending(true);
@@ -293,7 +379,10 @@ function GoogleDrive() {
               label: email || label || "Google Drive",
             }))}
             value={accountKey}
-            onChange={(event) => setParams({ account: event.target.value })}
+            onChange={(event) => {
+              setFilter("");
+              setParams({ account: event.target.value });
+            }}
           />
           {needsReconnect && providers.googleOAuthConfigured && (
             <Button
@@ -329,83 +418,94 @@ function GoogleDrive() {
           unavailable.
         </div>
       )}
-      {canLoad && driveFiles.length > 0 ? (
-        <div className="pw-list-surface">
-          {driveFiles.map((f) => (
-            <div className="pw-file-row" key={f.id}>
-              <span className={`pw-file-icon ${f.type}`}>
-                <FileText size={20} />
-              </span>
-              <div className="pw-file-name">
-                <strong>{f.name}</strong>
-                <small>
-                  Google Drive original · read-only · {f.modified || "Recent"}
-                </small>
-              </div>
-              <Badge>{f.type.toUpperCase()}</Badge>
-              <Button
-                icon={Copy}
-                onClick={() => {
-                  const isVideo = f.type === "video";
-                  const file = add(
-                    "files",
-                    {
-                      name: f.name.replace(/\.[^.]+$/, ""),
-                      originalName: f.name,
-                      type: f.type,
-                      mimeType: f.mimeType || (isVideo ? "video/mp4" : "text/plain"),
-                      folder: isVideo ? "Movies" : "Personal",
-                      sizeBytes: Number(f.sizeBytes || 0),
-                      source: isVideo
-                        ? "Google Drive video · 0 KB in Neon"
-                        : "Imported Google Drive copy",
-                      content: isVideo
-                        ? ""
-                        : f.type === "xlsx"
-                          ? JSON.stringify([
-                              ["Imported from Google Drive", f.name],
-                              ["Source ID", f.id],
-                            ])
-                          : `<h1>${f.name.replace(/[<>&]/g, "")}</h1><p>Imported copy from Google Drive.</p>`,
-                      annotations: isVideo
-                        ? {
-                            driveFileId: f.id,
-                            driveAccountKey: accountKey,
-                            cloudUrl: f.webViewLink || "",
-                          }
-                        : {},
-                      modified: TODAY,
-                    },
-                    isVideo
-                      ? "Google Drive video linked (0 KB video data in Neon)"
-                      : "File imported as a separate App Drive copy",
-                    "/workspace/all-documents",
-                  );
-                  navigate("/workspace/editor/" + file.id);
-                }}
-              >
-                Import copy
-              </Button>
-              {f.webViewLink && (
-                <a
-                  className="pw-btn text"
-                  href={f.webViewLink}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Open in Google
-                </a>
-              )}
-            </div>
-          ))}
+      {account && (
+        <div className="pw-explorer-toolbar">
+          <DriveFolderPath rootLabel="My Drive" path={result?.path || []} onOpen={openFolder} />
+          <SearchField value={filter} onChange={setFilter} placeholder="Filter loaded items" />
+          {folderId !== "root" && result?.path?.length > 0 && (
+            <Button icon={Copy} onClick={() => prepareCopy({ ...result.path.at(-1), type: "folder" })}>
+              Copy this folder
+            </Button>
+          )}
         </div>
-      ) : canLoad && !result?.code && !oauthFailed ? (
+      )}
+      {copyResult && (
+        <div className="pw-explorer-result">
+          <p role="status"><strong>{copyResult.name}</strong> was added to App Drive.</p>
+          <Button onClick={() => {
+            const folder = copyResult.folder ? `?${new URLSearchParams({ folder: copyResult.folder })}` : "";
+            navigate(`/workspace/app-drive${folder}`);
+          }}>View in App Drive</Button>
+        </div>
+      )}
+      {canLoad && !result?.code && !oauthFailed && (
         result === null ? (
-          <p className="pw-muted" role="status">Loading Google Drive files…</p>
+          <p className="pw-muted" role="status">Loading Google Drive files&hellip;</p>
+        ) : driveFiles.length === 0 ? (
+          <Empty title={filter.trim() ? "No matching items" : "This folder is empty"} />
         ) : (
-          <Empty title="No Google Drive files found." />
+          <div className="pw-explorer-sections">
+            {folders.length > 0 && (
+              <section aria-labelledby="google-drive-folders">
+                <h2 id="google-drive-folders">Folders</h2>
+                <div className="pw-list-surface">
+                  {folders.map((folder) => (
+                    <div className="pw-explorer-row" key={folder.id}>
+                      <button type="button" className="pw-explorer-name" onClick={() => openFolder(folder.id)}>
+                        <Folder size={21} aria-hidden="true" />
+                        <strong>{folder.name}</strong>
+                      </button>
+                      <Button icon={Copy} onClick={() => prepareCopy(folder)}>Copy folder</Button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+            {files.length > 0 && (
+              <section aria-labelledby="google-drive-files">
+                <h2 id="google-drive-files">Files</h2>
+                <div className="pw-list-surface">
+                  {files.map((file) => (
+                    <div className="pw-explorer-row" key={file.id}>
+                      <a className="pw-explorer-name" href={file.webViewLink} target="_blank" rel="noreferrer">
+                        {file.type === "video" ? <Film size={20} aria-hidden="true" /> : <FileText size={20} aria-hidden="true" />}
+                        <span>
+                          <strong>{file.name}</strong>
+                          {file.sizeBytes > 0 && <small>{formatFileSize(file.sizeBytes)}</small>}
+                        </span>
+                      </a>
+                      <Button icon={Copy} onClick={() => prepareCopy(file)}>Add to App Drive</Button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
         )
-      ) : null}
+      )}
+      {result?.nextPageToken && (
+        <Button className="pw-explorer-more" disabled={morePending} onClick={loadMore}>
+          {morePending ? "Loading more items..." : "Load more"}
+        </Button>
+      )}
+      {copyDialog && (
+        <Modal
+          title={copyDialog.item.type === "folder" ? "Copy folder to App Drive" : "Add file to App Drive"}
+          onClose={() => { if (!copying) setCopyDialog(null); }}
+        >
+          <p><strong>{copyDialog.item.name}</strong></p>
+          <p className="pw-muted">
+            Text files within the copy limits are saved in App Drive. Videos and other files stay linked to their Google Drive originals.
+          </p>
+          {copyError && <p className="pw-error" role="alert">{copyError}</p>}
+          <div className="pw-row-wrap">
+            <Button disabled={copying} onClick={() => setCopyDialog(null)}>Cancel</Button>
+            <Button disabled={copying} kind="primary" onClick={copyItem}>
+              {copying ? "Adding to App Drive..." : "Add to App Drive"}
+            </Button>
+          </div>
+        </Modal>
+      )}
     </>
   );
 }
@@ -417,7 +517,6 @@ export default function Workspace() {
     update,
     add,
     commit,
-    openDocs,
     drafts,
     notify,
     serverConnected,
@@ -427,13 +526,21 @@ export default function Workspace() {
   } = useStore();
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
-  const [folder, setFolder] = useState("All folders");
+  const [libraryParams, setLibraryParams] = useSearchParams();
+  const currentFolder = libraryParams.get("folder") || "";
+  function setCurrentFolder(folder) {
+    setQuery("");
+    setLibraryParams(folder ? { folder } : {});
+  }
   const [type, setType] = useState("All types");
   const [sort, setSort] = useState("Recent first");
   const [grid, setGrid] = useState(false);
   const [chooser, setChooser] = useState(false);
   const [selected, setSelected] = useState([]);
   const [action, setAction] = useState(null);
+  const [folderAction, setFolderAction] = useState(null);
+  const [renameFolderVal, setRenameFolderVal] = useState("");
+  const [dragOverFolder, setDragOverFolder] = useState(null);
   const [name, setName] = useState("");
   const [destination, setDestination] = useState("Personal");
   const [confirm, setConfirm] = useState(null);
@@ -450,14 +557,13 @@ export default function Workspace() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const input = useRef(null);
   const activeFilterCount =
-    (folder !== "All folders" ? 1 : 0) +
     (type !== "All types" ? 1 : 0) +
     (favorites ? 1 : 0) +
     (sort !== "Recent first" ? 1 : 0);
 
   if (view === "google-drive") return <GoogleDrive />;
 
-  const allFolders = Array.from(
+  const rawFolders = Array.from(
     new Set([
       "Personal",
       "Projects",
@@ -466,47 +572,81 @@ export default function Workspace() {
       ...data.files.map((f) => f.folder).filter(Boolean),
     ]),
   );
+  // Ensure every parent segment of nested paths (e.g. "Projects/Backend") is also tracked
+  const allFolders = Array.from(
+    new Set(
+      rawFolders.flatMap((fp) => {
+        const parts = String(fp).split("/").filter(Boolean);
+        return parts.map((_, idx) => parts.slice(0, idx + 1).join("/"));
+      }),
+    ),
+  );
 
   const trash = view === "trash";
-  let files = data.files.filter(
-    (f) =>
-      !!f.deleted === trash &&
-      (!favorites || f.favorite) &&
-      f.name.toLowerCase().includes(query.toLowerCase()) &&
-      (folder === "All folders" || f.folder === folder) &&
-      (type === "All types" || f.type === type),
-  );
-  if (view === "open-documents")
-    files = files.filter((f) => openDocs.includes(f.id));
-  if (view === "recent-documents") {
-    files = [...files]
-      .sort((a, b) =>
-        (b.lastOpenedAt || b.modified || "").localeCompare(
-          a.lastOpenedAt || a.modified || "",
-        ),
-      )
-      .slice(0, 12);
-  } else {
-    files.sort((a, b) =>
-      sort === "Name A–Z"
-        ? a.name.localeCompare(b.name)
-        : (b.modified || "").localeCompare(a.modified || ""),
-    );
-  }
-
-  const title =
-    view === "recent-documents"
-      ? "Recent Documents"
-      : view === "open-documents"
-        ? "Open Documents"
-        : view === "app-drive"
-          ? "App Drive"
-          : trash
-            ? "Trash"
-            : "All Documents";
-
+  const isAppDrive = view === "app-drive";
+  const isFiltering =
+    Boolean(query.trim()) || favorites || type !== "All types";
   const activeFiles = data.files.filter((f) => !f.deleted);
   const defaultFolders = ["Personal", "Projects", "Travel"];
+
+  // Compute direct child folders inside currentFolder (Google Drive style)
+  const visibleFolders = trash
+    ? []
+    : allFolders
+        .filter((fp) => {
+          if (query.trim()) {
+            const leaf = fp.split("/").pop() || fp;
+            return leaf.toLowerCase().includes(query.trim().toLowerCase());
+          }
+          if (!currentFolder) return !fp.includes("/");
+          if (!fp.startsWith(currentFolder + "/")) return false;
+          const rest = fp.slice(currentFolder.length + 1);
+          return rest.length > 0 && !rest.includes("/");
+        })
+        .sort((a, b) => a.localeCompare(b));
+
+  let files = data.files.filter((f) => {
+    if (!!f.deleted !== trash) return false;
+    if (favorites && !f.favorite) return false;
+    if (query.trim() && !f.name.toLowerCase().includes(query.trim().toLowerCase()))
+      return false;
+    if (type !== "All types" && f.type !== type) return false;
+    if (trash) return true;
+    if (currentFolder) {
+      return f.folder === currentFolder;
+    }
+    if (isAppDrive && !isFiltering) {
+      // At App Drive root, show files that aren't placed inside a folder (folders appear right above)
+      return !f.folder || !allFolders.includes(f.folder);
+    }
+    return true;
+  });
+
+  files.sort((a, b) =>
+    sort === "Name A–Z"
+      ? a.name.localeCompare(b.name)
+      : (b.modified || "").localeCompare(a.modified || ""),
+  );
+
+  const title = isAppDrive
+    ? "App Drive"
+    : trash
+      ? "Trash"
+      : "All Documents";
+
+  const breadcrumbParts = currentFolder
+    ? currentFolder.split("/").filter(Boolean)
+    : [];
+
+  function countItemsInFolder(folderPath) {
+    const fileCount = activeFiles.filter(
+      (f) => f.folder === folderPath || f.folder?.startsWith(folderPath + "/"),
+    ).length;
+    const subCount = allFolders.filter((fp) =>
+      fp.startsWith(folderPath + "/"),
+    ).length;
+    return { fileCount, subCount };
+  }
 
   function openNewFolderModal() {
     setNewFolderName("");
@@ -516,37 +656,100 @@ export default function Workspace() {
 
   function handleCreateFolder(e) {
     e.preventDefault();
-    const cleaned = newFolderName.trim();
+    const cleaned = newFolderName.trim().replace(/\/+/g, "-");
     if (!cleaned) {
       setFolderError("Enter a folder name.");
       return;
     }
+    const fullPath = currentFolder ? `${currentFolder}/${cleaned}` : cleaned;
     const existing = allFolders.find(
-      (f) => f.toLowerCase() === cleaned.toLowerCase(),
+      (f) => f.toLowerCase() === fullPath.toLowerCase(),
     );
     if (existing) {
-      setFolderError(`Folder “${existing}” already exists.`);
+      setFolderError(`Folder “${cleaned}” already exists here.`);
       return;
     }
     commit(`Folder “${cleaned}” created`, (d) => ({
       ...d,
-      folders: [...(d.folders || []), cleaned],
+      folders: [...(d.folders || []), fullPath],
     }));
-    setFolder(cleaned);
     setNewFolderName("");
     setFolderError("");
     setFolderNew(false);
   }
 
-  function handleRemoveFolder(folderName) {
-    commit(`Folder “${folderName}” removed`, (d) => ({
+  function handleRenameFolder(e) {
+    e.preventDefault();
+    if (!folderAction) return;
+    const cleaned = renameFolderVal.trim().replace(/\/+/g, "-");
+    if (!cleaned) return;
+    const parent = folderAction.includes("/")
+      ? folderAction.slice(0, folderAction.lastIndexOf("/"))
+      : "";
+    const nextPath = parent ? `${parent}/${cleaned}` : cleaned;
+    if (nextPath === folderAction) {
+      setFolderAction(null);
+      return;
+    }
+    commit(`Folder renamed to “${cleaned}”`, (d) => ({
       ...d,
-      folders: (d.folders || []).filter((x) => x !== folderName),
+      folders: (d.folders || []).map((fp) =>
+        fp === folderAction
+          ? nextPath
+          : fp.startsWith(folderAction + "/")
+            ? nextPath + fp.slice(folderAction.length)
+            : fp,
+      ),
       files: (d.files || []).map((f) =>
-        f.folder === folderName ? { ...f, folder: "Personal" } : f,
+        f.folder === folderAction
+          ? { ...f, folder: nextPath }
+          : f.folder?.startsWith(folderAction + "/")
+            ? { ...f, folder: nextPath + f.folder.slice(folderAction.length) }
+            : f,
       ),
     }));
-    if (folder === folderName) setFolder("All folders");
+    if (currentFolder === folderAction) setCurrentFolder(nextPath);
+    setFolderAction(null);
+  }
+
+  function handleRemoveFolder(folderPath) {
+    const parent = folderPath.includes("/")
+      ? folderPath.slice(0, folderPath.lastIndexOf("/"))
+      : "";
+    const fallbackFolder = isAppDrive ? parent : parent || "Personal";
+    commit(`Folder “${folderPath.split("/").pop()}” removed`, (d) => ({
+      ...d,
+      folders: (d.folders || []).filter(
+        (x) => x !== folderPath && !x.startsWith(folderPath + "/"),
+      ),
+      files: (d.files || []).map((f) =>
+        f.folder === folderPath || f.folder?.startsWith(folderPath + "/")
+          ? { ...f, folder: fallbackFolder }
+          : f,
+      ),
+    }));
+    if (
+      currentFolder === folderPath ||
+      currentFolder.startsWith(folderPath + "/")
+    ) {
+      setCurrentFolder(
+        folderPath.includes("/")
+          ? folderPath.slice(0, folderPath.lastIndexOf("/"))
+          : "",
+      );
+    }
+    setFolderAction(null);
+  }
+
+  function moveFileToFolder(fileId, targetFolderPath) {
+    const file = data.files.find((f) => f.id === fileId);
+    if (!file || file.folder === targetFolderPath) return;
+    update(
+      "files",
+      fileId,
+      { folder: targetFolderPath },
+      `Moved “${file.name}” to ${targetFolderPath.split("/").pop()}`,
+    );
   }
 
   async function importFiles(list) {
@@ -592,7 +795,7 @@ export default function Workspace() {
         (x) => x.name === f.name.replace(/\.[^.]+$/, "") && !x.deleted,
       );
       const id = uid();
-      const targetFolder = folder === "All folders" ? "Personal" : folder;
+      const targetFolder = isAppDrive ? currentFolder : currentFolder || "Personal";
       const cleanName =
         f.name.replace(/\.[^.]+$/, "") + (duplicate ? " (imported copy)" : "");
       const blobUrl = URL.createObjectURL(f);
@@ -665,7 +868,7 @@ export default function Workspace() {
             ? uploadedRow?.storageKey
               ? "Local disk stream · zero DB bloat"
               : "Offline session video · original preserved"
-            : serverConnected && !data.settings.offline
+              : uploadedRow?.storageKey
               ? "App Drive copy · original preserved"
               : "Local import · original preserved",
         content,
@@ -679,11 +882,9 @@ export default function Workspace() {
       commit(
         `${records.length} file ${records.length === 1 ? "copy" : "copies"} imported`,
         (d) => ({ ...d, files: [...d.files, ...records] }),
-        records.length === 1 && records[0].type === "video"
-          ? `/workspace/editor/${records[0].id}`
-          : "/workspace/all-documents",
+        isAppDrive ? "/workspace/app-drive" : "/workspace/all-documents",
       );
-    setUpload({ name: "Import complete", progress: 100 });
+    setUpload(records.length ? { name: "Import complete", progress: 100 } : null);
     setTimeout(() => setUpload(null), 2000);
   }
 
@@ -693,7 +894,7 @@ export default function Workspace() {
       if (!picked) return;
       const { handle, file } = picked;
       const id = uid();
-      const targetFolder = folder === "All folders" ? "Personal" : folder;
+      const targetFolder = isAppDrive ? currentFolder : currentFolder || "Personal";
       const cleanName = file.name.replace(/\.[^.]+$/, "");
       const blobUrl = URL.createObjectURL(file);
       await saveLocalFileHandle(id, handle);
@@ -717,7 +918,7 @@ export default function Workspace() {
         (d) => ({ ...d, files: [...d.files, record] }),
         `/workspace/editor/${id}`,
       );
-      navigate(`/workspace/editor/${id}`);
+      if (!isAppDrive) navigate(`/workspace/editor/${id}`);
     } catch (err) {
       if (err?.name !== "AbortError") {
         notify("Could not link local video. Use Import to open it instead.");
@@ -739,7 +940,7 @@ export default function Workspace() {
       (parsed.provider === "google-drive"
         ? "Google Drive Movie"
         : "Cloud Video");
-    const targetFolder = folder === "All folders" ? "Personal" : folder;
+    const targetFolder = isAppDrive ? currentFolder : currentFolder || "Personal";
     const record = add(
       "files",
       {
@@ -767,7 +968,7 @@ export default function Workspace() {
     setCloudVideoUrl("");
     setCloudVideoError("");
     setCloudVideoModal(false);
-    navigate(`/workspace/editor/${record.id}`);
+    if (!isAppDrive) navigate(`/workspace/editor/${record.id}`);
   }
 
   function downloadSelection() {
@@ -781,6 +982,10 @@ export default function Workspace() {
         notify(
           "Original binary files must be downloaded individually. Text-based copies can be bundled.",
         );
+        continue;
+      }
+      if (file?.annotations?.driveFileId) {
+        notify("Google Drive links can be opened from the file list.");
         continue;
       }
       if (file)
@@ -810,7 +1015,7 @@ export default function Workspace() {
           trash
             ? "A second chance for things you’ve set aside."
             : view === "app-drive"
-              ? "Your private files, organized in one quiet place."
+              ? undefined
               : "Thoughts, plans and ideas. A place to keep them."
         }
       >
@@ -818,18 +1023,11 @@ export default function Workspace() {
           New document
         </Button>
       </PageTitle>
-      {view === "app-drive" && (
-        <div className="pw-notice">
-          {serverConnected && !data.settings.offline
-            ? "Private App Drive · Selected device files are copied into your authenticated workspace storage."
-            : "Local workspace library · Selected files are stored as local browser copies for your workspace."}
-        </div>
-      )}
-      <div className="pw-toolbar pw-docs-toolbar">
+      <div className={isAppDrive ? "pw-explorer-toolbar pw-docs-toolbar" : "pw-toolbar pw-docs-toolbar"}>
         <SearchField
           value={query}
           onChange={setQuery}
-          placeholder="Search documents…"
+          placeholder={isAppDrive ? "Search App Drive" : "Search documents…"}
         />
         <div className="pw-row-wrap pw-docs-toolbar-actions">
           {!trash && (
@@ -866,15 +1064,6 @@ export default function Workspace() {
       />
       <div className={`pw-toolbar pw-file-filters ${filtersOpen ? "open" : ""}`}>
         <div className="pw-row-wrap">
-          <select
-            aria-label="Folder filter"
-            value={folder}
-            onChange={(e) => setFolder(e.target.value)}
-          >
-            {["All folders", ...allFolders].map((v) => (
-              <option key={v}>{v}</option>
-            ))}
-          </select>
           <select
             aria-label="File type filter"
             value={type}
@@ -921,57 +1110,16 @@ export default function Workspace() {
           <option>Name A–Z</option>
         </select>
       </div>
-      {!trash && (
-        <div className="pw-folder-strip" role="navigation" aria-label="Document folders">
-          <button
-            type="button"
-            className={`pw-folder-chip ${folder === "All folders" ? "active" : ""}`}
-            onClick={() => setFolder("All folders")}
-          >
-            <Folder size={15} />
-            <span>All folders</span>
-            <em>{activeFiles.length}</em>
-          </button>
-          {allFolders.map((folderName) => {
-            const count = activeFiles.filter((f) => f.folder === folderName).length;
-            const isCustom = !defaultFolders.includes(folderName);
-            return (
-              <div
-                key={folderName}
-                className={`pw-folder-chip-wrap ${folder === folderName ? "active" : ""}`}
-              >
-                <button
-                  type="button"
-                  className={`pw-folder-chip ${folder === folderName ? "active" : ""}`}
-                  onClick={() => setFolder(folderName)}
-                >
-                  <Folder size={15} />
-                  <span>{folderName}</span>
-                  <em>{count}</em>
-                </button>
-                {isCustom && (
-                  <button
-                    type="button"
-                    className="pw-folder-chip-remove"
-                    aria-label={`Remove folder ${folderName}`}
-                    title={`Remove folder ${folderName}`}
-                    onClick={() => handleRemoveFolder(folderName)}
-                  >
-                    <X size={13} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-          <button
-            type="button"
-            className="pw-folder-chip add"
-            onClick={openNewFolderModal}
-          >
-            <Plus size={15} />
-            <span>New folder</span>
-          </button>
-        </div>
+      {!trash && (currentFolder || isAppDrive) && (
+        <DriveFolderPath
+          rootLabel={title}
+          path={breadcrumbParts.map((name, index) => ({ name, id: breadcrumbParts.slice(0, index + 1).join("/") }))}
+          onOpen={setCurrentFolder}
+        >
+          <Button type="button" kind="text" icon={FolderPlus} className="pw-drive-new-folder" onClick={openNewFolderModal}>
+            New folder
+          </Button>
+        </DriveFolderPath>
       )}
       {upload && (
         <div className="pw-upload-progress">
@@ -1021,146 +1169,264 @@ export default function Workspace() {
         </div>
       )}
       <div
-        className={grid ? "pw-file-grid" : "pw-list-surface pw-files-table"}
+        className="pw-drive-explorer"
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
-          importFiles(e.dataTransfer.files);
+          if (e.dataTransfer.files?.length) {
+            importFiles(e.dataTransfer.files);
+          }
         }}
       >
-        {!grid && (
-          <div className="pw-file-table-head">
-            <span>Name</span>
-            <span>Format</span>
-            <span>Modified</span>
-            <span />
-          </div>
-        )}
-        {files.length ? (
-          files.map((f) => (
-            <div className={`pw-file-row ${grid ? "tile" : ""}`} key={f.id}>
-              <input
-                type="checkbox"
-                aria-label={`Select ${f.name}`}
-                checked={selected.includes(f.id)}
-                onChange={(e) =>
-                  setSelected(
-                    e.target.checked
-                      ? [...selected, f.id]
-                      : selected.filter((x) => x !== f.id),
-                  )
-                }
-              />
-              <span className={`pw-file-icon ${f.type}`}>
-                {f.type === "video" ? <Film size={21} /> : <FileText size={21} />}
-              </span>
-              <button
-                className="pw-file-name"
-                disabled={trash}
-                onClick={() => navigate("/workspace/editor/" + f.id)}
-              >
-                <strong>{f.name}</strong>
-                <small>
-                  <span className="pw-mobile-type-tag">
-                    {f.type.toUpperCase()} ·{" "}
-                  </span>
-                  {f.folder}
-                  {f.sizeBytes ? ` · ${formatFileSize(f.sizeBytes)}` : ""}
-                  {f.type === "video" && isVideoSavedOffline(f.id)
-                    ? " · Offline ✓"
-                    : f.pending
-                      ? " · Pending sync"
-                      : ""}
-                  {drafts[f.id] !== undefined ? " · Draft" : ""}
-                </small>
-              </button>
-              <Badge>{f.type.toUpperCase()}</Badge>
-              <span className="pw-file-date">
-                {f.modified === TODAY ? "Today" : f.modified}
-              </span>
-              {trash ? (
-                <div className="pw-row-wrap">
-                  <IconButton
-                    label={`Restore ${f.name}`}
-                    onClick={() =>
-                      update(
-                        "files",
-                        f.id,
-                        { deleted: false },
-                        "File restored",
-                        "/workspace/all-documents",
-                      )
-                    }
-                  >
-                    <RotateCcw size={17} />
-                  </IconButton>
-                  <IconButton
-                    label={`Permanently remove ${f.name}`}
-                    onClick={() => setConfirm(f)}
-                  >
-                    <Trash2 size={17} />
-                  </IconButton>
-                </div>
-              ) : (
-                <div className="pw-row-wrap pw-file-row-actions">
-                  <IconButton
-                    label={`Bring ${f.name} to Max`}
-                    className={
-                      assistantDocs.includes(f.id) ? "pw-rag-attached-btn" : ""
-                    }
-                    onClick={() => bringDocumentsToAssistant([f.id], "max")}
-                  >
-                    <Sparkles size={16} />
-                  </IconButton>
-                  <IconButton
-                    label={`Actions for ${f.name}`}
-                    onClick={() => {
-                      setAction(f);
-                      setName(f.name);
-                      setDestination(f.folder);
-                    }}
-                  >
-                    <MoreHorizontal size={18} />
-                  </IconButton>
-                </div>
+        {visibleFolders.length > 0 && (
+          <section className={isAppDrive ? "pw-drive-section pw-app-explorer-section" : "pw-drive-section"} aria-label="Folders">
+            <div className="pw-drive-section-head">
+              <span>Folders</span>
+              {!currentFolder && !isAppDrive && (
+                <button
+                  type="button"
+                  className="pw-drive-inline-add"
+                  onClick={openNewFolderModal}
+                >
+                  <FolderPlus size={14} /> New folder
+                </button>
               )}
             </div>
-          ))
-        ) : (
-          <Empty
-            mascot={
-              trash
-                ? "max/poses/max_pose_rest_01.png"
-                : view === "app-drive"
-                  ? "max/costumes/max_costume_files_01.png"
-                  : "max/costumes/max_costume_notes_01.png"
-            }
-            mascotAlt="Max ready to help with documents"
-            title={
-              trash
-                ? "Nothing set aside."
-                : "A little space for your next idea."
-            }
-            text={
-              trash
-                ? "Deleted documents will appear here."
-                : "Create a document, import a local file, or let Max draft a note for you."
-            }
-            helperAction={
-              !trash
-                ? {
-                    label: "Draft with Max",
-                    onClick: () => setAssistant("max"),
-                  }
-                : undefined
-            }
-          >
-            {!trash && (
-              <Button kind="primary" icon={Plus} onClick={() => setChooser(true)}>
-                New document
-              </Button>
+            <div
+              className={
+                grid ? "pw-drive-folder-grid" : "pw-list-surface pw-drive-folder-list"
+              }
+            >
+              {visibleFolders.map((folderPath) => {
+                const leaf = folderPath.split("/").pop() || folderPath;
+                const { fileCount, subCount } = countItemsInFolder(folderPath);
+                const metaParts = [];
+                if (subCount > 0)
+                  metaParts.push(`${subCount} ${subCount === 1 ? "folder" : "folders"}`);
+                metaParts.push(`${fileCount} ${fileCount === 1 ? "item" : "items"}`);
+                return (
+                  <div
+                    key={folderPath}
+                    className={`pw-drive-folder-item ${grid ? "tile" : ""} ${dragOverFolder === folderPath ? "drag-over" : ""}`}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (dragOverFolder !== folderPath)
+                        setDragOverFolder(folderPath);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverFolder === folderPath)
+                        setDragOverFolder(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setDragOverFolder(null);
+                      const draggedId = e.dataTransfer.getData("text/pw-file-id");
+                      if (draggedId) {
+                        moveFileToFolder(draggedId, folderPath);
+                      }
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="pw-drive-folder-open"
+                      onClick={() => setCurrentFolder(folderPath)}
+                    >
+                      <span className="pw-drive-folder-icon">
+                        <Folder size={22} />
+                      </span>
+                      <span className="pw-drive-folder-copy">
+                        <strong>{leaf}</strong>
+                        <small>{metaParts.join(" · ")}</small>
+                      </span>
+                    </button>
+                    <IconButton
+                      label={`Folder options for ${leaf}`}
+                      onClick={() => {
+                        setFolderAction(folderPath);
+                        setRenameFolderVal(leaf);
+                      }}
+                    >
+                      <MoreHorizontal size={18} />
+                    </IconButton>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {(files.length > 0 || visibleFolders.length === 0) && (
+          <section className={isAppDrive ? "pw-drive-section pw-app-explorer-section" : "pw-drive-section"} aria-label="Files">
+            {visibleFolders.length > 0 && files.length > 0 && (
+              <div className="pw-drive-section-head">
+                <span>Files</span>
+              </div>
             )}
-          </Empty>
+            <div
+              className={grid ? "pw-file-grid" : "pw-list-surface pw-files-table"}
+            >
+              {!grid && files.length > 0 && (
+                <div className="pw-file-table-head">
+                  <span>Name</span>
+                  <span>Format</span>
+                  <span>Modified</span>
+                  <span />
+                </div>
+              )}
+              {files.length ? (
+                files.map((f) => (
+                  <div
+                    className={`pw-file-row ${grid ? "tile" : ""}`}
+                    key={f.id}
+                    draggable={!trash}
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData("text/pw-file-id", f.id);
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${f.name}`}
+                      checked={selected.includes(f.id)}
+                      onChange={(e) =>
+                        setSelected(
+                          e.target.checked
+                            ? [...selected, f.id]
+                            : selected.filter((x) => x !== f.id),
+                        )
+                      }
+                    />
+                    <span className={`pw-file-icon ${f.type}`}>
+                      {f.type === "video" ? <Film size={21} /> : <FileText size={21} />}
+                    </span>
+                    <button
+                      className="pw-file-name"
+                      disabled={trash}
+                      onClick={() => {
+                        if (f.type === "drive-link") {
+                          window.open(`https://drive.google.com/open?id=${encodeURIComponent(f.annotations?.driveFileId || "")}`, "_blank", "noopener,noreferrer");
+                          return;
+                        }
+                        navigate("/workspace/editor/" + f.id);
+                      }}
+                    >
+                      <strong>{f.name}</strong>
+                      <small>
+                        <span className="pw-mobile-type-tag">
+                          {f.type === "drive-link" ? "LINK" : f.type.toUpperCase()} ·{" "}
+                        </span>
+                        {f.folder || "App Drive"}
+                        {f.annotations?.driveFileId ? " · Google Drive link" : ""}
+                        {f.sizeBytes ? ` · ${formatFileSize(f.sizeBytes)}` : ""}
+                        {f.type === "video" && isVideoSavedOffline(f.id)
+                          ? " · Offline ✓"
+                          : f.pending
+                            ? " · Pending sync"
+                            : ""}
+                        {drafts[f.id] !== undefined ? " · Draft" : ""}
+                      </small>
+                    </button>
+                    <Badge>{f.type === "drive-link" ? "LINK" : f.type.toUpperCase()}</Badge>
+                    <span className="pw-file-date">
+                      {f.modified === TODAY ? "Today" : f.modified}
+                    </span>
+                    {trash ? (
+                      <div className="pw-row-wrap">
+                        <IconButton
+                          label={`Restore ${f.name}`}
+                          onClick={() =>
+                            update(
+                              "files",
+                              f.id,
+                              { deleted: false },
+                              "File restored",
+                              "/workspace/all-documents",
+                            )
+                          }
+                        >
+                          <RotateCcw size={17} />
+                        </IconButton>
+                        <IconButton
+                          label={`Permanently remove ${f.name}`}
+                          onClick={() => setConfirm(f)}
+                        >
+                          <Trash2 size={17} />
+                        </IconButton>
+                      </div>
+                    ) : (
+                      <div className="pw-row-wrap pw-file-row-actions">
+                        <IconButton
+                          label={`Bring ${f.name} to Max`}
+                          className={
+                            assistantDocs.includes(f.id)
+                              ? "pw-rag-attached-btn"
+                              : ""
+                          }
+                          onClick={() => bringDocumentsToAssistant([f.id], "max")}
+                        >
+                          <Sparkles size={16} />
+                        </IconButton>
+                        <IconButton
+                          label={`Actions for ${f.name}`}
+                          onClick={() => {
+                            setAction(f);
+                            setName(f.name);
+                            setDestination(f.folder);
+                          }}
+                        >
+                          <MoreHorizontal size={18} />
+                        </IconButton>
+                      </div>
+                    )}
+                  </div>
+                ))
+              ) : (
+                <Empty
+                  mascot={
+                    trash
+                      ? "max/poses/max_pose_rest_01.png"
+                      : isAppDrive
+                        ? "max/costumes/max_costume_files_01.png"
+                        : "max/costumes/max_costume_notes_01.png"
+                  }
+                  mascotAlt="Max ready to help with documents"
+                  title={
+                    trash
+                      ? "Nothing set aside."
+                      : currentFolder
+                        ? `“${currentFolder.split("/").pop()}” is empty.`
+                        : "A little space for your next idea."
+                  }
+                  text={
+                    trash
+                      ? "Deleted documents will appear here."
+                      : currentFolder
+                        ? "Create a document, add a subfolder, or import files right into this folder."
+                        : "Create a document, import a local file, or let Max draft a note for you."
+                  }
+                  helperAction={
+                    !trash
+                      ? {
+                          label: "Draft with Max",
+                          onClick: () => setAssistant("max"),
+                        }
+                      : undefined
+                  }
+                >
+                  {!trash && (
+                    <Button
+                      kind="primary"
+                      icon={Plus}
+                      onClick={() => setChooser(true)}
+                    >
+                      New document
+                    </Button>
+                  )}
+                </Empty>
+              )}
+            </div>
+          </section>
         )}
       </div>
       <div className="pw-bottom-note">
@@ -1179,9 +1445,56 @@ export default function Workspace() {
       </div>
       {chooser && (
         <NewDocument
-          defaultFolder={folder === "All folders" ? "Personal" : folder}
+          defaultFolder={isAppDrive ? currentFolder : currentFolder || "Personal"}
           onClose={() => setChooser(false)}
         />
+      )}
+      {folderAction && (
+        <Modal title="Folder options" onClose={() => setFolderAction(null)}>
+          <form className="pw-form" onSubmit={handleRenameFolder}>
+            <Field
+              label="Folder name"
+              value={renameFolderVal}
+              onChange={(e) => setRenameFolderVal(e.target.value)}
+              required
+              autoFocus
+              maxLength={60}
+              disabled={defaultFolders.includes(folderAction)}
+            />
+            <div className="pw-row-wrap">
+              <Button
+                type="button"
+                icon={FolderOpen}
+                onClick={() => {
+                  setCurrentFolder(folderAction);
+                  setFolderAction(null);
+                }}
+              >
+                Open folder
+              </Button>
+              {!defaultFolders.includes(folderAction) && (
+                <Button
+                  type="button"
+                  kind="danger"
+                  icon={Trash2}
+                  onClick={() => handleRemoveFolder(folderAction)}
+                >
+                  Delete folder
+                </Button>
+              )}
+            </div>
+            {!defaultFolders.includes(folderAction) && (
+              <div className="pw-form-actions">
+                <Button type="button" onClick={() => setFolderAction(null)}>
+                  Cancel
+                </Button>
+                <Button kind="primary" type="submit">
+                  Save name
+                </Button>
+              </div>
+            )}
+          </form>
+        </Modal>
       )}
       {action && (
         <Modal title="Document details" onClose={() => setAction(null)}>
@@ -1206,7 +1519,7 @@ export default function Workspace() {
             />
             <Select
               label="Move to folder"
-              options={allFolders}
+              options={[{ value: "", label: "App Drive" }, ...allFolders]}
               value={destination}
               onChange={(e) => setDestination(e.target.value)}
             />
@@ -1262,7 +1575,9 @@ export default function Workspace() {
                 type="button"
                 icon={Download}
                 onClick={() => {
-                  if (action.url) {
+                  if (action.annotations?.driveFileId) {
+                    window.open(`https://drive.google.com/open?id=${encodeURIComponent(action.annotations.driveFileId)}`, "_blank", "noopener,noreferrer");
+                  } else if (action.url) {
                     const a = document.createElement("a");
                     a.href = action.url;
                     a.download = action.originalName || action.name;
@@ -1280,7 +1595,7 @@ export default function Workspace() {
                     );
                 }}
               >
-                Download
+                {action.annotations?.driveFileId ? "Open in Google" : "Download"}
               </Button>
               <Button
                 type="button"
@@ -1443,7 +1758,14 @@ export default function Workspace() {
         </Modal>
       )}
       {folderNew && (
-        <Modal title="New folder" onClose={() => setFolderNew(false)}>
+        <Modal
+          title={
+            currentFolder
+              ? `New folder in ${currentFolder.split("/").pop()}`
+              : "New folder"
+          }
+          onClose={() => setFolderNew(false)}
+        >
           <form className="pw-form" onSubmit={handleCreateFolder}>
             <Field
               label="Folder name"

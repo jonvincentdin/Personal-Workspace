@@ -94,6 +94,13 @@ function mergeLocalAndServerWorkspace(localWs, serverWs) {
   };
 }
 
+function libraryEntries(workspace) {
+  return {
+    folders: workspace.folders || [],
+    files: (workspace.files || []).map(({ id }) => id),
+  };
+}
+
 function load() {
   try {
     // Purge legacy v1 sample data key if present
@@ -176,6 +183,7 @@ export function StoreProvider({ children }) {
 
   const previous = useRef(null);
   const dataRef = useRef(data);
+  const knownLibraryRef = useRef(null);
   const hydratedFromServerRef = useRef(false);
   const userMutatedRef = useRef(false);
   const pendingSyncRef = useRef(pendingSyncCount);
@@ -237,6 +245,7 @@ export function StoreProvider({ children }) {
         setServerConnected(true);
         const wsRes = await api.getWorkspace();
         if (wsRes?.data) {
+          knownLibraryRef.current = libraryEntries(wsRes.data);
           const savedMutes = loadMutedPrefs();
           const hasLocalPending = pendingSyncRef.current > 0;
           const localOfflineFlag = Boolean(dataRef.current?.settings?.offline);
@@ -274,8 +283,10 @@ export function StoreProvider({ children }) {
             try {
               const syncRes = await api.syncWorkspace(nextMerged, {
                 allowEmptyOverwrite: false,
+                knownLibrary: knownLibraryRef.current,
               });
               if (syncRes?.data) {
+                knownLibraryRef.current = libraryEntries(syncRes.data);
                 const syncedAt = syncRes.meta?.syncedAt || new Date().toISOString();
                 setSyncState("synced");
                 setLastSyncedAt(syncedAt);
@@ -357,6 +368,7 @@ export function StoreProvider({ children }) {
         setServerConnected(true);
         const wsRes = await api.getWorkspace();
         if (wsRes?.data) {
+          knownLibraryRef.current = libraryEntries(wsRes.data);
           payloadToPush =
             pendingSyncRef.current > 0
               ? mergeLocalAndServerWorkspace(payloadToPush, wsRes.data)
@@ -367,8 +379,10 @@ export function StoreProvider({ children }) {
       const res = await api.syncWorkspace(payloadToPush, {
         allowEmptyOverwrite:
           hydratedFromServerRef.current && userMutatedRef.current,
+        knownLibrary: knownLibraryRef.current,
       });
       if (res?.data) {
+        knownLibraryRef.current = libraryEntries(res.data);
         const savedMutes = loadMutedPrefs();
         const syncedData = {
           ...structuredClone(initialData),
@@ -490,6 +504,24 @@ export function StoreProvider({ children }) {
     const id = setTimeout(() => setToast(null), 6500);
     return () => clearTimeout(id);
   }, [toast]);
+
+  function mergeDriveImport({ files, folders }) {
+    const current = dataRef.current;
+    const merged = new Map(current.files.map((file) => [file.id, file]));
+    for (const file of files) merged.set(file.id, file);
+    const next = {
+      ...current,
+      files: [...merged.values()],
+      folders: [...new Set([...(current.folders || []), ...folders])],
+    };
+    const known = knownLibraryRef.current || { folders: [], files: [] };
+    knownLibraryRef.current = {
+      folders: [...new Set([...known.folders, ...folders])],
+      files: [...new Set([...known.files, ...files.map(({ id }) => id)])],
+    };
+    dataRef.current = next;
+    setData(next);
+  }
 
   function commit(title, transform, path, options = {}) {
     const before = dataRef.current;
@@ -832,6 +864,7 @@ export function StoreProvider({ children }) {
         providers,
         setProviders,
         fetchServerWorkspace,
+        mergeDriveImport,
         pushToServer,
       }}
     >

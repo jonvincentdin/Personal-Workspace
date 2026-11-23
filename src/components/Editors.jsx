@@ -49,6 +49,8 @@ import {
   FolderOpen,
   CloudDownload,
   HardDrive,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { useStore } from "./Store";
 import { TODAY, uid } from "../data/fixtures";
@@ -2144,6 +2146,8 @@ function VideoPlayer({
     Boolean(videoUrl) &&
     !["loading", "needs-permission", "missing"].includes(sourceKind);
   const videoTracks = embeddedTracks?.url === videoUrl ? embeddedTracks : null;
+  const audioVolume = videoTracks?.audioVolume;
+  const audioControls = videoTracks?.audioControls;
   const videoError = nativePlaybackError?.url === videoUrl ? nativePlaybackError : null;
 
   useEffect(() => {
@@ -2277,8 +2281,31 @@ function VideoPlayer({
           {videoTracks?.subtitles?.options.some((track) => !track.supported) && (
             <p className="pw-muted">Some embedded subtitle tracks use an unsupported format.</p>
           )}
-          {videoTracks?.audioStatus === "needs-gesture" && (
-            <Button type="button" onClick={videoTracks.resumeAudio}>Enable audio</Button>
+          {audioControls && audioVolume && (
+            <div className="pw-video-volume" role="group" aria-label="Audio controls">
+              <IconButton
+                type="button"
+                label={audioVolume.muted ? "Unmute audio" : "Mute audio"}
+                onClick={audioControls.toggleMute}
+              >
+                {audioVolume.muted ? <VolumeX size={18} aria-hidden="true" /> : <Volume2 size={18} aria-hidden="true" />}
+              </IconButton>
+              <label>
+                <span>Volume</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={audioVolume.muted ? 0 : Math.round(audioVolume.level * 100)}
+                  onChange={(event) => audioControls.setVolume(Number(event.target.value) / 100)}
+                />
+              </label>
+            </div>
+          )}
+          {videoTracks?.resumeAudio && ["needs-gesture", "error"].includes(videoTracks.audioStatus) && (
+            <Button type="button" onClick={videoTracks.resumeAudio}>
+              {videoTracks.audioStatus === "error" ? "Retry audio" : "Enable audio"}
+            </Button>
           )}
           {(videoTracks?.trackError || videoTracks?.audioError || videoTracks?.subtitleError) && (
             <p className="pw-muted" role="status">
@@ -2503,6 +2530,20 @@ export default function Editors() {
       </Empty>
     );
 
+  if (file.type === "drive-link") {
+    return (
+      <Empty title={file.name} text="This file is linked from Google Drive.">
+        <a className="pw-btn" href={`https://drive.google.com/open?id=${encodeURIComponent(file.annotations?.driveFileId || "")}`} target="_blank" rel="noreferrer">
+          Open in Google Drive
+        </a>
+        <Button onClick={() => {
+          const folder = file.folder ? `?${new URLSearchParams({ folder: file.folder })}` : "";
+          navigate(`/workspace/app-drive${folder}`);
+        }}>Back to App Drive</Button>
+      </Empty>
+    );
+  }
+
   const value = drafts[id] ?? file.content;
   const activeAnnotations = annotationDrafts[id] ?? file.annotations ?? {};
   const dirty =
@@ -2582,7 +2623,7 @@ export default function Editors() {
       navigate(
         next.length
           ? "/workspace/editor/" + next.at(-1)
-          : "/workspace/open-documents",
+          : "/workspace/all-documents",
       );
     setClosing(null);
   }
@@ -2636,12 +2677,20 @@ export default function Editors() {
             annotationDrafts[docId] !== undefined;
           return (
             <div className={docId === id ? "active" : ""} key={docId}>
-              <button onClick={() => navigate("/workspace/editor/" + docId)}>
-                {doc.name}
+              <button
+                type="button"
+                className="pw-doc-tab-open"
+                aria-current={docId === id ? "page" : undefined}
+                title={doc.name}
+                onClick={() => navigate("/workspace/editor/" + docId)}
+              >
+                <span className="pw-doc-tab-name">{doc.name}</span>
                 <small>{doc.type.toUpperCase()}</small>
-                {isDirty && <span aria-label="Unsaved changes">●</span>}
+                {isDirty && <span className="pw-doc-tab-dirty" role="img" aria-label="Unsaved changes" />}
               </button>
               <IconButton
+                type="button"
+                className="pw-doc-tab-close"
                 label={`Close ${doc.name}`}
                 onClick={() => closeDoc(docId)}
               >

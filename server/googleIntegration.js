@@ -1022,14 +1022,42 @@ export async function fetchGmailMessagesForUser(userId) {
   return messages;
 }
 
-export async function fetchGoogleDriveFilesForUser(userId, accountKey) {
-  const auth = await getDriveAccessToken(userId, accountKey);
-  const res = auth?.accessToken
-    ? await fetch(
-        "https://www.googleapis.com/drive/v3/files?pageSize=20&fields=files(id,name,mimeType,modifiedTime,size,webViewLink)",
-        { headers: { Authorization: `Bearer ${auth.accessToken}` } },
-      )
-    : null;
+export const GOOGLE_FOLDER_MIME = "application/vnd.google-apps.folder";
+const DRIVE_FIELDS = "id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed,capabilities(canDownload)";
+
+export function isGoogleEntryId(value) {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+}
+
+function driveItem(file) {
+  const mimeType = file.mimeType || "application/octet-stream";
+  const extension = file.name?.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
+  let type = "file";
+  if (mimeType === GOOGLE_FOLDER_MIME) type = "folder";
+  else if (mimeType.startsWith("video/") || ["mp4", "webm", "mov", "m4v", "mkv", "ogv"].includes(extension)) type = "video";
+  else if (mimeType.startsWith("image/")) type = "image";
+  else if (mimeType === "application/pdf") type = "pdf";
+  else if (["txt", "md", "json", "csv", "docx", "xlsx", "pdf"].includes(extension)) type = extension;
+  else if (extension === "tsv") type = "csv";
+  else if (mimeType === "text/plain") type = "txt";
+  else if (mimeType === "text/markdown") type = "md";
+  else if (mimeType === "text/csv") type = "csv";
+  else if (mimeType === "application/json") type = "json";
+  const googleUrl = type === "folder"
+    ? `https://drive.google.com/drive/folders/${encodeURIComponent(file.id)}`
+    : `https://drive.google.com/open?id=${encodeURIComponent(file.id)}`;
+  return {
+    id: file.id, name: file.name, mimeType, type,
+    sizeBytes: Number(file.size || 0),
+    modified: file.modifiedTime?.slice(0, 10) || "",
+    webViewLink: googleUrl,
+    canDownload: file.capabilities?.canDownload !== false,
+    trashed: file.trashed === true,
+    parents: file.parents || [],
+  };
+}
+
+async function requireDriveResponse(res) {
   if (!res || res.status === 401) {
     const err = new Error("This Google Drive account needs to be reconnected.");
     err.code = "DRIVE_NOT_CONNECTED";
@@ -1067,39 +1095,69 @@ export async function fetchGoogleDriveFilesForUser(userId, accountKey) {
     }
     throw new Error("Google Drive files could not be loaded. Try again.");
   }
-  const json = await res.json();
-  return (json.files || []).map((f) => {
-    const mime = f.mimeType || "";
-    const lowerName = String(f.name || "").toLowerCase();
-    const type =
-      mime.startsWith("video/") ||
-      /\.(mp4|webm|mov|m4v|mkv|ogv)$/.test(lowerName)
-        ? "video"
-        : mime.includes("spreadsheet") || lowerName.endsWith(".xlsx")
-          ? "xlsx"
-          : mime.includes("csv") || lowerName.endsWith(".csv")
-            ? "csv"
-            : mime.includes("pdf") || lowerName.endsWith(".pdf")
-              ? "pdf"
-              : mime.includes("image")
-                ? "image"
-                : mime.includes("json")
-                  ? "json"
-                  : mime.includes("markdown") || lowerName.endsWith(".md")
-                    ? "md"
-                    : mime.includes("plain") || lowerName.endsWith(".txt")
-                      ? "txt"
-                      : "docx";
-    return {
-      id: f.id,
-      name: f.name,
-      mimeType: mime,
-      type,
-      sizeBytes: Number(f.size || 0),
-      modified: f.modifiedTime ? f.modifiedTime.slice(0, 10) : "",
-      webViewLink: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
-    };
-  });
+}
+
+export async function openGoogleDrive(userId, accountKey) {
+  const auth = await getDriveAccessToken(userId, accountKey);
+  if (!auth?.accessToken) await requireDriveResponse(null);
+  const headers = { Authorization: `Bearer ${auth.accessToken}` };
+  const base = "https://www.googleapis.com/drive/v3/files";
+
+  return {
+    async item(id) {
+      const params = new URLSearchParams({ fields: DRIVE_FIELDS, supportsAllDrives: "true" });
+      const res = await fetch(`${base}/${encodeURIComponent(id)}?${params}`, { headers });
+      if (res.status === 404) {
+        throw Object.assign(new Error("This Drive item is unavailable."), { code: "DRIVE_ITEM_NOT_FOUND", status: 404 });
+      }
+      await requireDriveResponse(res);
+      return driveItem(await res.json());
+    },
+    async list(folder, pageToken) {
+      const params = new URLSearchParams({
+        q: `'${folder}' in parents and trashed = false`,
+        fields: `nextPageToken,files(${DRIVE_FIELDS})`,
+        orderBy: "folder,name_natural",
+        pageSize: "100",
+        supportsAllDrives: "true",
+        includeItemsFromAllDrives: "true",
+      });
+      if (pageToken) params.set("pageToken", pageToken);
+      const res = await fetch(`${base}?${params}`, { headers });
+      await requireDriveResponse(res);
+      const data = await res.json();
+      return { entries: (data.files || []).map(driveItem), nextPageToken: data.nextPageToken || null };
+    },
+    async bytes(id) {
+      const res = await fetch(`${base}/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`, { headers });
+      await requireDriveResponse(res);
+      return res;
+    },
+  };
+}
+
+export async function fetchGoogleDriveFilesForUser(userId, accountKey, { folder = "root", pageToken } = {}) {
+  const drive = await openGoogleDrive(userId, accountKey);
+  async function pathToFolder() {
+    const path = [];
+    const seen = new Set();
+    for (let id = folder; id && id !== "root" && path.length < 32 && !seen.has(id);) {
+      seen.add(id);
+      const item = await drive.item(id);
+      if (item.trashed || item.type !== "folder") {
+        throw Object.assign(new Error("This Drive folder is unavailable."), { code: "DRIVE_ITEM_NOT_FOUND", status: 404 });
+      }
+      if (!item.parents.length && path.length) break;
+      path.unshift({ id: item.id, name: item.name });
+      id = item.parents[0];
+    }
+    return path;
+  }
+  const [page, path] = await Promise.all([
+    drive.list(folder, pageToken),
+    folder === "root" || pageToken ? [] : pathToFolder(),
+  ]);
+  return { ...page, path };
 }
 
 export async function streamGoogleDriveFile(userId, driveFileId, rangeHeader, accountKey) {

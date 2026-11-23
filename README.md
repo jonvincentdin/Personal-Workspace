@@ -79,10 +79,22 @@ Open **Google Drive → Connect Drive** to authorize the first account. Use
 **Add Google account** for additional accounts and the **Google account** menu
 to switch between them. Reconnect and disconnect apply to the selected account.
 
+In **Google Drive**, open a folder to browse its contents and use **Copy
+folder** to add its directory tree to App Drive. The copy preserves empty
+subfolders. Supported UTF-8 text files up to 512 KiB are copied into the
+workspace, with a 5 MiB text budget per import. Videos and other files appear
+as references to their Google Drive originals. The copy dialog stays in
+Google Drive until you choose **View in App Drive**.
+
+App Drive opens at its root and shows folders and files as a list by default.
+Local multi-file imports are added to the folder you are viewing and leave
+the explorer open.
+
 The video editor reads embedded text subtitles in MKV and WebM files and plays
 DTS, AC-3, and E-AC-3 audio in the browser. The source must allow HTTP byte range
 requests for streamed media. The **Subtitles** menu above the player lets you
-change or turn off the track. The player uses the browser language when the
+change or turn off the track. Decoded audio has its own **Volume** slider and
+mute control above the player. The player uses the browser language when the
 video provides a matching track and has no default or forced track. The browser
 still decodes the original picture.
 Image-based subtitles such as PGS and VobSub are unsupported, and ASS/SSA

@@ -1,7 +1,41 @@
 import { describe, expect, it, vi } from "vitest";
+import { playCompatibleAudio } from "../src/lib/compatibleVideoAudio.js";
 import { subtitleCueText } from "../src/lib/embeddedVideoSubtitles.js";
 import { openMatroskaSubtitleWindows, readMatroskaSubtitleWindow } from "../src/lib/matroskaSubtitleWindows.js";
 import { videoByteRanges } from "../src/lib/videoByteRanges.js";
+
+vi.mock("mediabunny", () => ({ AudioBufferSink: class {} }));
+
+it("changes decoded volume and restores it after mute even while the video is paused", async () => {
+  const gain = { gain: { value: 1 }, connect: vi.fn() };
+  const context = {
+    state: "suspended",
+    createGain: () => gain,
+    resume: vi.fn(async () => { context.state = "running"; }),
+    close: vi.fn(async () => {}),
+  };
+  vi.stubGlobal("AudioContext", class {
+    constructor() { return context; }
+  });
+  const video = Object.assign(new EventTarget(), { paused: true, muted: false, volume: 1 });
+  const onVolume = vi.fn();
+  const audio = playCompatibleAudio(video, {}, 0, { onStatus: vi.fn(), onVolume });
+  try {
+    await audio.resume();
+    expect(context.resume).toHaveBeenCalledOnce();
+    audio.setVolume(0.35);
+    expect(gain.gain.value).toBe(0.35);
+    audio.toggleMute();
+    expect(gain.gain.value).toBe(0);
+    expect(onVolume).toHaveBeenLastCalledWith({ level: 0.35, muted: true });
+    audio.toggleMute();
+    expect(gain.gain.value).toBe(0.35);
+    expect(onVolume).toHaveBeenLastCalledWith({ level: 0.35, muted: false });
+  } finally {
+    audio.dispose();
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("video byte ranges", () => {
   it("coalesces overlapping metadata reads into one bounded range", async () => {

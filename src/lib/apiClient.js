@@ -68,6 +68,7 @@ export const api = {
       body: {
         workspace,
         allowEmptyOverwrite: Boolean(options.allowEmptyOverwrite),
+        knownLibrary: options.knownLibrary,
       },
     }),
   resetWorkspace: () => apiRequest("/workspace/reset", { method: "POST" }),
@@ -101,8 +102,13 @@ export const api = {
   saveAiConfig: (payload) =>
     apiRequest("/integrations/ai/config", { method: "POST", body: payload }),
   getMailMessages: () => apiRequest("/mail/messages"),
-  getDriveFiles: (account) =>
-    apiRequest(account ? `/drive/files?account=${encodeURIComponent(account)}` : "/drive/files"),
+  getDriveFiles: (account, folder = "root", pageToken) => {
+    const params = new URLSearchParams({ folder });
+    if (account) params.set("account", account);
+    if (pageToken) params.set("pageToken", pageToken);
+    return apiRequest(`/drive/files?${params}`);
+  },
+  copyDriveItem: (body) => apiRequest("/drive/import", { method: "POST", body }),
   uploadFile: (payload) =>
     apiRequest("/files", { method: "POST", body: payload }),
   uploadFileStream: (file, meta = {}, onProgress) =>
@@ -122,7 +128,7 @@ export const api = {
         );
       if (meta.type)
         xhr.setRequestHeader("X-File-Type", encodeURIComponent(meta.type));
-      if (meta.folder)
+      if (typeof meta.folder === "string")
         xhr.setRequestHeader("X-File-Folder", encodeURIComponent(meta.folder));
       if (meta.source)
         xhr.setRequestHeader("X-File-Source", encodeURIComponent(meta.source));

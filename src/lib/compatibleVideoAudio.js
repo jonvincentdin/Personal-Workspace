@@ -19,7 +19,7 @@ export async function prepareCompatibleAudio(track) {
   return track.canDecode();
 }
 
-export function playCompatibleAudio(video, track, origin, onStatus) {
+export function playCompatibleAudio(video, track, origin, { onStatus, onVolume }) {
   const sink = new AudioBufferSink(track);
   const scheduled = new Set();
   let context;
@@ -28,6 +28,9 @@ export function playCompatibleAudio(video, track, origin, onStatus) {
   let generation = 0;
   let disposed = false;
   let status;
+  let level = video.volume;
+  let muted = video.muted;
+  let lastAudibleLevel = level || 1;
 
   function report(next) {
     if (status === next) return;
@@ -36,7 +39,41 @@ export function playCompatibleAudio(video, track, origin, onStatus) {
   }
 
   function syncVolume() {
-    if (volume) volume.gain.value = video.muted ? 0 : video.volume;
+    if (volume) volume.gain.value = muted ? 0 : level;
+    onVolume({ level, muted: muted || level === 0 });
+  }
+
+  function readNativeVolume() {
+    level = video.volume;
+    muted = video.muted;
+    if (level > 0) lastAudibleLevel = level;
+    syncVolume();
+  }
+
+  function audioContext() {
+    if (!context) {
+      context = new AudioContext();
+      volume = context.createGain();
+      volume.connect(context.destination);
+      syncVolume();
+    }
+    return context;
+  }
+
+  async function resume() {
+    if (disposed) return;
+    try {
+      if (audioContext().state !== "running") await context.resume();
+      if (disposed) return;
+      if (status === "error") {
+        report("ready");
+        void play();
+      } else if (status === "needs-gesture") {
+        report("ready");
+      }
+    } catch {
+      if (!disposed) report("error");
+    }
   }
 
   function stop() {
@@ -50,18 +87,13 @@ export function playCompatibleAudio(video, track, origin, onStatus) {
     stop();
     const run = generation;
     try {
-      if (!context) {
-        context = new AudioContext();
-        volume = context.createGain();
-        volume.connect(context.destination);
-      }
-      syncVolume();
-      if (context.state !== "running") {
+      if (audioContext().state !== "running") {
         const resumed = context.resume();
         if (context.state !== "running") report("needs-gesture");
         await resumed;
       }
       if (run !== generation) return;
+      if (status === "needs-gesture" || status === "error") report("ready");
       const rate = video.playbackRate;
       let mediaAnchor = video.currentTime;
       let contextAnchor = context.currentTime;
@@ -114,16 +146,36 @@ export function playCompatibleAudio(video, track, origin, onStatus) {
   const stopEvents = ["pause", "waiting", "seeking", "ended"];
   for (const event of startEvents) video.addEventListener(event, play);
   for (const event of stopEvents) video.addEventListener(event, stop);
-  video.addEventListener("volumechange", syncVolume);
+  video.addEventListener("volumechange", readNativeVolume);
+  syncVolume();
   void play();
   return {
-    resume: play,
+    resume,
+    setVolume(value) {
+      level = value;
+      if (level > 0) {
+        lastAudibleLevel = level;
+        muted = false;
+        void resume();
+      }
+      syncVolume();
+    },
+    toggleMute() {
+      if (muted || level === 0) {
+        level ||= lastAudibleLevel;
+        muted = false;
+        void resume();
+      } else {
+        muted = true;
+      }
+      syncVolume();
+    },
     dispose() {
       disposed = true;
       stop();
       for (const event of startEvents) video.removeEventListener(event, play);
       for (const event of stopEvents) video.removeEventListener(event, stop);
-      video.removeEventListener("volumechange", syncVolume);
+      video.removeEventListener("volumechange", readNativeVolume);
       void context?.close().catch(() => {});
     },
   };

@@ -754,6 +754,14 @@ function Application() {
                       path="/workspace/notes-library"
                       element={<Navigate to="/workspace/all-documents" replace />}
                     />
+                    <Route
+                      path="/workspace/recent-documents"
+                      element={<Navigate to="/workspace/all-documents" replace />}
+                    />
+                    <Route
+                      path="/workspace/open-documents"
+                      element={<Navigate to="/workspace/all-documents" replace />}
+                    />
                     <Route path="/workspace/editor/:id" element={<Editors />} />
                     <Route path="/workspace/:view" element={<Workspace />} />
                     <Route path="/lifestyle/:view" element={<Lifestyle />} />

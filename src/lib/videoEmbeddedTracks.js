@@ -49,12 +49,13 @@ export async function attachEmbeddedVideoTracks(video, url, signal, onUpdate) {
   }
   const origin = await input.getFirstTimestamp();
   if (signal.aborted) return;
-  const audio = playCompatibleAudio(video, track, origin, (status) => {
-    onUpdate({
+  const audio = playCompatibleAudio(video, track, origin, {
+    onStatus: (status) => onUpdate({
       audioStatus: status,
       audioError: status === "error" ? "The embedded audio could not be played." : "",
-    });
+    }),
+    onVolume: (audioVolume) => onUpdate({ audioVolume }),
   });
   signal.addEventListener("abort", () => audio.dispose(), { once: true });
-  onUpdate({ resumeAudio: audio.resume });
+  onUpdate({ resumeAudio: audio.resume, audioControls: audio });
 }
