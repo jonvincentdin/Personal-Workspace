@@ -23,6 +23,8 @@ import {
   Check,
   AlertCircle,
   WifiOff,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import "@fontsource/inter/400.css";
 import "@fontsource/inter/500.css";
@@ -90,6 +92,10 @@ function Application() {
     data,
     assistant,
     setAssistant,
+    companionActivity,
+    setCompanionActivity,
+    followCompanion,
+    setFollowCompanion,
     toast,
     setToast,
     undo,
@@ -508,10 +514,99 @@ function Application() {
               </IconButton>
             </div>
             <div className="pw-body-and-assistant">
-              <main className="pw-main" id="pw-main">
+              <main
+                className={`pw-main ${companionActivity ? `spectating phase-${companionActivity.phase}` : ""}`}
+                id="pw-main"
+              >
                 <a className="pw-skip" href="#pw-content">
                   Skip to content
                 </a>
+                {companionActivity && (
+                  <div
+                    className={`pw-spectator-hud phase-${companionActivity.phase}`}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <div className="pw-spectator-left">
+                      <Mascot
+                        path={companionActivity.mascotPath}
+                        alt={companionActivity.dog === "badi" ? "Badi" : "Max"}
+                        className="pw-spectator-avatar"
+                      />
+                      <div className="pw-spectator-meta">
+                        <div className="pw-spectator-badge-row">
+                          <span className="pw-spectator-live-dot" />
+                          <strong>
+                            {companionActivity.phase === "done"
+                              ? `${companionActivity.dog === "badi" ? "Badi" : "Max"} finished`
+                              : `Spectating ${companionActivity.dog === "badi" ? "Badi" : "Max"}`}
+                          </strong>
+                          {companionActivity.targetArea && (
+                            <span className="pw-spectator-area">
+                              {companionActivity.targetArea}
+                            </span>
+                          )}
+                        </div>
+                        <p>{companionActivity.actionLabel}</p>
+                        {companionActivity.steps?.length > 0 && (
+                          <div className="pw-spectator-steps">
+                            {companionActivity.steps.map((s, idx) => (
+                              <span
+                                key={idx}
+                                className={`pw-spectator-step ${s.status}`}
+                              >
+                                {s.status === "done" ? "✓ " : ""}
+                                {s.label}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="pw-spectator-actions">
+                      {companionActivity.targetPath &&
+                        location.pathname !== companionActivity.targetPath && (
+                          <button
+                            type="button"
+                            className="pw-spectator-btn primary"
+                            onClick={() =>
+                              navigate(companionActivity.targetPath)
+                            }
+                          >
+                            Follow to{" "}
+                            {companionActivity.targetArea || "workspace"}
+                            <ArrowUpRight size={13} />
+                          </button>
+                        )}
+                      <button
+                        type="button"
+                        className="pw-spectator-btn"
+                        title={
+                          followCompanion
+                            ? "Auto-follow is ON"
+                            : "Auto-follow is OFF"
+                        }
+                        onClick={() => setFollowCompanion((v) => !v)}
+                      >
+                        {followCompanion ? (
+                          <>
+                            <Eye size={13} /> Following
+                          </>
+                        ) : (
+                          <>
+                            <EyeOff size={13} /> Paused
+                          </>
+                        )}
+                      </button>
+                      <IconButton
+                        label="Dismiss spectator overlay"
+                        onClick={() => setCompanionActivity(null)}
+                      >
+                        <X size={15} />
+                      </IconButton>
+                    </div>
+                  </div>
+                )}
                 {saveError && (
                   <div className="pw-error-banner">
                     Browser storage is full or unavailable. Changes remain in

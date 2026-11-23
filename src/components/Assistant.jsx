@@ -9,6 +9,8 @@ import {
   RefreshCw,
   ImagePlus,
   Trash2,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { useStore } from "./Store";
 import { TODAY, uid } from "../data/fixtures";
@@ -184,10 +186,72 @@ function getQuickPrompts(dog, pathname) {
   ];
 }
 
+function getAreaMetaForType(type, entityId) {
+  switch (type) {
+    case "task":
+    case "tasks_batch":
+    case "task_complete":
+      return { path: "/plan/tasks", area: "Plan → Tasks" };
+    case "project":
+      return { path: "/plan/projects", area: "Plan → Projects" };
+    case "routine":
+      return { path: "/plan/routines", area: "Plan → Routines" };
+    case "goal":
+      return { path: "/goals/bucket-list", area: "Goals → Bucket List" };
+    case "document":
+      return {
+        path: entityId
+          ? `/workspace/editor/${entityId}`
+          : "/workspace/notes-library",
+        area: entityId ? "Workspace → Editor" : "Workspace → Notes",
+      };
+    case "meal":
+      return { path: "/lifestyle/nutrition", area: "Lifestyle → Nutrition" };
+    case "measurement":
+      return {
+        path: "/lifestyle/measurements",
+        area: "Lifestyle → Measurements",
+      };
+    case "workout_preset":
+      return {
+        path: "/lifestyle/workout-presets",
+        area: "Lifestyle → Workout Presets",
+      };
+    case "workout":
+      return { path: "/lifestyle/workouts", area: "Lifestyle → Workouts" };
+    default:
+      return { path: "/plan/calendar", area: "Plan → Calendar" };
+  }
+}
+
+function inferTargetFromPrompt(promptText) {
+  const v = String(promptText || "");
+  if (/meal|lunch|dinner|breakfast|snack|kcal|calor|protein|food/i.test(v))
+    return getAreaMetaForType("meal");
+  if (/weight|height|check-in|measurement|kg|cm/i.test(v))
+    return getAreaMetaForType("measurement");
+  if (/preset|create.*workout|build.*workout/i.test(v))
+    return getAreaMetaForType("workout_preset");
+  if (/workout|exercise|gym|squat/i.test(v))
+    return getAreaMetaForType("workout");
+  if (/note|draft|document|markdown|guide|write|csv|json|docx/i.test(v))
+    return getAreaMetaForType("document");
+  if (/project/i.test(v)) return getAreaMetaForType("project");
+  if (/routine/i.test(v)) return getAreaMetaForType("routine");
+  if (/goal|bucket|trip|japan|dream/i.test(v))
+    return getAreaMetaForType("goal");
+  if (/task|assignment|homework|deadline|schedule|study|remind|calendar/i.test(v))
+    return getAreaMetaForType("task");
+  return null;
+}
+
 export default function Assistant() {
   const {
     assistant,
     setAssistant,
+    setCompanionActivity,
+    followCompanion,
+    setFollowCompanion,
     data,
     setData,
     commit,
@@ -212,7 +276,14 @@ export default function Assistant() {
   const scroll = useRef(null);
   const fileInputRef = useRef(null);
   const timeout = useRef(null);
-  useEffect(() => () => clearTimeout(timeout.current), []);
+  const spectateClearTimer = useRef(null);
+  useEffect(
+    () => () => {
+      clearTimeout(timeout.current);
+      clearTimeout(spectateClearTimer.current);
+    },
+    [],
+  );
   useEffect(() => {
     scroll.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, proposal, thinking, result]);
@@ -267,10 +338,35 @@ export default function Assistant() {
     reader.readAsDataURL(file);
   }
 
+  function spectateProposal(nextProposal) {
+    clearTimeout(spectateClearTimer.current);
+    const meta = getAreaMetaForType(nextProposal.type);
+    const costume =
+      getProposalCostume(dog, nextProposal) ||
+      `${dog}/poses/${dog}_pose_attentive_01.png`;
+    if (followCompanion && meta.path && location.pathname !== meta.path) {
+      navigate(meta.path);
+    }
+    setCompanionActivity({
+      dog,
+      phase: "review",
+      actionLabel: `${name} prepared "${nextProposal.title || nextProposal.name || nextProposal.food || getProposalHeading(nextProposal)}" in ${meta.area}. Review & confirm to write.`,
+      targetPath: meta.path,
+      targetArea: meta.area,
+      mascotPath: costume,
+      steps: [
+        { label: "Analyzed request", status: "done" },
+        { label: `Opened ${meta.area}`, status: "done" },
+        { label: "Awaiting confirmation", status: "active" },
+      ],
+    });
+  }
+
   async function request(value, imageOverride = null) {
     const img = imageOverride || attachedImage;
     const promptText = String(value || "").trim();
     if ((!promptText && !img) || thinking) return;
+    clearTimeout(spectateClearTimer.current);
     setMessages((m) => [
       ...m,
       {
@@ -287,6 +383,28 @@ export default function Assistant() {
     setHasError(false);
     setThinking(true);
 
+    const guessed = inferTargetFromPrompt(promptText);
+    if (followCompanion && guessed?.path && location.pathname !== guessed.path) {
+      navigate(guessed.path);
+    }
+    setCompanionActivity({
+      dog,
+      phase: "analyzing",
+      actionLabel: img
+        ? `${name} is analyzing your attached image…`
+        : guessed
+          ? `${name} is checking ${guessed.area} and preparing a plan…`
+          : `${name} is thinking through your request…`,
+      targetPath: guessed?.path || location.pathname,
+      targetArea: guessed?.area || "Personal Workspace",
+      mascotPath: `${dog}/poses/${dog}_pose_thinking_01.png`,
+      steps: [
+        { label: img ? "Reading image" : "Analyzing prompt", status: "active" },
+        { label: guessed ? `Inspecting ${guessed.area}` : "Checking workspace", status: "pending" },
+        { label: "Preparing action", status: "pending" },
+      ],
+    });
+
     if (serverConnected && !data.settings.offline) {
       try {
         const res = await api.proposeAssistantAction({
@@ -301,12 +419,16 @@ export default function Assistant() {
         ]);
         if (res.data.proposal) {
           setProposal(res.data.proposal);
+          spectateProposal(res.data.proposal);
+        } else {
+          setCompanionActivity(null);
         }
         return;
       } catch (err) {
         if (err.code === "AI_PROVIDER_ERROR") {
           setThinking(false);
           setHasError(true);
+          setCompanionActivity(null);
           setMessages((m) => [
             ...m,
             { role: "assistant", text: err.message },
@@ -320,6 +442,10 @@ export default function Assistant() {
     timeout.current = setTimeout(() => {
       setThinking(false);
       const v = promptText;
+      const applyProposal = (nextProp) => {
+        setProposal(nextProp);
+        spectateProposal(nextProp);
+      };
       if (/meal|lunch|dinner|breakfast|snack|kcal|calor|protein/i.test(v)) {
         const calMatch = v.match(/(\d+)\s*kcal/i);
         const proMatch = v.match(/(\d+)\s*g\s*protein/i);
@@ -330,7 +456,7 @@ export default function Assistant() {
             text: "Got it! Review the nutrition entry below before I log it to your diary.",
           },
         ]);
-        setProposal({
+        applyProposal({
           type: "meal",
           food: v.replace(/^(log|add)\s+/i, "").slice(0, 60) || "Logged Meal",
           mealType: /breakfast/i.test(v)
@@ -356,7 +482,7 @@ export default function Assistant() {
             text: "Here’s your body measurement check-in ready to log.",
           },
         ]);
-        setProposal({
+        applyProposal({
           type: "measurement",
           weight: wMatch ? Number(wMatch[1]) : 70,
           height: hMatch ? Number(hMatch[1]) : 170,
@@ -371,7 +497,7 @@ export default function Assistant() {
             text: "Let’s build a fresh workout preset you can start anytime!",
           },
         ]);
-        setProposal({
+        applyProposal({
           type: "workout_preset",
           title: "20-Min Home Conditioning",
           equipment: "No equipment",
@@ -393,7 +519,7 @@ export default function Assistant() {
               : "You don’t have a saved workout preset yet. Confirm below to open Workout Presets and create one.",
           },
         ]);
-        setProposal({
+        applyProposal({
           type: "workout",
           title: firstPreset?.title || "Home Workout",
           presetId: firstPreset?.id || "",
@@ -407,7 +533,7 @@ export default function Assistant() {
             text: "I drafted a workspace document for you. Review the title, folder, and content before saving.",
           },
         ]);
-        setProposal({
+        applyProposal({
           type: "document",
           name: "Study Guide Draft",
           docType: isMd ? "md" : "note",
@@ -424,7 +550,7 @@ export default function Assistant() {
             text: "Here’s a multi-step project plan ready to add to Plan → Projects.",
           },
         ]);
-        setProposal({
+        applyProposal({
           type: "project",
           title: "Semester Capstone Project",
           description: "Structured milestones from planning to launch.",
@@ -444,7 +570,7 @@ export default function Assistant() {
             text: "Here’s a reusable routine template you can run whenever you’re ready.",
           },
         ]);
-        setProposal({
+        applyProposal({
           type: "routine",
           title: "Morning Focus Routine",
           repeat: "Daily",
@@ -462,7 +588,7 @@ export default function Assistant() {
             text: "A lovely thing to look forward to. Here’s a plan you can make your own. No date is added unless you choose one.",
           },
         ]);
-        setProposal({
+        applyProposal({
           type: "goal",
           title: "Plan a Japan trip",
           category: "Travel",
@@ -482,7 +608,7 @@ export default function Assistant() {
             text: "Here’s the task I can add to your workspace. Have a look at the details first.",
           },
         ]);
-        setProposal({
+        applyProposal({
           type: "task",
           title: "Review CSIT340 notes",
           date: TODAY,
@@ -494,7 +620,8 @@ export default function Assistant() {
           reminder: "10 minutes before",
           notes: "",
         });
-      } else
+      } else {
+        setCompanionActivity(null);
         setMessages((m) => [
           ...m,
           {
@@ -502,6 +629,7 @@ export default function Assistant() {
             text: "I can create tasks, batch schedules, projects, routines, notes/documents, bucket-list goals, workout presets, meals, and body check-ins. Ask me anything or attach a screenshot!",
           },
         ]);
+      }
     }, 350);
   }
 
@@ -509,9 +637,64 @@ export default function Assistant() {
     const p = proposal;
     if (!p) return;
 
+    const initialMeta = getAreaMetaForType(p.type);
+    const workingLabel = p.title || p.name || p.food || getProposalHeading(p);
+    clearTimeout(spectateClearTimer.current);
+
+    if (followCompanion && initialMeta.path && location.pathname !== initialMeta.path) {
+      navigate(initialMeta.path);
+    }
+    setCompanionActivity({
+      dog,
+      phase: "working",
+      actionLabel: `${name} is working on "${workingLabel}" in ${initialMeta.area}…`,
+      targetPath: initialMeta.path,
+      targetArea: initialMeta.area,
+      mascotPath: `${dog}/poses/${dog}_pose_working_01.png`,
+      steps: [
+        { label: "Analyzed request", status: "done" },
+        { label: `Opened ${initialMeta.area}`, status: "done" },
+        { label: "Writing to Neon Postgres", status: "active" },
+      ],
+    });
+
+    const finishSpectating = (dest, celebrate) => {
+      if (followCompanion && dest.path) {
+        navigate(dest.path);
+        setTimeout(() => {
+          document
+            .getElementById("pw-main")
+            ?.scrollTo({ top: 0, behavior: "smooth" });
+        }, 80);
+      }
+      const finalMeta = getAreaMetaForType(
+        p.type,
+        dest.path?.includes("/editor/") ? dest.path.split("/editor/")[1] : null,
+      );
+      setCompanionActivity({
+        dog,
+        phase: "done",
+        actionLabel: `${name} finished: ${dest.title} in ${finalMeta.area}!`,
+        targetPath: dest.path,
+        targetArea: finalMeta.area,
+        mascotPath: celebrate
+          ? "duo/duo_celebration_01.png"
+          : `${dog}/poses/${dog}_pose_success_01.png`,
+        steps: [
+          { label: "Analyzed request", status: "done" },
+          { label: `Navigated to ${finalMeta.area}`, status: "done" },
+          { label: "Saved to workspace", status: "done" },
+        ],
+      });
+      spectateClearTimer.current = setTimeout(() => {
+        setCompanionActivity(null);
+      }, 5500);
+    };
+
     if (p.type === "workout") {
       if (activeWorkout) {
         notify("A workout is already active. Finish or resume it first.");
+        setCompanionActivity(null);
         return;
       }
       const preset = data.presets.find((item) => item.id === p.presetId);
@@ -519,6 +702,7 @@ export default function Assistant() {
         notify("Create a workout preset first.");
         navigate("/lifestyle/workout-presets");
         setProposal(null);
+        setCompanionActivity(null);
         return;
       }
       setActiveWorkout({
@@ -528,14 +712,16 @@ export default function Assistant() {
         sets: {},
       });
       notify("Badi started a workout session");
-      setResult({
+      const workoutDest = {
         title: "Your workout is ready",
         path: "/lifestyle/workouts",
         workout: true,
         proposalId: p.id,
         celebrate: true,
-      });
+      };
+      setResult(workoutDest);
       setProposal(null);
+      finishSpectating(workoutDest, true);
       return;
     }
 
@@ -547,16 +733,18 @@ export default function Assistant() {
           setData((prev) => ({ ...prev, ...res.data.workspace }));
         }
         const dest = getResultDestination(p.type, res.data?.resultEntityId);
+        const celebrate = [
+          "goal",
+          "project",
+          "tasks_batch",
+          "task_complete",
+          "workout_preset",
+          "document",
+        ].includes(p.type);
         setResult({
           ...dest,
           proposalId: p.id,
-          celebrate: [
-            "goal",
-            "project",
-            "tasks_batch",
-            "task_complete",
-            "workout_preset",
-          ].includes(p.type),
+          celebrate,
         });
         setProposal(null);
         setMessages((m) => [
@@ -566,6 +754,7 @@ export default function Assistant() {
             text: "All set! Saved to Neon Postgres—you can open it directly or undo anytime.",
           },
         ]);
+        finishSpectating(dest, celebrate);
         return;
       } catch {
         // Fallback to local commit below
@@ -751,15 +940,17 @@ export default function Assistant() {
       );
     }
 
+    const celebrate = [
+      "goal",
+      "project",
+      "tasks_batch",
+      "task_complete",
+      "workout_preset",
+      "document",
+    ].includes(p.type);
     setResult({
       ...dest,
-      celebrate: [
-        "goal",
-        "project",
-        "tasks_batch",
-        "task_complete",
-        "workout_preset",
-      ].includes(p.type),
+      celebrate,
     });
     setProposal(null);
     setMessages((m) => [
@@ -769,10 +960,12 @@ export default function Assistant() {
         text: "All set. Your change is saved and can be undone anytime.",
       },
     ]);
+    finishSpectating(dest, celebrate);
   }
 
   function restartConversation() {
     clearTimeout(timeout.current);
+    clearTimeout(spectateClearTimer.current);
     setThinking(false);
     setConfirming(false);
     setHasError(false);
@@ -781,6 +974,7 @@ export default function Assistant() {
     setResult(null);
     setText("");
     setAttachedImage(null);
+    setCompanionActivity(null);
     notify("Conversation restarted");
   }
 
@@ -856,9 +1050,23 @@ export default function Assistant() {
           }}
         >
           {providers?.aiMode === "kosmos"
-            ? `Engine: Kosmos Local (${providers?.kosmosModel || "kosmos"})`
-            : `Engine: Cloud AI (${providers?.aiCloudModel || providers?.aiModel || "gemini"})`}{" "}
+            ? `Kosmos (${providers?.kosmosModel || "kosmos"})`
+            : `Cloud (${providers?.aiCloudModel || providers?.aiModel || "gemini"})`}{" "}
           <RefreshCw size={12} />
+        </button>
+        <button
+          title="Automatically follow Max & Badi to where they are working"
+          onClick={() => {
+            setFollowCompanion((v) => !v);
+            notify(
+              followCompanion
+                ? "Live spectating follow paused"
+                : "Live spectating follow enabled",
+            );
+          }}
+        >
+          {followCompanion ? <Eye size={12} /> : <EyeOff size={12} />}{" "}
+          {followCompanion ? "Follow: On" : "Follow: Off"}
         </button>
         <button
           onClick={() => {
@@ -867,9 +1075,10 @@ export default function Assistant() {
             setProposal(null);
             setResult(null);
             setHasError(false);
+            setCompanionActivity(null);
           }}
         >
-          Switch to {dog === "max" ? "Badi" : "Max"} <RefreshCw size={12} />
+          {dog === "max" ? "Badi" : "Max"} <RefreshCw size={12} />
         </button>
       </div>
       <div className="pw-assistant-transcript">
@@ -1498,6 +1707,7 @@ export default function Assistant() {
               <Button
                 onClick={() => {
                   setProposal(null);
+                  setCompanionActivity(null);
                   setMessages((m) => [
                     ...m,
                     {

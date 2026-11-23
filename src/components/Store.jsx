@@ -29,6 +29,17 @@ export function StoreProvider({ children }) {
   const [data, setData] = useState(load);
   const [toast, setToast] = useState(null);
   const [assistant, setAssistant] = useState(null);
+  const [companionActivity, setCompanionActivity] = useState(null);
+  const [followCompanion, setFollowCompanionState] = useState(
+    () => localStorage.getItem("pw-follow-companion") !== "false",
+  );
+  const setFollowCompanion = useCallback((val) => {
+    setFollowCompanionState((prev) => {
+      const next = typeof val === "function" ? val(prev) : Boolean(val);
+      localStorage.setItem("pw-follow-companion", String(next));
+      return next;
+    });
+  }, []);
   const [activeWorkout, setActiveWorkout] = useState(null);
   const [openDocs, setOpenDocs] = useState([]);
   const [drafts, setDrafts] = useState({});
@@ -300,6 +311,10 @@ export function StoreProvider({ children }) {
         undo,
         assistant,
         setAssistant,
+        companionActivity,
+        setCompanionActivity,
+        followCompanion,
+        setFollowCompanion,
         activeWorkout,
         setActiveWorkout,
         openDocs,
