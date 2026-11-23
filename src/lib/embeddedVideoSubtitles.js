@@ -7,6 +7,7 @@ const TEXT_CODECS = new Set([
 ]);
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const SUBTITLE_WINDOW_SECONDS = 15;
+const SUBTITLE_LOAD_TIMEOUT_MS = 20000;
 
 function trackLanguage(track) {
   const code = track.languageIetf || track.language;
@@ -61,7 +62,10 @@ export async function readEmbeddedSubtitles(source, video, signal, onUpdate) {
     selection?.abort();
     for (const track of attached.values()) track.mode = "disabled";
     const item = supported.find((track) => track.index === index);
-    if (!item) return;
+    if (!item) {
+      onUpdate({ loading: false, error: "" });
+      return;
+    }
     if (!attached.has(index)) {
       attached.set(index, video.addTextTrack(
         "subtitles", trackLabel(item, names), trackLanguage(item),
@@ -70,9 +74,26 @@ export async function readEmbeddedSubtitles(source, video, signal, onUpdate) {
     const track = attached.get(index);
     track.mode = "showing";
     selection = new AbortController();
-    const runSignal = AbortSignal.any([signal, selection.signal]);
+    const operation = selection;
+    const runSignal = AbortSignal.any([signal, operation.signal]);
     for (const cue of Array.from(track.cues || [])) track.removeCue(cue);
-    onUpdate({ loading: true, error: "" });
+    let loadTimer;
+    function finishLoading(error = "") {
+      clearTimeout(loadTimer);
+      loadTimer = undefined;
+      onUpdate({ loading: false, error });
+    }
+    function startLoading() {
+      clearTimeout(loadTimer);
+      onUpdate({ loading: true, error: "" });
+      loadTimer = setTimeout(() => {
+        if (runSignal.aborted) return;
+        operation.abort();
+        finishLoading("Subtitles took too long to load.");
+      }, SUBTITLE_LOAD_TIMEOUT_MS);
+    }
+    runSignal.addEventListener("abort", () => clearTimeout(loadTimer), { once: true });
+    startLoading();
     const added = new Set();
     function addCue(frame) {
       const text = subtitleCueText(item.codecId, frame.data);
@@ -82,28 +103,32 @@ export async function readEmbeddedSubtitles(source, video, signal, onUpdate) {
       if (text && Number.isFinite(start) && !added.has(key)) {
         added.add(key);
         track.addCue(new VTTCue(start, start + duration, text));
-        if (added.size === 1) onUpdate({ loading: false, error: "" });
+        if (loadTimer !== undefined) finishLoading();
       }
     }
     async function readSequential() {
       try {
-        for await (const frame of container.frames([item], { signal: runSignal, concurrency: 3 })) {
+        for await (const frame of container.frames([item], { signal: runSignal, via: "walk", concurrency: 3 })) {
           if (runSignal.aborted) return;
           addCue(frame);
         }
-        if (!runSignal.aborted) onUpdate({ loading: false, error: "" });
+        if (!runSignal.aborted) finishLoading();
       } catch {
-        if (!runSignal.aborted) onUpdate({ loading: false, error: "This subtitle track could not be read." });
+        if (!runSignal.aborted) finishLoading("This subtitle track could not be read.");
       }
     }
 
     const picture = container.tracks.find(({ type }) => type === "video");
-    if (!picture || item.codecId !== "S_TEXT/UTF8") {
+    if (!picture) {
       void readSequential();
       return;
     }
     const scale = container.info.timestampScale / 1_000_000;
-    seekIndex ??= openMatroskaSubtitleWindows(source, picture.number, scale, signal);
+    seekIndex ??= openMatroskaSubtitleWindows(source, picture.number, scale, signal)
+      .catch((error) => {
+        seekIndex = undefined;
+        throw error;
+      });
     const completed = new Set();
     const seen = new Set();
     let pending;
@@ -113,7 +138,11 @@ export async function readEmbeddedSubtitles(source, video, signal, onUpdate) {
       if (force) pending?.abort();
       if (pending && !pending.signal.aborted) return;
       const window = Math.floor(video.currentTime / SUBTITLE_WINDOW_SECONDS);
-      if (completed.has(window)) return;
+      if (completed.has(window)) {
+        if (force) finishLoading();
+        return;
+      }
+      if (force) startLoading();
       const start = window * SUBTITLE_WINDOW_SECONDS;
       const controller = new AbortController();
       pending = controller;
@@ -121,6 +150,7 @@ export async function readEmbeddedSubtitles(source, video, signal, onUpdate) {
       void (async () => {
         try {
           const mediaIndex = await seekIndex;
+          if (mediaIndex.encodedTracks.has(item.number)) throw new Error("Encoded subtitle track requires sequential reading.");
           for await (const frame of readMatroskaSubtitleWindow(
             source, mediaIndex, item, (start - 5) * 1000,
             (start + SUBTITLE_WINDOW_SECONDS + 5) * 1000, scale, seen, windowSignal,
@@ -130,7 +160,7 @@ export async function readEmbeddedSubtitles(source, video, signal, onUpdate) {
           }
           if (windowSignal.aborted) return;
           completed.add(window);
-          onUpdate({ loading: false, error: "" });
+          finishLoading();
         } catch {
           if (windowSignal.aborted) return;
           usingFallback = true;

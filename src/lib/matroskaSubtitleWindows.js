@@ -3,6 +3,7 @@ const ID = {
   cues: 0x1c53bb6b, cuePoint: 0xbb, cueTime: 0xb3, cuePositions: 0xb7,
   cueTrack: 0xf7, cueCluster: 0xf1, cluster: 0x1f43b675, timestamp: 0xe7,
   simpleBlock: 0xa3, blockGroup: 0xa0, block: 0xa1, blockDuration: 0x9b,
+  tracks: 0x1654ae6b, trackEntry: 0xae, trackNumber: 0xd7, contentEncodings: 0x6d80,
 };
 const MAX_ELEMENT_BYTES = 16 * 1024 * 1024;
 
@@ -81,25 +82,27 @@ export async function openMatroskaSubtitleWindows(source, videoNumber, scale, si
   if (!segment) throw new Error("Matroska segment missing.");
   const end = segment.size === null ? fileEnd : Math.min(fileEnd, segment.start + segment.size);
   let cueHeader;
+  let tracksHeader;
   for (let at = segment.start; at < end;) {
     const header = await readHeader(source, at, end, signal);
-    if (header.id === ID.cues) {
-      cueHeader = header;
-      break;
-    }
+    if (header.id === ID.cues) cueHeader = header;
+    if (header.id === ID.tracks) tracksHeader = header;
     if (header.id === ID.seekHead) {
       for (const seek of children(await readBody(source, header, end, signal))) {
         if (seek.id !== ID.seek) continue;
         const index = fields(seek.data);
         const target = index.get(ID.seekId);
         const position = index.get(ID.seekPosition);
-        if (target && position && uint(target) === ID.cues) {
-          cueHeader = await readHeader(source, segment.start + uint(position), end, signal);
-          break;
+        if (!target || !position) continue;
+        const targetId = uint(target);
+        if (targetId === ID.cues || targetId === ID.tracks) {
+          const pointed = await readHeader(source, segment.start + uint(position), end, signal);
+          if (pointed.id === ID.cues) cueHeader = pointed;
+          if (pointed.id === ID.tracks) tracksHeader = pointed;
         }
       }
     }
-    if (cueHeader || header.id === ID.cluster || header.size === null) break;
+    if ((cueHeader && tracksHeader) || header.id === ID.cluster || header.size === null) break;
     at = header.start + header.size;
   }
   if (cueHeader?.id !== ID.cues) throw new Error("Matroska seek index missing.");
@@ -122,7 +125,16 @@ export async function openMatroskaSubtitleWindows(source, videoNumber, scale, si
   }
   cues.sort((a, b) => a.time - b.time);
   if (!cues.length) throw new Error("Matroska seek index has no picture entries.");
-  return { fileEnd: end, cues };
+  const encodedTracks = new Set();
+  if (tracksHeader) {
+    for (const entry of children(await readBody(source, tracksHeader, end, signal))) {
+      if (entry.id !== ID.trackEntry) continue;
+      const track = fields(entry.data);
+      const number = track.get(ID.trackNumber);
+      if (number && track.has(ID.contentEncodings)) encodedTracks.add(uint(number));
+    }
+  }
+  return { fileEnd: end, cues, encodedTracks };
 }
 
 export async function* readMatroskaSubtitleWindow(source, index, track, from, to, scale, seen, signal) {

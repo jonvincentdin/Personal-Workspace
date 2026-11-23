@@ -2278,6 +2278,11 @@ function VideoPlayer({
             />
           )}
           {videoTracks?.subtitlesLoading && <p className="pw-muted" role="status">Reading subtitles…</p>}
+          {videoTracks?.subtitleError && videoTracks.subtitles && videoTracks.subtitleIndex >= 0 && (
+            <Button type="button" onClick={() => videoTracks.subtitles.select(videoTracks.subtitleIndex)}>
+              Retry subtitles
+            </Button>
+          )}
           {videoTracks?.subtitles?.options.some((track) => !track.supported) && (
             <p className="pw-muted">Some embedded subtitle tracks use an unsupported format.</p>
           )}

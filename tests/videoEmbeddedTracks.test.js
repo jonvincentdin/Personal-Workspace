@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { playCompatibleAudio } from "../src/lib/compatibleVideoAudio.js";
-import { subtitleCueText } from "../src/lib/embeddedVideoSubtitles.js";
+import { openContainer } from "mkvpeek/browser";
+import { readEmbeddedSubtitles, subtitleCueText } from "../src/lib/embeddedVideoSubtitles.js";
 import { openMatroskaSubtitleWindows, readMatroskaSubtitleWindow } from "../src/lib/matroskaSubtitleWindows.js";
 import { videoByteRanges } from "../src/lib/videoByteRanges.js";
 
 vi.mock("mediabunny", () => ({ AudioBufferSink: class {} }));
+vi.mock("mkvpeek/browser", () => ({ openContainer: vi.fn() }));
 
 it("changes decoded volume and restores it after mute even while the video is paused", async () => {
   const gain = { gain: { value: 1 }, connect: vi.fn() };
@@ -83,7 +85,7 @@ describe("embedded subtitle text", () => {
   });
 });
 
-it("uses the Matroska seek index to read captions around the selected time", async () => {
+it("uses the Matroska seek index to display an ASS caption at the playhead", async () => {
   function element(id, payload) {
     return Buffer.concat([Buffer.from(id, "hex"), Buffer.from([0x80 | payload.length]), payload]);
   }
@@ -112,7 +114,8 @@ it("uses the Matroska seek index to read captions around the selected time", asy
     ]));
   }
   const early = cluster(1_000, "Early");
-  const later = cluster(40_000, "Later");
+  const laterText = "0,0,Default,,0,0,0,,Later";
+  const later = cluster(40_000, laterText);
   const first = seekHeader(0).length;
   const second = first + early.length;
   const cuePosition = second + later.length;
@@ -132,6 +135,67 @@ it("uses the Matroska seek index to read captions around the selected time", asy
   const result = await Array.fromAsync(readMatroskaSubtitleWindow(
     source, index, { number: 2 }, 40_000, 48_000, 1, new Set(), signal,
   ));
-  expect(result).toEqual([{ data: Buffer.from("Later"), startMs: 39_990, durationMs: 2500 }]);
-  expect(source.read.mock.calls.some(([at]) => at === first + 5)).toBe(false);
+  expect(result).toEqual([{ data: Buffer.from(laterText), startMs: 39_990, durationMs: 2500 }]);
+  expect(source.read.mock.calls.some(([at, length]) => at === first + 10 && length === early.length - 5)).toBe(false);
+
+  const controller = new AbortController();
+  const subtitle = { index: 1, number: 2, name: "English Full", type: "subtitle", codecId: "S_TEXT/ASS", flags: {} };
+  const frames = vi.fn(() => {
+    throw new Error("The ASS track should use indexed reads.");
+  });
+  openContainer.mockResolvedValueOnce({
+    tracks: [{ number: 1, type: "video" }, subtitle],
+    info: { timestampScale: 1_000_000 },
+    readable: () => true,
+    frames,
+    close: async () => {},
+  });
+  const textTrack = { cues: [], addCue: vi.fn(), mode: "disabled" };
+  textTrack.addCue.mockImplementation((cue) => textTrack.cues.push(cue));
+  const video = Object.assign(new EventTarget(), { currentTime: 41, addTextTrack: () => textTrack });
+  const update = vi.fn();
+  vi.stubGlobal("VTTCue", class {
+    constructor(startTime, endTime, text) { Object.assign(this, { startTime, endTime, text }); }
+  });
+  try {
+    const subtitles = await readEmbeddedSubtitles(source, video, controller.signal, update);
+    subtitles.select(subtitle.index);
+    await vi.waitFor(() => expect(update).toHaveBeenLastCalledWith({ loading: false, error: "" }));
+    expect(textTrack.cues).toContainEqual({ startTime: 39.99, endTime: 42.49, text: "Later" });
+    expect(textTrack.mode).toBe("showing");
+    expect(frames).not.toHaveBeenCalled();
+  } finally {
+    controller.abort();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("reports a stalled track and cancels the read", async () => {
+  const controller = new AbortController();
+  const track = { index: 1, number: 2, type: "subtitle", codecId: "S_TEXT/ASS", flags: {} };
+  let readSignal;
+  openContainer.mockResolvedValueOnce({
+    tracks: [track],
+    readable: () => true,
+    async *frames(_, { signal }) {
+      readSignal = signal;
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      yield null;
+    },
+    close: async () => {},
+  });
+  const video = { addTextTrack: () => ({ cues: [] }) };
+  const update = vi.fn();
+  vi.useFakeTimers();
+  try {
+    const subtitles = await readEmbeddedSubtitles({}, video, controller.signal, update);
+    subtitles.select(track.index);
+    expect(update).toHaveBeenLastCalledWith({ loading: true, error: "" });
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(readSignal.aborted).toBe(true);
+    expect(update).toHaveBeenLastCalledWith({ loading: false, error: "Subtitles took too long to load." });
+  } finally {
+    controller.abort();
+    vi.useRealTimers();
+  }
 });
