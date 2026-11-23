@@ -1038,6 +1038,7 @@ function driveItem(file) {
   else if (mimeType.startsWith("image/")) type = "image";
   else if (mimeType === "application/pdf") type = "pdf";
   else if (["txt", "md", "json", "csv", "docx", "xlsx", "pdf"].includes(extension)) type = extension;
+  else if (["srt", "vtt", "sub", "ass", "ssa"].includes(extension) || mimeType === "text/vtt" || mimeType === "application/x-subrip") type = extension || "vtt";
   else if (extension === "tsv") type = "csv";
   else if (mimeType === "text/plain") type = "txt";
   else if (mimeType === "text/markdown") type = "md";

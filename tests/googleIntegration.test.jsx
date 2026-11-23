@@ -208,24 +208,27 @@ describe("Google OAuth deployment configuration", () => {
   });
 });
 
-it("copies nested and empty folders, preserves text, and keeps large video linked", async () => {
+it("copies nested and empty folders, preserves text and subtitles, and keeps large video linked", async () => {
   const root = { id: "rootFolder", name: "Reports", type: "folder" };
   const empty = { id: "empty", name: "Empty", type: "folder" };
   const text = { id: "text", name: "Report.txt", type: "txt", mimeType: "text/plain", canDownload: true, sizeBytes: 7 };
+  const sub = { id: "sub", name: "Movie.srt", type: "srt", mimeType: "application/x-subrip", canDownload: true, sizeBytes: 25 };
   const video = { id: "video", name: "Presentation.mkv", type: "video", sizeBytes: 5_000_000_000 };
   const list = vi.fn(async (id, token) => {
     if (id === empty.id) return { entries: [] };
-    return token ? { entries: [video] } : { entries: [empty, text], nextPageToken: "page2" };
+    return token ? { entries: [video] } : { entries: [empty, text, sub], nextPageToken: "page2" };
   });
-  const bytes = vi.fn(async () => new Response("Summary"));
+  const bytes = vi.fn(async (fileId) => new Response(fileId === "sub" ? "1\n00:00:00,000 --> 00:00:02,000\nHello" : "Summary"));
   const plan = await collectDriveImport({ item: async () => root, list, bytes }, root.id);
   expect(plan.folders).toEqual([[], ["Empty"]]);
   expect(plan.files.map(({ item, path, content }) => ({ id: item.id, path, content }))).toEqual([
     { id: text.id, path: [], content: "Summary" },
+    { id: sub.id, path: [], content: "1\n00:00:00,000 --> 00:00:02,000\nHello" },
     { id: video.id, path: [], content: null },
   ]);
   expect(list).toHaveBeenCalledWith(root.id, "page2");
-  expect(bytes).toHaveBeenCalledExactlyOnceWith(text.id);
+  expect(bytes).toHaveBeenCalledWith(text.id);
+  expect(bytes).toHaveBeenCalledWith(sub.id);
 });
 
 function render(path, configured = false, driveAccounts = []) {

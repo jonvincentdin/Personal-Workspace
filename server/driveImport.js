@@ -3,7 +3,17 @@ import { withTransaction } from "../db/pool.js";
 import { openGoogleDrive } from "./googleIntegration.js";
 import { mapFileRow } from "./workspaceRepository.js";
 
-const COPIED_TEXT = new Set(["txt", "md", "csv", "json"]);
+const COPIED_TEXT = new Set([
+  "txt",
+  "md",
+  "csv",
+  "json",
+  "srt",
+  "vtt",
+  "sub",
+  "ass",
+  "ssa",
+]);
 const ENTRY_LIMIT = 500;
 const FILE_LIMIT = 512 * 1024;
 const TEXT_LIMIT = 5 * 1024 * 1024;

@@ -1891,6 +1891,15 @@ function ImageEditor({ file, annotations = {}, onAnnotate }) {
   );
 }
 
+function srtToVtt(rawText) {
+  if (!rawText) return "";
+  if (/^\s*WEBVTT/i.test(rawText)) return rawText;
+  const normalized = rawText
+    .replace(/\r\n|\r/g, "\n")
+    .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
+  return `WEBVTT\n\n${normalized}`;
+}
+
 function VideoPlayer({
   file,
   annotations = {},
@@ -1899,6 +1908,7 @@ function VideoPlayer({
   offline,
   driveConnected,
   notify,
+  siblingFiles = [],
 }) {
   const videoRef = useRef(null);
   const filePickerRef = useRef(null);
@@ -1916,6 +1926,45 @@ function VideoPlayer({
   const [embeddedTracks, setEmbeddedTracks] = useState(null);
   const [nativePlaybackError, setNativePlaybackError] = useState(null);
   const restoredRef = useRef(false);
+
+  const externalSubtitles = useMemo(() => {
+    return (siblingFiles || [])
+      .filter((f) => {
+        const name = (f.name || f.original_name || "").toLowerCase();
+        return (
+          f.content &&
+          (name.endsWith(".srt") ||
+            name.endsWith(".vtt") ||
+            name.endsWith(".sub") ||
+            name.endsWith(".ass") ||
+            name.endsWith(".ssa") ||
+            ["srt", "vtt", "sub", "ass", "ssa"].includes(f.type))
+        );
+      })
+      .map((f) => {
+        try {
+          const vtt = srtToVtt(f.content);
+          const blob = new Blob([vtt], { type: "text/vtt" });
+          const url = URL.createObjectURL(blob);
+          return { id: f.id, name: f.name || "Subtitle", url };
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  }, [siblingFiles]);
+
+  useEffect(() => {
+    return () => {
+      externalSubtitles.forEach((s) => {
+        try {
+          URL.revokeObjectURL(s.url);
+        } catch {
+          // ignore
+        }
+      });
+    };
+  }, [externalSubtitles]);
 
   const driveFileId = annotations?.driveFileId || "";
   const driveAccountKey = annotations?.driveAccountKey;
@@ -2248,7 +2297,17 @@ function VideoPlayer({
                   onAnnotate({ ...annotations, resumeSeconds: t });
                 }
               }}
-            />
+            >
+              {externalSubtitles.map((sub, idx) => (
+                <track
+                  key={sub.id}
+                  label={sub.name}
+                  kind="subtitles"
+                  src={sub.url}
+                  default={idx === 0 && !videoTracks?.subtitles?.options?.length}
+                />
+              ))}
+            </video>
           ) : (
             <div className="pw-video-relink">
               <Film size={36} />
@@ -2840,6 +2899,9 @@ export default function Editors() {
             ? Boolean(data.connections?.[file.annotations.driveAccountKey])
             : Boolean(data.connections?.drive)}
           notify={notify}
+          siblingFiles={data.files.filter(
+            (f) => !f.deleted && f.folder === file.folder && f.id !== file.id,
+          )}
         />
       ) : (
         <ImageEditor

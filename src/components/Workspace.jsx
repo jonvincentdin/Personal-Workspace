@@ -33,6 +33,8 @@ import {
   rememberSessionMediaUrl,
   deleteLocalFileHandle,
   formatFileSize,
+  supportsOpfs,
+  saveVideoToOpfs,
   isVideoSavedOffline,
   parseCloudVideoUrl,
 } from "../lib/localMediaStore";
@@ -541,6 +543,7 @@ export default function Workspace() {
   const [folderAction, setFolderAction] = useState(null);
   const [renameFolderVal, setRenameFolderVal] = useState("");
   const [dragOverFolder, setDragOverFolder] = useState(null);
+  const [offlineSavingFolder, setOfflineSavingFolder] = useState(null);
   const [name, setName] = useState("");
   const [destination, setDestination] = useState("Personal");
   const [confirm, setConfirm] = useState(null);
@@ -712,6 +715,60 @@ export default function Workspace() {
     setFolderAction(null);
   }
 
+  async function saveFolderOffline(folderPath) {
+    if (!folderPath) return;
+    const leaf = folderPath.split("/").pop() || folderPath;
+    const folderFiles = activeFiles.filter(
+      (f) => f.folder === folderPath || f.folder?.startsWith(folderPath + "/"),
+    );
+    if (!folderFiles.length) {
+      notify(`Folder “${leaf}” is empty.`);
+      return;
+    }
+    const videos = folderFiles.filter((f) => f.type === "video");
+    const needVideos = videos.filter((f) => !isVideoSavedOffline(f.id));
+    if (!needVideos.length) {
+      notify(`Folder “${leaf}” (${folderFiles.length} items/subtitles) is ready for offline use.`);
+      return;
+    }
+    if (!supportsOpfs()) {
+      notify("Offline OPFS downloads are not supported on this browser.");
+      return;
+    }
+    setOfflineSavingFolder({ folderName: leaf, current: 0, total: needVideos.length });
+    let savedCount = 0;
+    try {
+      for (let i = 0; i < needVideos.length; i++) {
+        const v = needVideos[i];
+        setOfflineSavingFolder({
+          folderName: leaf,
+          current: i + 1,
+          total: needVideos.length,
+          name: v.name,
+        });
+        const driveId = v.annotations?.driveFileId;
+        const driveAcc = v.annotations?.driveAccountKey;
+        const streamUrl = driveId
+          ? `/api/v1/drive/files/${driveId}/stream${driveAcc ? `?account=${encodeURIComponent(driveAcc)}` : ""}`
+          : v.storageKey
+            ? `/api/v1/files/${v.id}/stream`
+            : v.url || v.annotations?.cloudUrl || "";
+        if (streamUrl) {
+          await saveVideoToOpfs(v.id, streamUrl, {
+            mimeType: v.mimeType || "video/mp4",
+            name: v.name,
+          });
+          savedCount++;
+        }
+      }
+      notify(`Saved folder “${leaf}” offline (${savedCount} videos and all subtitles/files ready).`);
+    } catch (err) {
+      notify(err?.message || "Could not save all items in folder offline.");
+    } finally {
+      setOfflineSavingFolder(null);
+    }
+  }
+
   function handleRemoveFolder(folderPath) {
     const parent = folderPath.includes("/")
       ? folderPath.slice(0, folderPath.lastIndexOf("/"))
@@ -739,6 +796,60 @@ export default function Workspace() {
       );
     }
     setFolderAction(null);
+  }
+
+  async function saveFolderOffline(folderPath) {
+    if (!folderPath) return;
+    const leaf = folderPath.split("/").pop() || folderPath;
+    const folderFiles = activeFiles.filter(
+      (f) => f.folder === folderPath || f.folder?.startsWith(folderPath + "/"),
+    );
+    if (!folderFiles.length) {
+      notify(`Folder “${leaf}” is empty.`);
+      return;
+    }
+    const videos = folderFiles.filter((f) => f.type === "video");
+    const needVideos = videos.filter((f) => !isVideoSavedOffline(f.id));
+    if (!needVideos.length) {
+      notify(`Folder “${leaf}” (${folderFiles.length} items/subtitles) is ready for offline use.`);
+      return;
+    }
+    if (!supportsOpfs()) {
+      notify("Offline OPFS downloads are not supported on this browser.");
+      return;
+    }
+    setOfflineSavingFolder({ folderName: leaf, current: 0, total: needVideos.length });
+    let savedCount = 0;
+    try {
+      for (let i = 0; i < needVideos.length; i++) {
+        const v = needVideos[i];
+        setOfflineSavingFolder({
+          folderName: leaf,
+          current: i + 1,
+          total: needVideos.length,
+          name: v.name,
+        });
+        const driveId = v.annotations?.driveFileId;
+        const driveAcc = v.annotations?.driveAccountKey;
+        const streamUrl = driveId
+          ? `/api/v1/drive/files/${driveId}/stream${driveAcc ? `?account=${encodeURIComponent(driveAcc)}` : ""}`
+          : v.storageKey
+            ? `/api/v1/files/${v.id}/stream`
+            : v.url || v.annotations?.cloudUrl || "";
+        if (streamUrl) {
+          await saveVideoToOpfs(v.id, streamUrl, {
+            mimeType: v.mimeType || "video/mp4",
+            name: v.name,
+          });
+          savedCount++;
+        }
+      }
+      notify(`Saved folder “${leaf}” offline (${savedCount} videos and all subtitles/files ready).`);
+    } catch (err) {
+      notify(err?.message || "Could not save all items in folder offline.");
+    } finally {
+      setOfflineSavingFolder(null);
+    }
   }
 
   function moveFileToFolder(fileId, targetFolderPath) {
@@ -1116,6 +1227,20 @@ export default function Workspace() {
           path={breadcrumbParts.map((name, index) => ({ name, id: breadcrumbParts.slice(0, index + 1).join("/") }))}
           onOpen={setCurrentFolder}
         >
+          {currentFolder && (
+            <Button
+              type="button"
+              kind="text"
+              icon={Download}
+              className="pw-drive-save-offline"
+              disabled={Boolean(offlineSavingFolder)}
+              onClick={() => saveFolderOffline(currentFolder)}
+            >
+              {offlineSavingFolder?.folderName === currentFolder.split("/").pop()
+                ? `Saving (${offlineSavingFolder.current}/${offlineSavingFolder.total})…`
+                : "Save folder offline"}
+            </Button>
+          )}
           <Button type="button" kind="text" icon={FolderPlus} className="pw-drive-new-folder" onClick={openNewFolderModal}>
             New folder
           </Button>
@@ -1471,6 +1596,18 @@ export default function Workspace() {
                 }}
               >
                 Open folder
+              </Button>
+              <Button
+                type="button"
+                icon={Download}
+                disabled={Boolean(offlineSavingFolder)}
+                onClick={() => {
+                  const target = folderAction;
+                  setFolderAction(null);
+                  saveFolderOffline(target);
+                }}
+              >
+                Save folder offline
               </Button>
               {!defaultFolders.includes(folderAction) && (
                 <Button
