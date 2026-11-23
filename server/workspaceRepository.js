@@ -790,15 +790,28 @@ export async function syncWorkspaceSnapshot(userId, snapshot) {
     }
 
     if (Array.isArray(snapshot.folders)) {
-      for (const folderName of snapshot.folders) {
-        if (folderName && typeof folderName === "string") {
-          await client.query(
-            `INSERT INTO folders (id, user_id, name, source)
-             VALUES ($1, $2, $3, 'app')
-             ON CONFLICT (user_id, name) DO NOTHING`,
-            [crypto.randomUUID(), userId, folderName.trim()],
-          );
-        }
+      const cleanFolders = Array.from(
+        new Set(
+          snapshot.folders
+            .filter((f) => typeof f === "string" && f.trim())
+            .map((f) => f.trim()),
+        ),
+      );
+      for (const folderName of cleanFolders) {
+        await client.query(
+          `INSERT INTO folders (id, user_id, name, source, deleted_at)
+           VALUES ($1, $2, $3, 'app', NULL)
+           ON CONFLICT (user_id, name) DO UPDATE SET deleted_at = NULL`,
+          [crypto.randomUUID(), userId, folderName],
+        );
+      }
+      if (cleanFolders.length) {
+        await client.query(
+          `UPDATE folders
+           SET deleted_at = NOW()
+           WHERE user_id = $1 AND deleted_at IS NULL AND NOT (name = ANY($2::text[]))`,
+          [userId, cleanFolders],
+        );
       }
     }
 

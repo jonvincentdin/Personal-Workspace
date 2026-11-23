@@ -15,11 +15,24 @@ import {
   Copy,
   Cloud,
   ArrowRight,
+  SlidersHorizontal,
+  Sparkles,
+  FolderPlus,
+  X,
+  Film,
 } from "lucide-react";
 import { zipSync, strToU8 } from "fflate";
 import { useStore } from "./Store";
 import { formats, TODAY, uid } from "../data/fixtures";
 import { api } from "../lib/apiClient";
+import {
+  supportsFileSystemAccess,
+  pickLocalVideoHandle,
+  saveLocalFileHandle,
+  rememberSessionMediaUrl,
+  deleteLocalFileHandle,
+  formatFileSize,
+} from "../lib/localMediaStore";
 import {
   Button,
   IconButton,
@@ -35,16 +48,22 @@ import {
   download,
 } from "./ui";
 
-export function NewDocument({ onClose }) {
+export function NewDocument({ onClose, defaultFolder = "Personal" }) {
   const { data, add, setOpenDocs } = useStore();
   const navigate = useNavigate();
   const [type, setType] = useState(null);
   const [name, setName] = useState("");
-  const [folder, setFolder] = useState("Personal");
+  const [folder, setFolder] = useState(defaultFolder || "Personal");
   const [template, setTemplate] = useState("Blank");
   const selected = formats.find((f) => f.type === type);
   const folderOptions = Array.from(
-    new Set(["Personal", "Projects", "Travel", ...(data.folders || [])]),
+    new Set([
+      "Personal",
+      "Projects",
+      "Travel",
+      ...(data.folders || []),
+      defaultFolder,
+    ].filter(Boolean)),
   );
 
   function create(e) {
@@ -81,7 +100,7 @@ export function NewDocument({ onClose }) {
         lastOpenedAt: new Date().toISOString(),
       },
       "Document created",
-      "/workspace/notes-library",
+      "/workspace/all-documents",
     );
     setOpenDocs((v) => [...v, file.id]);
     navigate("/workspace/editor/" + file.id);
@@ -296,7 +315,7 @@ function GoogleDrive() {
                       modified: TODAY,
                     },
                     "File imported as a separate App Drive copy",
-                    "/workspace/notes-library",
+                    "/workspace/all-documents",
                   );
                   navigate("/workspace/editor/" + file.id);
                 }}
@@ -349,6 +368,9 @@ export default function Workspace() {
     drafts,
     notify,
     serverConnected,
+    setAssistant,
+    bringDocumentsToAssistant,
+    assistantDocs,
   } = useStore();
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
@@ -365,7 +387,15 @@ export default function Workspace() {
   const [upload, setUpload] = useState(null);
   const [favorites, setFavorites] = useState(false);
   const [folderNew, setFolderNew] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [folderError, setFolderError] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const input = useRef(null);
+  const activeFilterCount =
+    (folder !== "All folders" ? 1 : 0) +
+    (type !== "All types" ? 1 : 0) +
+    (favorites ? 1 : 0) +
+    (sort !== "Recent first" ? 1 : 0);
 
   if (view === "google-drive") return <GoogleDrive />;
 
@@ -415,7 +445,51 @@ export default function Workspace() {
           ? "App Drive"
           : trash
             ? "Trash"
-            : "Notes Library";
+            : "All Documents";
+
+  const activeFiles = data.files.filter((f) => !f.deleted);
+  const defaultFolders = ["Personal", "Projects", "Travel"];
+
+  function openNewFolderModal() {
+    setNewFolderName("");
+    setFolderError("");
+    setFolderNew(true);
+  }
+
+  function handleCreateFolder(e) {
+    e.preventDefault();
+    const cleaned = newFolderName.trim();
+    if (!cleaned) {
+      setFolderError("Enter a folder name.");
+      return;
+    }
+    const existing = allFolders.find(
+      (f) => f.toLowerCase() === cleaned.toLowerCase(),
+    );
+    if (existing) {
+      setFolderError(`Folder “${existing}” already exists.`);
+      return;
+    }
+    commit(`Folder “${cleaned}” created`, (d) => ({
+      ...d,
+      folders: [...(d.folders || []), cleaned],
+    }));
+    setFolder(cleaned);
+    setNewFolderName("");
+    setFolderError("");
+    setFolderNew(false);
+  }
+
+  function handleRemoveFolder(folderName) {
+    commit(`Folder “${folderName}” removed`, (d) => ({
+      ...d,
+      folders: (d.folders || []).filter((x) => x !== folderName),
+      files: (d.files || []).map((f) =>
+        f.folder === folderName ? { ...f, folder: "Personal" } : f,
+      ),
+    }));
+    if (folder === folderName) setFolder("All folders");
+  }
 
   async function importFiles(list) {
     const chosen = [...list];
@@ -426,21 +500,23 @@ export default function Workspace() {
     });
     const records = [];
     for (const f of chosen) {
-      if (f.size > 10 * 1024 * 1024) {
-        notify(`${f.name}: files over 10 MB are not supported.`);
-        continue;
-      }
       const ext = f.name.split(".").pop().toLowerCase();
       const fileType =
         ext === "png" || ext === "jpg" || ext === "jpeg" || ext === "webp"
           ? "image"
-          : ext === "tsv"
-            ? "csv"
-            : ["txt", "md", "json", "csv", "docx", "xlsx", "pdf"].includes(ext)
-              ? ext
-              : null;
+          : ["mp4", "webm", "mov", "m4v", "ogv", "mkv"].includes(ext)
+            ? "video"
+            : ext === "tsv"
+              ? "csv"
+              : ["txt", "md", "json", "csv", "docx", "xlsx", "pdf"].includes(ext)
+                ? ext
+                : null;
       if (!fileType) {
         notify(`${f.name}: unsupported type. Original file unchanged.`);
+        continue;
+      }
+      if (fileType !== "video" && f.size > 10 * 1024 * 1024) {
+        notify(`${f.name}: non-video files over 10 MB are not supported.`);
         continue;
       }
       let content = "";
@@ -461,8 +537,37 @@ export default function Workspace() {
       const targetFolder = folder === "All folders" ? "Personal" : folder;
       const cleanName =
         f.name.replace(/\.[^.]+$/, "") + (duplicate ? " (imported copy)" : "");
+      const blobUrl = URL.createObjectURL(f);
+      let uploadedRow = null;
 
-      if (serverConnected && !data.settings.offline) {
+      if (fileType === "video") {
+        rememberSessionMediaUrl(id, blobUrl);
+        if (serverConnected && !data.settings.offline) {
+          try {
+            const res = await api.uploadFileStream(
+              f,
+              {
+                id,
+                name: cleanName,
+                originalName: f.name,
+                type: "video",
+                folder: targetFolder,
+                source: "Local disk stream · offline-ready",
+                modified: TODAY,
+              },
+              (pct) => {
+                setUpload({
+                  name: `Streaming ${f.name} (${pct}%)`,
+                  progress: Math.max(5, pct),
+                });
+              },
+            );
+            uploadedRow = res?.data || null;
+          } catch {
+            // Keep instant local blob playback even if server is offline
+          }
+        }
+      } else if (serverConnected && !data.settings.offline) {
         try {
           const buf = await f.arrayBuffer();
           const bytes = new Uint8Array(buf);
@@ -470,7 +575,7 @@ export default function Workspace() {
           for (let i = 0; i < bytes.byteLength; i++) {
             binary += String.fromCharCode(bytes[i]);
           }
-          await api.uploadFile({
+          const res = await api.uploadFile({
             id,
             name: cleanName,
             originalName: f.name,
@@ -482,6 +587,7 @@ export default function Workspace() {
             base64Data: btoa(binary),
             modified: TODAY,
           });
+          uploadedRow = res?.data || null;
         } catch {
           // Fallback to local state if upload fails
         }
@@ -492,14 +598,21 @@ export default function Workspace() {
         name: cleanName,
         originalName: f.name,
         type: fileType,
+        mimeType: f.type || (fileType === "video" ? "video/mp4" : "application/octet-stream"),
         folder: targetFolder,
+        storageKey: uploadedRow?.storageKey || null,
+        sizeBytes: f.size,
         source:
-          serverConnected && !data.settings.offline
-            ? "App Drive copy · original preserved"
-            : "Local import · original preserved",
+          fileType === "video"
+            ? uploadedRow?.storageKey
+              ? "Local disk stream · zero DB bloat"
+              : "Offline session video · original preserved"
+            : serverConnected && !data.settings.offline
+              ? "App Drive copy · original preserved"
+              : "Local import · original preserved",
         content,
-        url: URL.createObjectURL(f),
-        temporary: !serverConnected || data.settings.offline,
+        url: blobUrl,
+        temporary: !uploadedRow?.storageKey,
         modified: TODAY,
         pending: data.settings.offline,
       });
@@ -508,10 +621,50 @@ export default function Workspace() {
       commit(
         `${records.length} file ${records.length === 1 ? "copy" : "copies"} imported`,
         (d) => ({ ...d, files: [...d.files, ...records] }),
-        "/workspace/app-drive",
+        records.length === 1 && records[0].type === "video"
+          ? `/workspace/editor/${records[0].id}`
+          : "/workspace/all-documents",
       );
     setUpload({ name: "Import complete", progress: 100 });
     setTimeout(() => setUpload(null), 2000);
+  }
+
+  async function linkOfflineLocalVideo() {
+    try {
+      const picked = await pickLocalVideoHandle();
+      if (!picked) return;
+      const { handle, file } = picked;
+      const id = uid();
+      const targetFolder = folder === "All folders" ? "Personal" : folder;
+      const cleanName = file.name.replace(/\.[^.]+$/, "");
+      const blobUrl = URL.createObjectURL(file);
+      await saveLocalFileHandle(id, handle);
+      rememberSessionMediaUrl(id, blobUrl);
+      const record = {
+        id,
+        name: cleanName,
+        originalName: file.name,
+        type: "video",
+        mimeType: file.type || "video/mp4",
+        folder: targetFolder,
+        sizeBytes: file.size,
+        source: "Offline local file · zero copy",
+        content: "",
+        url: blobUrl,
+        localLinked: true,
+        modified: TODAY,
+      };
+      commit(
+        `Linked offline video “${cleanName}”`,
+        (d) => ({ ...d, files: [...d.files, record] }),
+        `/workspace/editor/${id}`,
+      );
+      navigate(`/workspace/editor/${id}`);
+    } catch (err) {
+      if (err?.name !== "AbortError") {
+        notify("Could not link local video. Use Import to open it instead.");
+      }
+    }
   }
 
   function downloadSelection() {
@@ -520,7 +673,7 @@ export default function Workspace() {
       const file = data.files.find((f) => f.id === id);
       if (
         file?.temporary &&
-        ["docx", "xlsx", "pdf", "image"].includes(file.type)
+        ["docx", "xlsx", "pdf", "image", "video"].includes(file.type)
       ) {
         notify(
           "Original binary files must be downloaded individually. Text-based copies can be bundled.",
@@ -581,11 +734,24 @@ export default function Workspace() {
               <Button icon={Upload} onClick={() => input.current.click()}>
                 Import
               </Button>
-              <IconButton label="New folder" onClick={() => setFolderNew(true)}>
-                <Folder size={18} />
-              </IconButton>
+              {supportsFileSystemAccess() && (
+                <Button icon={Film} onClick={linkOfflineLocalVideo}>
+                  Link local video
+                </Button>
+              )}
+              <Button icon={FolderPlus} onClick={openNewFolderModal}>
+                New folder
+              </Button>
             </>
           )}
+          <Button
+            type="button"
+            className={`pw-mobile-filter-btn ${filtersOpen || activeFilterCount > 0 ? "selected" : ""}`}
+            icon={SlidersHorizontal}
+            onClick={() => setFiltersOpen((v) => !v)}
+          >
+            Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+          </Button>
           <IconButton
             label={grid ? "Switch to list" : "Switch to grid"}
             onClick={() => setGrid(!grid)}
@@ -604,7 +770,7 @@ export default function Workspace() {
           e.target.value = "";
         }}
       />
-      <div className="pw-toolbar pw-file-filters">
+      <div className={`pw-toolbar pw-file-filters ${filtersOpen ? "open" : ""}`}>
         <div className="pw-row-wrap">
           <select
             aria-label="Folder filter"
@@ -631,6 +797,7 @@ export default function Workspace() {
               "json",
               "pdf",
               "image",
+              "video",
             ].map((t) => (
               <option key={t}>{t}</option>
             ))}
@@ -652,6 +819,58 @@ export default function Workspace() {
           <option>Name A–Z</option>
         </select>
       </div>
+      {!trash && (
+        <div className="pw-folder-strip" role="navigation" aria-label="Document folders">
+          <button
+            type="button"
+            className={`pw-folder-chip ${folder === "All folders" ? "active" : ""}`}
+            onClick={() => setFolder("All folders")}
+          >
+            <Folder size={15} />
+            <span>All folders</span>
+            <em>{activeFiles.length}</em>
+          </button>
+          {allFolders.map((folderName) => {
+            const count = activeFiles.filter((f) => f.folder === folderName).length;
+            const isCustom = !defaultFolders.includes(folderName);
+            return (
+              <div
+                key={folderName}
+                className={`pw-folder-chip-wrap ${folder === folderName ? "active" : ""}`}
+              >
+                <button
+                  type="button"
+                  className={`pw-folder-chip ${folder === folderName ? "active" : ""}`}
+                  onClick={() => setFolder(folderName)}
+                >
+                  <Folder size={15} />
+                  <span>{folderName}</span>
+                  <em>{count}</em>
+                </button>
+                {isCustom && (
+                  <button
+                    type="button"
+                    className="pw-folder-chip-remove"
+                    aria-label={`Remove folder ${folderName}`}
+                    title={`Remove folder ${folderName}`}
+                    onClick={() => handleRemoveFolder(folderName)}
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            className="pw-folder-chip add"
+            onClick={openNewFolderModal}
+          >
+            <Plus size={15} />
+            <span>New folder</span>
+          </button>
+        </div>
+      )}
       {upload && (
         <div className="pw-upload-progress">
           <span>{upload.name}</span>
@@ -664,6 +883,18 @@ export default function Workspace() {
       {selected.length > 0 && (
         <div className="pw-selection-toolbar">
           <span>{selected.length} selected</span>
+          {!trash && (
+            <Button
+              kind="primary"
+              icon={Sparkles}
+              onClick={() => {
+                bringDocumentsToAssistant(selected, "max");
+                setSelected([]);
+              }}
+            >
+              Bring to Max ({selected.length})
+            </Button>
+          )}
           <Button icon={Download} onClick={downloadSelection}>
             Download ZIP
           </Button>
@@ -719,7 +950,7 @@ export default function Workspace() {
                 }
               />
               <span className={`pw-file-icon ${f.type}`}>
-                <FileText size={21} />
+                {f.type === "video" ? <Film size={21} /> : <FileText size={21} />}
               </span>
               <button
                 className="pw-file-name"
@@ -730,6 +961,7 @@ export default function Workspace() {
                 <small>
                   {f.folder} ·{" "}
                   {f.pending ? "Saved on device · pending sync" : f.source}
+                  {f.sizeBytes ? ` · ${formatFileSize(f.sizeBytes)}` : ""}
                   {drafts[f.id] !== undefined ? " · Draft" : ""}
                 </small>
               </button>
@@ -747,7 +979,7 @@ export default function Workspace() {
                         f.id,
                         { deleted: false },
                         "File restored",
-                        "/workspace/notes-library",
+                        "/workspace/all-documents",
                       )
                     }
                   >
@@ -761,21 +993,40 @@ export default function Workspace() {
                   </IconButton>
                 </div>
               ) : (
-                <IconButton
-                  label={`Actions for ${f.name}`}
-                  onClick={() => {
-                    setAction(f);
-                    setName(f.name);
-                    setDestination(f.folder);
-                  }}
-                >
-                  <MoreHorizontal size={18} />
-                </IconButton>
+                <div className="pw-row-wrap pw-file-row-actions">
+                  <IconButton
+                    label={`Bring ${f.name} to Max`}
+                    className={
+                      assistantDocs.includes(f.id) ? "pw-rag-attached-btn" : ""
+                    }
+                    onClick={() => bringDocumentsToAssistant([f.id], "max")}
+                  >
+                    <Sparkles size={16} />
+                  </IconButton>
+                  <IconButton
+                    label={`Actions for ${f.name}`}
+                    onClick={() => {
+                      setAction(f);
+                      setName(f.name);
+                      setDestination(f.folder);
+                    }}
+                  >
+                    <MoreHorizontal size={18} />
+                  </IconButton>
+                </div>
               )}
             </div>
           ))
         ) : (
           <Empty
+            mascot={
+              trash
+                ? "max/poses/max_pose_rest_01.png"
+                : view === "app-drive"
+                  ? "max/costumes/max_costume_files_01.png"
+                  : "max/costumes/max_costume_notes_01.png"
+            }
+            mascotAlt="Max ready to help with documents"
             title={
               trash
                 ? "Nothing set aside."
@@ -784,9 +1035,23 @@ export default function Workspace() {
             text={
               trash
                 ? "Deleted documents will appear here."
-                : "Create a document or import a local file."
+                : "Create a document, import a local file, or let Max draft a note for you."
             }
-          />
+            helperAction={
+              !trash
+                ? {
+                    label: "Draft with Max",
+                    onClick: () => setAssistant("max"),
+                  }
+                : undefined
+            }
+          >
+            {!trash && (
+              <Button kind="primary" icon={Plus} onClick={() => setChooser(true)}>
+                New document
+              </Button>
+            )}
+          </Empty>
         )}
       </div>
       <div className="pw-bottom-note">
@@ -803,7 +1068,12 @@ export default function Workspace() {
           <span>Drop local files here to import copies.</span>
         )}
       </div>
-      {chooser && <NewDocument onClose={() => setChooser(false)} />}
+      {chooser && (
+        <NewDocument
+          defaultFolder={folder === "All folders" ? "Personal" : folder}
+          onClose={() => setChooser(false)}
+        />
+      )}
       {action && (
         <Modal title="Document details" onClose={() => setAction(null)}>
           <form
@@ -835,6 +1105,16 @@ export default function Workspace() {
               {action.source} · {action.type.toUpperCase()}
             </p>
             <div className="pw-row-wrap">
+              <Button
+                type="button"
+                icon={Sparkles}
+                onClick={() => {
+                  bringDocumentsToAssistant([action.id], "max");
+                  setAction(null);
+                }}
+              >
+                Bring to Max
+              </Button>
               <Button
                 type="button"
                 icon={Star}
@@ -921,6 +1201,7 @@ export default function Workspace() {
           danger
           onClose={() => setConfirm(null)}
           onConfirm={() => {
+            deleteLocalFileHandle(confirm.id);
             commit("File permanently removed", (d) => ({
               ...d,
               files: d.files.filter((f) => f.id !== confirm.id),
@@ -931,23 +1212,33 @@ export default function Workspace() {
       )}
       {folderNew && (
         <Modal title="New folder" onClose={() => setFolderNew(false)}>
-          <form
-            className="pw-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const n = new FormData(e.target).get("folder").trim();
-              if (n && !allFolders.includes(n)) {
-                commit("Folder created", (d) => ({
-                  ...d,
-                  folders: [...(d.folders || []), n],
-                }));
-              }
-              setFolder(n);
-              setFolderNew(false);
-            }}
-          >
-            <Field label="Folder name" name="folder" required maxLength={60} />
-            <Button kind="primary">Create folder</Button>
+          <form className="pw-form" onSubmit={handleCreateFolder}>
+            <Field
+              label="Folder name"
+              name="folder"
+              value={newFolderName}
+              onChange={(e) => {
+                setNewFolderName(e.target.value);
+                if (folderError) setFolderError("");
+              }}
+              placeholder="e.g. Research, Finance, Study"
+              required
+              autoFocus
+              maxLength={60}
+            />
+            {folderError && (
+              <p className="pw-error" role="alert">
+                {folderError}
+              </p>
+            )}
+            <div className="pw-form-actions">
+              <Button type="button" onClick={() => setFolderNew(false)}>
+                Cancel
+              </Button>
+              <Button kind="primary" type="submit">
+                Create folder
+              </Button>
+            </div>
           </form>
         </Modal>
       )}

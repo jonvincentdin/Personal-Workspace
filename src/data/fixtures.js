@@ -11,7 +11,7 @@ export const navigation = {
     "Achievements",
   ],
   workspace: [
-    "Notes Library",
+    "All Documents",
     "Recent Documents",
     "Open Documents",
     "App Drive",
@@ -117,6 +117,15 @@ export const initialData = {
     vibration: false,
     trainingDays: ["Mon", "Wed", "Fri"],
     measurementDay: 19,
+    mutedNotifications: {
+      neonSync: true,
+      toasts: false,
+      celebrations: false,
+      urgentReminders: false,
+      bmiReminders: false,
+      trainingReminders: false,
+      systemAlerts: false,
+    },
   },
   connections: { drive: false, notion: false, gmail1: false, gmail2: false },
 };

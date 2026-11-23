@@ -11,11 +11,43 @@ import {
   Trash2,
   Eye,
   EyeOff,
+  Compass,
+  Sparkles,
+  MessageCircle,
+  Plus,
+  ArrowUpRight,
+  FileText,
+  BookOpen,
 } from "lucide-react";
 import { useStore } from "./Store";
 import { TODAY, uid } from "../data/fixtures";
 import { api } from "../lib/apiClient";
-import { Button, IconButton, Badge, Field, Select, Mascot } from "./ui";
+import { Button, IconButton, Badge, Field, Select, Mascot, Icon } from "./ui";
+import {
+  buildDailySnapshotMoment,
+  buildPendingReminders,
+} from "../lib/companionMoments";
+
+const HELPER_DESTINATIONS = [
+  { group: "Plan", items: [
+    { label: "Calendar", desc: "Your schedule & agenda", path: "/plan/calendar", icon: "Calendar" },
+    { label: "Tasks", desc: "Today & to-do lists", path: "/plan/tasks", icon: "Tasks" },
+    { label: "Projects", desc: "Step-by-step chains", path: "/plan/projects", icon: "Projects" },
+    { label: "Routines", desc: "Repeatable checklists", path: "/plan/routines", icon: "Routines" },
+  ]},
+  { group: "Goals & Notes", items: [
+    { label: "Bucket List", desc: "Dreams & milestones", path: "/goals/bucket-list", icon: "Bucket List" },
+    { label: "Achievements", desc: "Trophies & progress", path: "/goals/achievements", icon: "Achievements" },
+    { label: "All Documents", desc: "Write & organize docs", path: "/workspace/all-documents", icon: "All Documents" },
+    { label: "App Drive", desc: "Private stored files", path: "/workspace/app-drive", icon: "App Drive" },
+  ]},
+  { group: "Lifestyle & More", items: [
+    { label: "Workouts", desc: "Sessions & presets", path: "/lifestyle/workouts", icon: "Workouts" },
+    { label: "Nutrition", desc: "Meals & daily calories", path: "/lifestyle/nutrition", icon: "Nutrition" },
+    { label: "Streaks", desc: "Training rhythm", path: "/lifestyle/streaks", icon: "Streaks" },
+    { label: "Inbox", desc: "Read-only mail", path: "/inbox/all-inboxes", icon: "Inbox" },
+  ]},
+];
 
 function getProposalCostume(dog, proposal) {
   if (!proposal) return null;
@@ -58,7 +90,10 @@ function getRouteCostume(dog, pathname) {
     return `${dog}/costumes/${dog}_costume_achievements_01.png`;
   if (pathname.startsWith("/goals/"))
     return `${dog}/costumes/${dog}_costume_bucket-list_01.png`;
-  if (pathname.startsWith("/workspace/notes-library"))
+  if (
+    pathname.startsWith("/workspace/all-documents") ||
+    pathname.startsWith("/workspace/notes-library")
+  )
     return `${dog}/costumes/${dog}_costume_notes_01.png`;
   if (pathname.startsWith("/workspace/"))
     return `${dog}/costumes/${dog}_costume_files_01.png`;
@@ -125,7 +160,7 @@ function getResultDestination(type, entityId) {
         title: "Document created in Workspace",
         path: entityId
           ? `/workspace/editor/${entityId}`
-          : "/workspace/notes-library",
+          : "/workspace/all-documents",
       };
     case "meal":
       return { title: "Meal logged in Nutrition", path: "/lifestyle/nutrition" };
@@ -149,41 +184,110 @@ function getResultDestination(type, entityId) {
   }
 }
 
-function getQuickPrompts(dog, pathname) {
-  if (dog === "badi") {
-    if (pathname.startsWith("/lifestyle/nutrition")) {
-      return [
-        "Log chicken & rice bowl for lunch (580 kcal, 42g protein)",
-        "Create a 20-minute no-equipment home workout preset",
-        "Log my body check-in (70 kg, 172 cm)",
-      ];
+function extractBatchTasksLocal(rawText, todayIso) {
+  const cleaned = String(rawText || "").trim();
+  if (!cleaned) return [];
+  const tomorrowDate = new Date(`${todayIso}T12:00:00`);
+  tomorrowDate.setDate(tomorrowDate.getDate() + 1);
+  const tomorrowIso = `${tomorrowDate.getFullYear()}-${String(tomorrowDate.getMonth() + 1).padStart(2, "0")}-${String(tomorrowDate.getDate()).padStart(2, "0")}`;
+
+  const withoutGreeting = cleaned
+    .replace(/^(?:hey|hi|hello)?\s*(?:max|badi)\s*[,:!-]\s*/i, "")
+    .replace(/^(?:please\s+|can you\s+|could you\s+)+/i, "")
+    .trim();
+
+  const hasExplicitBatchCue =
+    /\b(?:for these|for this|for the following|multiple tasks|several tasks|tasks\s*[:\-–—]|tasks\s+for|to-?do list|checklist)\b/i.test(
+      withoutGreeting,
+    );
+
+  const body = withoutGreeting
+    .replace(
+      /^(?:make|create|add|schedule|turn|set up|put)\s+(?:a\s+|some\s+|multiple\s+)?tasks?\s*(?:for\s+(?:these|this|the following|me))?\s*[:\-–—]?\s*/i,
+      "",
+    )
+    .replace(/^(?:here are|these are)\s+(?:my\s+)?tasks?\s*[:\-–—]?\s*/i, "")
+    .trim();
+  if (!body) return [];
+
+  let segments = [];
+  const lines = body
+    .split(/\r?\n+/)
+    .map((l) => l.replace(/^\s*(?:[-*•◦]|\d+[.)]|\[[ xX]?\])\s*/, "").trim())
+    .filter(Boolean);
+
+  if (lines.length >= 2) {
+    segments = lines;
+  } else {
+    const numbered = body
+      .split(/(?:^|\s+)\d+[.)]\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (numbered.length >= 2) {
+      segments = numbered;
+    } else if (/[;,]/.test(body)) {
+      const splitList = body
+        .split(/\s*[;,]\s*(?:and\s+)?|\s+and\s+(?=(?:also\s+)?[a-z])/i)
+        .map((s) => s.replace(/^(?:and\s+|also\s+)?(?:[-*•]\s*)?/i, "").trim())
+        .filter((s) => s.length >= 2);
+      if (splitList.length >= 2) segments = splitList;
+    } else if (hasExplicitBatchCue && /\s+(?:and|&)\s+/i.test(body)) {
+      const splitAnd = body
+        .split(/\s+(?:and|&)\s+/i)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2);
+      if (splitAnd.length >= 2) segments = splitAnd;
     }
-    return [
-      "Create a 20-minute home workout preset",
-      "Log grilled salmon & rice for dinner (620 kcal, 45g protein)",
-      "Start my Home Workout",
-    ];
   }
-  if (pathname.startsWith("/workspace/")) {
-    return [
-      "Draft a structured study guide note in Personal",
-      "Create a 4-step project plan for my semester capstone",
-      "Add a recurring study task every weekday at 7 PM",
-    ];
-  }
-  if (pathname.startsWith("/goals/")) {
-    return [
-      "Help me plan a Japan trip",
-      "Create a daily morning routine with 3 steps",
-      "Draft a bucket-list planning note",
-    ];
-  }
-  return [
-    "Add Review CSIT340 notes every weekday at 7 PM for 45 min",
-    "Draft a Markdown study note in Projects",
-    "Create a 4-step project plan",
-    "Help me plan a Japan trip",
-  ];
+  if (segments.length < 2) return [];
+
+  return segments.slice(0, 25).map((seg) => {
+    let date = todayIso;
+    if (/\btomorrow\b/i.test(seg)) date = tomorrowIso;
+    else {
+      const isoMatch = seg.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+      if (isoMatch) date = isoMatch[1];
+    }
+
+    let time = "19:00";
+    const timeMatch = seg.match(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
+    if (timeMatch) {
+      let hr = Number(timeMatch[1]);
+      const min = timeMatch[2] || "00";
+      const ampm = timeMatch[3].toLowerCase();
+      if (ampm === "pm" && hr < 12) hr += 12;
+      if (ampm === "am" && hr === 12) hr = 0;
+      time = `${String(hr).padStart(2, "0")}:${min}`;
+    }
+
+    const durMatch = seg.match(/\b(\d+)\s*(?:min|minute|minutes)\b/i);
+    const priority = /\burgent|asap\b/i.test(seg)
+      ? "Urgent"
+      : /\bhigh\s*priority|important\b/i.test(seg)
+        ? "High"
+        : /\blow\s*priority\b/i.test(seg)
+          ? "Low"
+          : "Medium";
+
+    const title = seg
+      .replace(/\b(?:today|tomorrow)\b/gi, "")
+      .replace(/\b\d{4}-\d{2}-\d{2}\b/g, "")
+      .replace(/\b(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/gi, "")
+      .replace(/\bfor\s+\d+\s*(?:min|minute|minutes)\b/gi, "")
+      .replace(/\b(?:urgent|high priority|low priority)\b/gi, "")
+      .replace(/\s{2,}/g, " ")
+      .replace(/^[\s,.\-–—:]+|[\s,.\-–—:]+$/g, "")
+      .trim();
+
+    return {
+      title: title || seg.trim(),
+      date,
+      time,
+      duration: durMatch ? Number(durMatch[1]) : 45,
+      priority,
+      project: "Personal",
+    };
+  });
 }
 
 function getAreaMetaForType(type, entityId) {
@@ -202,8 +306,8 @@ function getAreaMetaForType(type, entityId) {
       return {
         path: entityId
           ? `/workspace/editor/${entityId}`
-          : "/workspace/notes-library",
-        area: entityId ? "Workspace → Editor" : "Workspace → Notes",
+          : "/workspace/all-documents",
+        area: entityId ? "Workspace → Editor" : "Workspace → All Documents",
       };
     case "meal":
       return { path: "/lifestyle/nutrition", area: "Lifestyle → Nutrition" };
@@ -249,13 +353,18 @@ export default function Assistant() {
   const {
     assistant,
     setAssistant,
+    assistantDocs,
+    setAssistantDocs,
+    removeAssistantDoc,
     setCompanionActivity,
     followCompanion,
     setFollowCompanion,
     data,
     setData,
+    drafts,
     commit,
     undo,
+    setCompanionMoment,
     activeWorkout,
     setActiveWorkout,
     notify,
@@ -267,16 +376,28 @@ export default function Assistant() {
   const location = useLocation();
   const [text, setText] = useState("");
   const [attachedImage, setAttachedImage] = useState(null);
+  const [docPickerOpen, setDocPickerOpen] = useState(false);
+  const [docQuery, setDocQuery] = useState("");
   const [messages, setMessages] = useState([]);
   const [proposal, setProposal] = useState(null);
   const [thinking, setThinking] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [hasError, setHasError] = useState(false);
   const [result, setResult] = useState(null);
+  const [hubTab, setHubTab] = useState("chat");
+  const prevDocCountRef = useRef(0);
   const scroll = useRef(null);
   const fileInputRef = useRef(null);
   const timeout = useRef(null);
   const spectateClearTimer = useRef(null);
+  useEffect(() => {
+    if (assistantDocs.length > prevDocCountRef.current) {
+      const id = setTimeout(() => setHubTab("chat"), 0);
+      prevDocCountRef.current = assistantDocs.length;
+      return () => clearTimeout(id);
+    }
+    prevDocCountRef.current = assistantDocs.length;
+  }, [assistantDocs.length]);
   useEffect(
     () => () => {
       clearTimeout(timeout.current);
@@ -290,6 +411,22 @@ export default function Assistant() {
   if (!assistant) return null;
   const dog = assistant;
   const name = dog === "badi" ? "Badi" : "Max";
+
+  const libraryFiles = (data.files || []).filter((f) => !f.deleted);
+  const attachedDocs = assistantDocs
+    .map((docId) => libraryFiles.find((f) => f.id === docId))
+    .filter(Boolean);
+  const pickerFiles = libraryFiles.filter((f) => {
+    const q = docQuery.trim().toLowerCase();
+    if (!q) return true;
+    return `${f.name} ${f.folder || ""} ${f.type || ""}`.toLowerCase().includes(q);
+  });
+
+  function toggleAttachedDoc(docId) {
+    setAssistantDocs((prev) =>
+      prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId],
+    );
+  }
 
   const proposalCostume = getProposalCostume(dog, proposal);
   const routeCostume = getRouteCostume(dog, location.pathname);
@@ -364,16 +501,29 @@ export default function Assistant() {
 
   async function request(value, imageOverride = null) {
     const img = imageOverride || attachedImage;
+    const activeDocs = attachedDocs;
     const promptText = String(value || "").trim();
-    if ((!promptText && !img) || thinking) return;
+    if ((!promptText && !img && activeDocs.length === 0) || thinking) return;
+    const effectivePrompt =
+      promptText ||
+      (img
+        ? "Analyze this image."
+        : `Summarize and explain the key points in ${activeDocs.map((d) => `"${d.name}"`).join(", ")}.`);
     clearTimeout(spectateClearTimer.current);
+    setDocPickerOpen(false);
     setMessages((m) => [
       ...m,
       {
         role: "user",
-        text: promptText || "Analyze this image.",
+        text: effectivePrompt,
         image: img?.dataUrl || null,
         imageName: img?.name || null,
+        attachedDocs: activeDocs.map((d) => ({
+          id: d.id,
+          name: d.name,
+          type: String(d.type || "note").toUpperCase(),
+          path: `/workspace/editor/${d.id}`,
+        })),
       },
     ]);
     setText("");
@@ -383,7 +533,7 @@ export default function Assistant() {
     setHasError(false);
     setThinking(true);
 
-    const guessed = inferTargetFromPrompt(promptText);
+    const guessed = inferTargetFromPrompt(effectivePrompt);
     if (followCompanion && guessed?.path && location.pathname !== guessed.path) {
       navigate(guessed.path);
     }
@@ -392,30 +542,54 @@ export default function Assistant() {
       phase: "analyzing",
       actionLabel: img
         ? `${name} is analyzing your attached image…`
-        : guessed
-          ? `${name} is checking ${guessed.area} and preparing a plan…`
-          : `${name} is thinking through your request…`,
+        : activeDocs.length > 0
+          ? `${name} is reading ${activeDocs.length} attached ${activeDocs.length === 1 ? "document" : "documents"}…`
+          : guessed
+            ? `${name} is checking ${guessed.area} and preparing a plan…`
+            : `${name} is thinking through your request…`,
       targetPath: guessed?.path || location.pathname,
-      targetArea: guessed?.area || "Personal Workspace",
+      targetArea: activeDocs.length > 0 ? "All Documents (RAG)" : guessed?.area || "Personal Workspace",
       mascotPath: `${dog}/poses/${dog}_pose_thinking_01.png`,
       steps: [
-        { label: img ? "Reading image" : "Analyzing prompt", status: "active" },
-        { label: guessed ? `Inspecting ${guessed.area}` : "Checking workspace", status: "pending" },
-        { label: "Preparing action", status: "pending" },
+        {
+          label: img
+            ? "Reading image"
+            : activeDocs.length > 0
+              ? `Reading ${activeDocs.length} doc${activeDocs.length === 1 ? "" : "s"}`
+              : "Analyzing prompt",
+          status: "active",
+        },
+        { label: guessed ? `Inspecting ${guessed.area}` : "Searching documents", status: "pending" },
+        { label: "Preparing answer", status: "pending" },
       ],
     });
+
+    const documentIds = activeDocs.map((d) => d.id);
+    const documentDrafts = {};
+    for (const d of activeDocs) {
+      if (typeof drafts?.[d.id] === "string") {
+        documentDrafts[d.id] = drafts[d.id];
+      }
+    }
 
     if (serverConnected && !data.settings.offline) {
       try {
         const res = await api.proposeAssistantAction({
-          text: promptText,
+          text: effectivePrompt,
           companion: dog,
           ...(img ? { image: img } : {}),
+          ...(documentIds.length ? { documentIds } : {}),
+          ...(Object.keys(documentDrafts).length ? { documentDrafts } : {}),
         });
         setThinking(false);
         setMessages((m) => [
           ...m,
-          { role: "assistant", text: res.data.reply },
+          {
+            role: "assistant",
+            text: res.data.reply,
+            table: res.data.table || null,
+            sources: res.data.sources || [],
+          },
         ]);
         if (res.data.proposal) {
           setProposal(res.data.proposal);
@@ -441,11 +615,75 @@ export default function Assistant() {
 
     timeout.current = setTimeout(() => {
       setThinking(false);
-      const v = promptText;
+      const v = effectivePrompt;
       const applyProposal = (nextProp) => {
         setProposal(nextProp);
         spectateProposal(nextProp);
       };
+      if (activeDocs.length > 0 && !/\b(add|create|make|schedule|delete|remove|log|start)\b/i.test(v)) {
+        const excerpts = activeDocs.map((doc) => {
+          const raw = typeof drafts?.[doc.id] === "string" ? drafts[doc.id] : String(doc.content || "");
+          const clean = raw.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+          const snippet = clean ? (clean.length > 240 ? `${clean.slice(0, 237)}…` : clean) : "(Empty document)";
+          return `• ${doc.name}: ${snippet}`;
+        });
+        setCompanionActivity(null);
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: `Here’s what I read from ${activeDocs.map((d) => `“${d.name}”`).join(", ")}:\n\n${excerpts.join("\n\n")}`,
+            sources: activeDocs.map((d) => ({
+              id: d.id,
+              name: d.name,
+              type: String(d.type || "note").toUpperCase(),
+              folder: d.folder || "Personal",
+              pinned: true,
+              path: `/workspace/editor/${d.id}`,
+            })),
+          },
+        ]);
+        return;
+      }
+      const isReadQuery =
+        /\b(what(?:'s| is| are)|show|list|table|inside|all (?:my|the)|overview|inventory|summary|check|see|view|tell me)\b/i.test(
+          v,
+        ) &&
+        !/\b(add|create|make|schedule|delete|remove|log|start|move|reschedule|complete|finish)\b/i.test(
+          v,
+        );
+      if (
+        (isReadQuery || /\btable\b/i.test(v)) &&
+        /\b(library|document|documents|doc|docs|file|files|note|notes|drive)\b/i.test(
+          v,
+        )
+      ) {
+        const docs = (data.files || []).filter((f) => !f.deleted);
+        setCompanionActivity(null);
+        setMessages((m) => [
+          ...m,
+          {
+            role: "assistant",
+            text: docs.length
+              ? `You currently have ${docs.length} ${docs.length === 1 ? "document" : "documents"} in your library. Tap any row to open it.`
+              : "Your document library is currently empty. Ask me to draft a note anytime!",
+            table: {
+              title: `Document Library (${docs.length})`,
+              columns: ["Document", "Format", "Folder", "Modified"],
+              rows: docs.map((f) => ({
+                cells: [
+                  f.name,
+                  String(f.type || "note").toUpperCase(),
+                  f.folder || "Personal",
+                  f.modified || TODAY,
+                ],
+                path: `/workspace/editor/${f.id}`,
+              })),
+            },
+          },
+        ]);
+        return;
+      }
       if (/meal|lunch|dinner|breakfast|snack|kcal|calor|protein/i.test(v)) {
         const calMatch = v.match(/(\d+)\s*kcal/i);
         const proMatch = v.match(/(\d+)\s*g\s*protein/i);
@@ -600,26 +838,54 @@ export default function Assistant() {
             "Learn everyday Japanese",
           ],
         });
-      } else if (/task|csit|review|weekday|study|recurr|add/i.test(v)) {
-        setMessages((m) => [
-          ...m,
-          {
-            role: "assistant",
-            text: "Here’s the task I can add to your workspace. Have a look at the details first.",
-          },
-        ]);
-        applyProposal({
-          type: "task",
-          title: "Review CSIT340 notes",
-          date: TODAY,
-          time: "19:00",
-          duration: 45,
-          priority: "Medium",
-          project: "Personal",
-          repeat: "Weekdays",
-          reminder: "10 minutes before",
-          notes: "",
-        });
+      } else if (
+        /task|csit|review|weekday|study|recurr|add|schedule|make.*for these|create.*for these/i.test(
+          v,
+        ) ||
+        extractBatchTasksLocal(v, TODAY).length >= 2
+      ) {
+        const batchItems = extractBatchTasksLocal(v, TODAY);
+        if (batchItems.length >= 2) {
+          setMessages((m) => [
+            ...m,
+            {
+              role: "assistant",
+              text: `I split that into ${batchItems.length} separate tasks! Review, edit, or add more below before I save them all at once.`,
+            },
+          ]);
+          applyProposal({
+            type: "tasks_batch",
+            title: `Add ${batchItems.length} tasks`,
+            items: batchItems,
+          });
+        } else {
+          setMessages((m) => [
+            ...m,
+            {
+              role: "assistant",
+              text: "Here’s the task I can add to your workspace. Have a look at the details first.",
+            },
+          ]);
+          applyProposal({
+            type: "task",
+            title: /csit/i.test(v)
+              ? "Review CSIT340 notes"
+              : v
+                  .replace(
+                    /^(max,?\s*)?(please\s*)?(add|create|make|schedule)\s+(?:a\s+)?(?:task\s+(?:for|to)\s+)?/i,
+                    "",
+                  )
+                  .trim() || "Review CSIT340 notes",
+            date: TODAY,
+            time: "19:00",
+            duration: 45,
+            priority: "Medium",
+            project: "Personal",
+            repeat: /weekday/i.test(v) ? "Weekdays" : "Never",
+            reminder: "10 minutes before",
+            notes: "",
+          });
+        }
       } else {
         setCompanionActivity(null);
         setMessages((m) => [
@@ -732,6 +998,28 @@ export default function Assistant() {
         if (res.data?.workspace) {
           setData((prev) => ({ ...prev, ...res.data.workspace }));
         }
+        if (p.type === "tasks_batch" && !data.profile?.quiet) {
+          const addedCount = (p.items || []).filter((i) => i?.title?.trim()).length;
+          const totalTasksNow = (res.data?.workspace?.tasks || data.tasks || []).filter(
+            (t) => !t.archived && !["Completed", "Skipped"].includes(t.status),
+          ).length;
+          setCompanionMoment({
+            id: `batch-added-${uid()}`,
+            kind: "created",
+            tone: "cobalt",
+            dog: "max",
+            mascot: "max/costumes/max_costume_tasks_01.png",
+            eyebrow: "Batch tasks created",
+            title: `${addedCount} TASKS ADDED!`,
+            message: `${name} created all ${addedCount} tasks in one go and synced them to Neon Postgres.`,
+            stats: [
+              { label: "Added now", value: String(addedCount) },
+              { label: "Open tasks", value: String(totalTasksNow) },
+            ],
+            primaryAction: { label: "View Tasks", path: "/plan/tasks" },
+            secondaryAction: { label: "Awesome!", closeOnly: true },
+          });
+        }
         const dest = getResultDestination(p.type, res.data?.resultEntityId);
         const celebrate = [
           "goal",
@@ -803,6 +1091,32 @@ export default function Assistant() {
         (d) => ({ ...d, tasks: [...d.tasks, ...newTasks] }),
         "/plan/tasks",
       );
+      if (!data.profile?.quiet) {
+        setCompanionMoment({
+          id: `batch-added-local-${uid()}`,
+          kind: "created",
+          tone: "cobalt",
+          dog: "max",
+          mascot: "max/costumes/max_costume_tasks_01.png",
+          eyebrow: "Batch tasks created",
+          title: `${newTasks.length} TASKS ADDED!`,
+          message: `${name} added all ${newTasks.length} tasks to your workspace in one go.`,
+          stats: [
+            { label: "Added now", value: String(newTasks.length) },
+            {
+              label: "Open tasks",
+              value: String(
+                data.tasks.filter(
+                  (t) =>
+                    !t.archived && !["Completed", "Skipped"].includes(t.status),
+                ).length + newTasks.length,
+              ),
+            },
+          ],
+          primaryAction: { label: "View Tasks", path: "/plan/tasks" },
+          secondaryAction: { label: "Awesome!", closeOnly: true },
+        });
+      }
     } else if (p.type === "task_complete" && p.taskId) {
       commit(
         `${name} completed a task`,
@@ -975,10 +1289,18 @@ export default function Assistant() {
     setText("");
     setAttachedImage(null);
     setCompanionActivity(null);
+    setHubTab("chat");
     notify("Conversation restarted");
   }
 
-  const quickPrompts = getQuickPrompts(dog, location.pathname);
+  const pendingAlerts = buildPendingReminders(data);
+  const todayTasksCount = data.tasks.filter(
+    (t) => !t.archived && !["Completed", "Skipped"].includes(t.status) && t.date === TODAY,
+  ).length;
+  const todayCalories = data.meals
+    .filter((m) => m.date === TODAY)
+    .reduce((sum, m) => sum + Number(m.calories || 0), 0);
+  const activeTab = hubTab === "go" ? "go" : "chat";
 
   const isConfirmDisabled =
     confirming ||
@@ -1008,12 +1330,12 @@ export default function Assistant() {
             <h2>{name}</h2>
             <span>
               {dog === "badi"
-                ? "Workouts, nutrition & wellbeing"
-                : "Plans, projects, notes & goals"}
+                ? "Workouts, meals & wellbeing"
+                : "Tasks, notes, plans & goals"}
             </span>
           </div>
         </div>
-        <div style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+        <div className="pw-assistant-header-actions">
           <IconButton
             label="Restart conversation"
             onClick={restartConversation}
@@ -1028,8 +1350,61 @@ export default function Assistant() {
           </IconButton>
         </div>
       </header>
+      <div className="pw-assistant-tabs two-col" role="tablist" aria-label="Helper modes">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "chat"}
+          className={activeTab === "chat" ? "active" : ""}
+          onClick={() => setHubTab("chat")}
+        >
+          <MessageCircle size={16} />
+          <span>Chat{messages.length > 0 ? ` (${messages.length})` : ""}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "go"}
+          className={activeTab === "go" ? "active" : ""}
+          onClick={() => setHubTab("go")}
+        >
+          <Compass size={16} />
+          <span>Go To</span>
+        </button>
+      </div>
       <div className="pw-assistant-meta">
         <button
+          type="button"
+          className="pw-dog-switch"
+          onClick={() => {
+            setAssistant(dog === "max" ? "badi" : "max");
+            setMessages([]);
+            setProposal(null);
+            setResult(null);
+            setHasError(false);
+            setCompanionActivity(null);
+            setHubTab("chat");
+          }}
+        >
+          Switch to {dog === "max" ? "Badi" : "Max"} <RefreshCw size={13} />
+        </button>
+        <button
+          type="button"
+          title="Automatically follow Max & Badi to where they are working"
+          onClick={() => {
+            setFollowCompanion((v) => !v);
+            notify(
+              followCompanion
+                ? "Live spectating follow paused"
+                : "Live spectating follow enabled",
+            );
+          }}
+        >
+          {followCompanion ? <Eye size={13} /> : <EyeOff size={13} />}{" "}
+          {followCompanion ? "Follow: On" : "Follow: Off"}
+        </button>
+        <button
+          type="button"
           title="Switch between Cloud AI and your local Kosmos AI"
           onClick={async () => {
             const nextMode =
@@ -1049,147 +1424,228 @@ export default function Assistant() {
             }
           }}
         >
-          {providers?.aiMode === "kosmos"
-            ? `Kosmos (${providers?.kosmosModel || "kosmos"})`
-            : `Cloud (${providers?.aiCloudModel || providers?.aiModel || "gemini"})`}{" "}
-          <RefreshCw size={12} />
-        </button>
-        <button
-          title="Automatically follow Max & Badi to where they are working"
-          onClick={() => {
-            setFollowCompanion((v) => !v);
-            notify(
-              followCompanion
-                ? "Live spectating follow paused"
-                : "Live spectating follow enabled",
-            );
-          }}
-        >
-          {followCompanion ? <Eye size={12} /> : <EyeOff size={12} />}{" "}
-          {followCompanion ? "Follow: On" : "Follow: Off"}
-        </button>
-        <button
-          onClick={() => {
-            setAssistant(dog === "max" ? "badi" : "max");
-            setMessages([]);
-            setProposal(null);
-            setResult(null);
-            setHasError(false);
-            setCompanionActivity(null);
-          }}
-        >
-          {dog === "max" ? "Badi" : "Max"} <RefreshCw size={12} />
+          {providers?.aiMode === "kosmos" ? "Kosmos" : "Cloud AI"}{" "}
+          <RefreshCw size={13} />
         </button>
       </div>
       <div className="pw-assistant-transcript">
-        <div className="pw-assistant-greeting">
-          {messages.length === 0 && (
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "center",
-                marginBottom: "10px",
-              }}
-            >
-              <Mascot
-                path={
-                  routeCostume || "duo/duo_welcome_01.png"
-                }
-                alt="Max and Badi welcome"
-                style={{
-                  width: "104px",
-                  height: "104px",
-                  objectFit: "contain",
-                  borderRadius: "14px",
-                }}
-              />
+        {activeTab === "go" ? (
+          <div className="pw-helper-nav">
+            <div className="pw-helper-nav-intro">
+              <h3>Where would you like to go?</h3>
+              <p>Tap any space below and {name} will take you right there.</p>
             </div>
-          )}
-          <h3>
-            Hi, {(data.profile.name || "Jon").split(" ")[0]}. A little help?
-          </h3>
-          <p>
-            {dog === "badi"
-              ? "We can build workouts, log meals or food photos, track measurements, and keep your streaks steady."
-              : "We can schedule tasks, scan assignment screenshots, build projects & routines, draft notes, and plan goals."}
-          </p>
-          <small>
-            {providers?.aiConfigured
-              ? `Shared AI API (${providers.aiProvider} · ${providers.aiModel}) · 11 workspace actions with confirmation.`
-              : "Deterministic command parser · Configure AI in Settings → Companions & AI."}
-          </small>
-        </div>
-        <div className="pw-quick-prompts">
-          {quickPrompts.map((p) => (
-            <button key={p} disabled={thinking} onClick={() => request(p)}>
-              {p}
-              <ArrowRight size={15} />
-            </button>
-          ))}
-        </div>
-        {messages.map((m, i) => (
-          <div key={i} className={`pw-chat-message ${m.role}`}>
-            <small>{m.role === "user" ? "You" : name}</small>
-            {m.image && (
-              <img
-                src={m.image}
-                alt={m.imageName || "Attached image"}
-                style={{
-                  maxWidth: "100%",
-                  maxHeight: "220px",
-                  borderRadius: "10px",
-                  marginBottom: "8px",
-                  objectFit: "contain",
-                  display: "block",
-                }}
-              />
-            )}
-            <p>{m.text}</p>
-          </div>
-        ))}
-        {thinking && (
-          <div className="pw-thinking" role="status">
-            <Mascot
-              path={`${dog}/poses/${dog}_pose_thinking_01.png`}
-              alt={`${name} thinking`}
-              style={{ width: "28px", height: "28px", objectFit: "contain" }}
-            />
-            {name} is thinking…
-            <span />
-            <span />
-            <span />
-          </div>
-        )}
-        {proposal && (
-          <div className="pw-action-proposal">
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "10px",
-                marginBottom: "8px",
-              }}
-            >
-              <Mascot
-                path={
-                  proposalCostume || `${dog}/poses/${dog}_pose_attentive_01.png`
-                }
-                alt={`${name} ready`}
-                style={{
-                  width: "48px",
-                  height: "48px",
-                  objectFit: "contain",
-                  borderRadius: "10px",
-                  flexShrink: 0,
-                }}
-              />
-              <div>
-                <Badge>Review proposed action</Badge>
-                <h3 style={{ margin: "4px 0 0" }}>
-                  {getProposalHeading(proposal)}
-                </h3>
+            {HELPER_DESTINATIONS.map((section) => (
+              <div className="pw-helper-nav-group" key={section.group}>
+                <span>{section.group}</span>
+                <div className="pw-helper-nav-grid">
+                  {section.items.map((item) => (
+                    <button
+                      type="button"
+                      key={item.path}
+                      className={`pw-helper-nav-card ${location.pathname === item.path ? "active" : ""}`}
+                      onClick={() => {
+                        navigate(item.path);
+                        if (window.innerWidth <= 780) setAssistant(null);
+                      }}
+                    >
+                      <span className="pw-helper-nav-icon">
+                        <Icon name={item.icon} size={18} />
+                      </span>
+                      <strong>{item.label}</strong>
+                      <small>{item.desc}</small>
+                    </button>
+                  ))}
+                </div>
               </div>
+            ))}
+          </div>
+        ) : (
+          <>
+            {messages.length === 0 && !proposal && !result && (
+              <div className="pw-assistant-greeting">
+                <div className="pw-assistant-hero-wrap">
+                  <Mascot
+                    path={routeCostume || "duo/duo_welcome_01.png"}
+                    alt="Max and Badi welcome"
+                    className="pw-assistant-hero-mascot"
+                  />
+                </div>
+                <h3>
+                  Hi, {(data.profile.name || "Jon").split(" ")[0]}. How can{" "}
+                  {name} help?
+                </h3>
+                <p>
+                  {dog === "badi"
+                    ? todayCalories > 0
+                      ? `You’ve logged ${todayCalories.toLocaleString()} kcal today. Tell Badi what you ate, upload a meal photo, or ask to build a workout.`
+                      : "Tell Badi what you ate, attach a food photo, update your BMI, or start a workout."
+                    : todayTasksCount > 0
+                      ? `You have ${todayTasksCount} ${todayTasksCount === 1 ? "task" : "tasks"} scheduled today. Ask Max to add one or multiple tasks, build a project, or draft a note.`
+                      : "Ask Max to create single or multiple tasks at once, draft a note, or plan a goal."}
+                </p>
+                <div className="pw-hub-moment-row">
+                  <button
+                    type="button"
+                    className="pw-hub-moment-btn primary"
+                    onClick={() => {
+                      setCompanionMoment(
+                        pendingAlerts.length > 0
+                          ? pendingAlerts[0]
+                          : buildDailySnapshotMoment(data),
+                      );
+                      if (window.innerWidth <= 780) setAssistant(null);
+                    }}
+                  >
+                    <Sparkles size={16} />
+                    <span>
+                      {pendingAlerts.length > 0
+                        ? `View ${pendingAlerts.length} check-in${pendingAlerts.length === 1 ? "" : "s"}`
+                        : "Daily pulse & stats"}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="pw-chat-stream">
+            {messages.map((m, i) => (
+              <div
+                key={i}
+                className={`pw-chat-message ${m.role} ${m.table ? "has-table" : ""}`}
+              >
+                <small>{m.role === "user" ? "You" : name}</small>
+                {m.attachedDocs?.length > 0 && (
+                  <div className="pw-msg-attached-docs">
+                    {m.attachedDocs.map((doc) => (
+                      <button
+                        key={doc.id}
+                        type="button"
+                        className="pw-source-chip subtle"
+                        onClick={() => {
+                          navigate(doc.path);
+                          if (window.innerWidth <= 780) setAssistant(null);
+                        }}
+                      >
+                        <FileText size={13} />
+                        <span>{doc.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {m.image && (
+                  <img
+                    src={m.image}
+                    alt={m.imageName || "Attached image"}
+                    className="pw-chat-image"
+                  />
+                )}
+                <p>{m.text}</p>
+                {m.sources?.length > 0 && (
+                  <div className="pw-msg-sources">
+                    <span>Sources</span>
+                    <div className="pw-msg-sources-list">
+                      {m.sources.map((src) => (
+                        <button
+                          key={src.id}
+                          type="button"
+                          className="pw-source-chip"
+                          onClick={() => {
+                            navigate(src.path || `/workspace/editor/${src.id}`);
+                            if (window.innerWidth <= 780) setAssistant(null);
+                          }}
+                        >
+                          <BookOpen size={13} />
+                          <span>{src.name}</span>
+                          <ArrowUpRight size={13} />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {m.table && (
+                  <div className="pw-chat-table-card">
+                    <div className="pw-chat-table-head">
+                      <strong>{m.table.title}</strong>
+                      <span>
+                        {(m.table.rows || []).length}{" "}
+                        {(m.table.rows || []).length === 1 ? "item" : "items"}
+                      </span>
+                    </div>
+                    {m.table.rows?.length ? (
+                      <div className="pw-chat-table-scroll">
+                        <table className="pw-chat-table">
+                          <thead>
+                            <tr>
+                              {m.table.columns.map((col, ci) => (
+                                <th key={ci}>{col}</th>
+                              ))}
+                              <th aria-label="Open" />
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {m.table.rows.map((row, ri) => (
+                              <tr
+                                key={ri}
+                                className={row.path ? "clickable" : ""}
+                                onClick={() => {
+                                  if (!row.path) return;
+                                  navigate(row.path);
+                                  if (window.innerWidth <= 780)
+                                    setAssistant(null);
+                                }}
+                              >
+                                {(row.cells || []).map((cell, ci) => (
+                                  <td key={ci}>{cell}</td>
+                                ))}
+                                <td className="pw-chat-table-arrow">
+                                  {row.path && <ArrowUpRight size={15} />}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <p className="pw-chat-table-empty">
+                        No records found yet.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
             </div>
+            {thinking && (
+              <div className="pw-thinking" role="status">
+                <Mascot
+                  path={`${dog}/poses/${dog}_pose_thinking_01.png`}
+                  alt={`${name} thinking`}
+                  className="pw-thinking-mascot"
+                />
+                {name} is thinking…
+                <span />
+                <span />
+                <span />
+              </div>
+            )}
+            {proposal && (
+              <div className="pw-action-proposal">
+                <div className="pw-proposal-head">
+                  <Mascot
+                    path={
+                      proposalCostume ||
+                      `${dog}/poses/${dog}_pose_attentive_01.png`
+                    }
+                    alt={`${name} ready`}
+                    className="pw-proposal-mascot"
+                  />
+                  <div>
+                    <Badge>Review proposed action</Badge>
+                    <h3 className="pw-proposal-title">
+                      {getProposalHeading(proposal)}
+                    </h3>
+                  </div>
+                </div>
 
             {proposal.type === "task" && (
               <>
@@ -1261,33 +1717,20 @@ export default function Assistant() {
             )}
 
             {proposal.type === "tasks_batch" && (
-              <div style={{ display: "grid", gap: "8px" }}>
+              <div className="pw-batch-list">
                 {(proposal.items || []).map((item, idx) => (
-                  <div
-                    key={idx}
-                    style={{
-                      display: "grid",
-                      gap: "6px",
-                      padding: "8px",
-                      borderRadius: "10px",
-                      border: "1px solid var(--border)",
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        gap: "6px",
-                        alignItems: "center",
-                      }}
-                    >
+                  <div key={idx} className="pw-batch-card">
+                    <div className="pw-batch-row">
+                      <span className="pw-batch-num">{idx + 1}</span>
                       <input
+                        aria-label={`Task ${idx + 1} title`}
+                        placeholder="Task title"
                         value={item.title}
                         onChange={(e) => {
                           const nextItems = [...proposal.items];
                           nextItems[idx] = { ...item, title: e.target.value };
                           setProposal({ ...proposal, items: nextItems });
                         }}
-                        style={{ flex: 1 }}
                       />
                       <IconButton
                         label="Remove task from batch"
@@ -1298,12 +1741,13 @@ export default function Assistant() {
                           })
                         }
                       >
-                        <Trash2 size={14} />
+                        <Trash2 size={15} />
                       </IconButton>
                     </div>
-                    <div className="pw-form-grid">
+                    <div className="pw-batch-meta">
                       <input
                         type="date"
+                        aria-label={`Task ${idx + 1} date`}
                         value={item.date || ""}
                         onChange={(e) => {
                           const nextItems = [...proposal.items];
@@ -1313,6 +1757,7 @@ export default function Assistant() {
                       />
                       <input
                         type="time"
+                        aria-label={`Task ${idx + 1} time`}
                         value={item.time || ""}
                         onChange={(e) => {
                           const nextItems = [...proposal.items];
@@ -1320,9 +1765,44 @@ export default function Assistant() {
                           setProposal({ ...proposal, items: nextItems });
                         }}
                       />
+                      <select
+                        aria-label={`Task ${idx + 1} priority`}
+                        value={item.priority || "Medium"}
+                        onChange={(e) => {
+                          const nextItems = [...proposal.items];
+                          nextItems[idx] = { ...item, priority: e.target.value };
+                          setProposal({ ...proposal, items: nextItems });
+                        }}
+                      >
+                        {["None", "Low", "Medium", "High", "Urgent"].map((pr) => (
+                          <option key={pr}>{pr}</option>
+                        ))}
+                      </select>
                     </div>
                   </div>
                 ))}
+                <Button
+                  type="button"
+                  icon={Plus}
+                  onClick={() =>
+                    setProposal({
+                      ...proposal,
+                      items: [
+                        ...(proposal.items || []),
+                        {
+                          title: "",
+                          date: TODAY,
+                          time: "19:00",
+                          duration: 45,
+                          priority: "Medium",
+                          project: "Personal",
+                        },
+                      ],
+                    })
+                  }
+                >
+                  Add another task
+                </Button>
               </div>
             )}
 
@@ -1739,13 +2219,11 @@ export default function Assistant() {
                   : `${dog}/poses/${dog}_pose_success_01.png`
               }
               alt="Action saved"
-              style={{
-                width: "44px",
-                height: "44px",
-                objectFit: "contain",
-                borderRadius: "8px",
-                flexShrink: 0,
-              }}
+              className={
+                result.celebrate
+                  ? "pw-action-result-mascot is-duo"
+                  : "pw-action-result-mascot"
+              }
             />
             <div style={{ flex: 1 }}>
               <strong>{result.title}</strong>
@@ -1802,49 +2280,116 @@ export default function Assistant() {
             </div>
           </div>
         )}
+          </>
+        )}
         <div ref={scroll} />
       </div>
       <form
         className="pw-assistant-composer"
         onSubmit={(e) => {
           e.preventDefault();
+          setHubTab("chat");
           request(text);
         }}
       >
+        {docPickerOpen && (
+          <div className="pw-rag-picker" role="dialog" aria-label="Bring documents to chat">
+            <div className="pw-rag-picker-head">
+              <strong>Bring documents from All Documents</strong>
+              <IconButton
+                label="Close document picker"
+                type="button"
+                onClick={() => setDocPickerOpen(false)}
+              >
+                <X size={15} />
+              </IconButton>
+            </div>
+            <input
+              type="text"
+              className="pw-rag-picker-search"
+              placeholder="Search your documents…"
+              value={docQuery}
+              onChange={(e) => setDocQuery(e.target.value)}
+            />
+            <div className="pw-rag-picker-list">
+              {pickerFiles.length ? (
+                pickerFiles.map((file) => {
+                  const checked = assistantDocs.includes(file.id);
+                  return (
+                    <button
+                      key={file.id}
+                      type="button"
+                      className={`pw-rag-picker-item ${checked ? "selected" : ""}`}
+                      onClick={() => toggleAttachedDoc(file.id)}
+                    >
+                      <span className="pw-rag-check">
+                        {checked && <Check size={13} />}
+                      </span>
+                      <span className="pw-rag-item-copy">
+                        <strong>{file.name}</strong>
+                        <small>
+                          {String(file.type || "note").toUpperCase()} · {file.folder || "Personal"}
+                        </small>
+                      </span>
+                    </button>
+                  );
+                })
+              ) : (
+                <p className="pw-rag-picker-empty">
+                  No documents found in All Documents yet.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+        {attachedDocs.length > 0 && (
+          <div className="pw-rag-bar" aria-label="Attached knowledge documents">
+            <span className="pw-rag-bar-label">
+              <BookOpen size={13} /> Context ({attachedDocs.length})
+            </span>
+            <div className="pw-rag-pills">
+              {attachedDocs.map((doc) => (
+                <span key={doc.id} className="pw-rag-pill">
+                  <button
+                    type="button"
+                    className="pw-rag-pill-open"
+                    onClick={() => {
+                      navigate(`/workspace/editor/${doc.id}`);
+                      if (window.innerWidth <= 780) setAssistant(null);
+                    }}
+                  >
+                    <em>{String(doc.type || "note").toUpperCase()}</em>
+                    <span>{doc.name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="pw-rag-pill-remove"
+                    aria-label={`Remove ${doc.name} from context`}
+                    onClick={() => removeAssistantDoc(doc.id)}
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              ))}
+              {attachedDocs.length > 1 && (
+                <button
+                  type="button"
+                  className="pw-rag-clear"
+                  onClick={() => setAssistantDocs([])}
+                >
+                  Clear all
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         {attachedImage && (
-          <div
-            style={{
-              gridColumn: "1 / -1",
-              display: "flex",
-              alignItems: "center",
-              gap: "8px",
-              padding: "6px 8px",
-              borderRadius: "10px",
-              background: "var(--surface-2, rgba(128,128,128,0.1))",
-              marginBottom: "4px",
-            }}
-          >
+          <div className="pw-attach-preview">
             <img
               src={attachedImage.dataUrl}
               alt={attachedImage.name}
-              style={{
-                width: "40px",
-                height: "40px",
-                borderRadius: "6px",
-                objectFit: "cover",
-              }}
             />
-            <span
-              style={{
-                fontSize: "12px",
-                flex: 1,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {attachedImage.name}
-            </span>
+            <span>{attachedImage.name}</span>
             <IconButton
               label="Remove attached image"
               type="button"
@@ -1861,60 +2406,84 @@ export default function Assistant() {
           style={{ display: "none" }}
           onChange={(e) => {
             const file = e.target.files?.[0];
-            if (file) handleImageFile(file);
+            if (file) {
+              setHubTab("chat");
+              handleImageFile(file);
+            }
             e.target.value = "";
           }}
         />
-        <label className="pw-sr-only" htmlFor="pw-chat">
-          Ask {name}
-        </label>
-        <textarea
-          id="pw-chat"
-          placeholder={`Ask ${name} or paste/attach an image…`}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          rows="2"
-          onPaste={(e) => {
-            const items = e.clipboardData?.items || [];
-            for (const item of items) {
-              if (item.type.startsWith("image/")) {
-                const file = item.getAsFile();
-                if (file) {
-                  e.preventDefault();
-                  handleImageFile(file);
-                  break;
+        <div className="pw-composer-box">
+          <label className="pw-sr-only" htmlFor="pw-chat">
+            Ask {name}
+          </label>
+          <textarea
+            id="pw-chat"
+            placeholder={
+              attachedDocs.length > 0
+                ? `Ask ${name} about ${attachedDocs.length === 1 ? `“${attachedDocs[0].name}”` : `these ${attachedDocs.length} documents`}…`
+                : `Message ${name}…`
+            }
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows="2"
+            onPaste={(e) => {
+              const items = e.clipboardData?.items || [];
+              for (const item of items) {
+                if (item.type.startsWith("image/")) {
+                  const file = item.getAsFile();
+                  if (file) {
+                    e.preventDefault();
+                    setHubTab("chat");
+                    handleImageFile(file);
+                    break;
+                  }
                 }
               }
-            }
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              request(text);
-            }
-          }}
-        />
-        <div style={{ display: "flex", gap: "4px", alignItems: "center" }}>
-          <IconButton
-            label="Attach image"
-            type="button"
-            disabled={thinking}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <ImagePlus size={18} />
-          </IconButton>
-          <IconButton
-            label="Send message"
-            type="submit"
-            disabled={(!text.trim() && !attachedImage) || thinking}
-          >
-            <Send size={18} />
-          </IconButton>
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                setHubTab("chat");
+                request(text);
+              }
+            }}
+          />
+          <div className="pw-composer-actions">
+            <IconButton
+              label="Bring documents from All Documents"
+              type="button"
+              className={docPickerOpen || attachedDocs.length > 0 ? "pw-rag-attached-btn" : ""}
+              disabled={thinking}
+              onClick={() => {
+                setHubTab("chat");
+                setDocPickerOpen((v) => !v);
+              }}
+            >
+              <FileText size={19} />
+            </IconButton>
+            <IconButton
+              label="Attach image"
+              type="button"
+              disabled={thinking}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <ImagePlus size={19} />
+            </IconButton>
+            <IconButton
+              label="Send message"
+              type="submit"
+              className="pw-send-btn"
+              disabled={(!text.trim() && !attachedImage && attachedDocs.length === 0) || thinking}
+            >
+              <Send size={18} />
+            </IconButton>
+          </div>
         </div>
         <small>
           {providers?.aiConfigured
-            ? `Powered by ${providers.aiProvider} (${providers.aiModel}) · 11 workspace actions & vision`
-            : "Deterministic companion · Actions require your confirmation"}
+            ? `${providers.aiProvider} (${providers.aiModel}) · Always asks before saving`
+            : "Built-in helper · Always asks before saving"}
         </small>
       </form>
     </aside>

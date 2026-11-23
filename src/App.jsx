@@ -17,7 +17,6 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
-  MoreHorizontal,
   X,
   ArrowUpRight,
   Check,
@@ -25,11 +24,22 @@ import {
   WifiOff,
   Eye,
   EyeOff,
+  Mail,
+  LockKeyhole,
+  Sparkles,
+  Menu,
+  CheckSquare,
+  Target,
+  FileText,
+  Utensils,
 } from "lucide-react";
-import "@fontsource/inter/400.css";
-import "@fontsource/inter/500.css";
-import "@fontsource/inter/600.css";
-import "@fontsource/inter/700.css";
+import "@fontsource/plus-jakarta-sans/500.css";
+import "@fontsource/plus-jakarta-sans/600.css";
+import "@fontsource/plus-jakarta-sans/700.css";
+import "@fontsource/dm-sans/400.css";
+import "@fontsource/dm-sans/500.css";
+import "@fontsource/dm-sans/600.css";
+import "@fontsource/dm-sans/700.css";
 import { StoreProvider, useStore } from "./components/Store";
 import Startup, { Brand } from "./components/Startup";
 import Plan, { TaskDialog } from "./components/Plan";
@@ -39,6 +49,11 @@ import Editors from "./components/Editors";
 import Lifestyle from "./components/Lifestyle";
 import Inbox from "./components/Inbox";
 import Assistant from "./components/Assistant";
+import CompanionMoments from "./components/CompanionMoments";
+import {
+  buildDailySnapshotMoment,
+  buildPendingReminders,
+} from "./lib/companionMoments";
 import {
   CommandSearch,
   Notifications,
@@ -90,6 +105,7 @@ function getPinResetTokenFromUrl() {
 function Application() {
   const {
     data,
+    setData,
     assistant,
     setAssistant,
     companionActivity,
@@ -98,13 +114,18 @@ function Application() {
     setFollowCompanion,
     toast,
     setToast,
+    companionMoment,
+    setCompanionMoment,
     undo,
     drafts,
     saveError,
     serverConnected,
     syncState,
     pinConfigured,
+    fetchServerWorkspace,
   } = useStore();
+  const [reminderQueue, setReminderQueue] = useState([]);
+  const startupPrompted = useRef(false);
   const [resetToken, setResetToken] = useState(getPinResetTokenFromUrl);
   const [stage, setStage] = useState(() =>
     getPinResetTokenFromUrl() ? "pin-reset" : "splash",
@@ -157,6 +178,12 @@ function Application() {
   useEffect(() => {
     document.title = "Personal Workspace";
   }, []);
+  useEffect(() => {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute("content", theme === "dark" ? "#121620" : "#FAF9F6");
+    }
+  }, [theme]);
   useEffect(() => {
     const syncResetTokenFromUrl = () => {
       const token = getPinResetTokenFromUrl();
@@ -243,6 +270,13 @@ function Application() {
       setVault(true);
     } else logoTimer.current = setTimeout(() => (logoClicks.current = 0), 1800);
   }
+  useEffect(() => {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute("content", theme === "dark" ? "#0f1320" : "#f5f7fc");
+    }
+  }, [theme]);
+
   function enter() {
     if (resetToken) {
       setResetToken("");
@@ -251,6 +285,7 @@ function Application() {
     }
     setStage("app");
     navigate("/plan/calendar");
+    fetchServerWorkspace();
   }
   function lock(which) {
     setAssistant(null);
@@ -266,6 +301,40 @@ function Application() {
   const primary = Object.keys(navigation);
   const assistantDog = active === "lifestyle" ? "badi" : "max";
   const unreadEmails = emails.filter((e) => e.unread).length;
+  const pendingReminders = buildPendingReminders(data);
+  const activeMoment = companionMoment || reminderQueue[0] || null;
+
+  useEffect(() => {
+    if (stage !== "app" || startupPrompted.current || data.profile.quiet) return;
+    startupPrompted.current = true;
+    const queue = buildPendingReminders(data);
+    if (queue.length > 0) {
+      const id = setTimeout(() => setReminderQueue(queue), 750);
+      return () => clearTimeout(id);
+    }
+  }, [stage, data]);
+
+  function openCheckInOverlay() {
+    const queue = buildPendingReminders(data);
+    if (queue.length > 0) {
+      setCompanionMoment(null);
+      setReminderQueue(queue);
+    } else {
+      setReminderQueue([]);
+      setCompanionMoment(buildDailySnapshotMoment(data));
+    }
+  }
+
+  function closeMoment() {
+    if (companionMoment) setCompanionMoment(null);
+    else setReminderQueue([]);
+  }
+
+  function nextMoment() {
+    if (companionMoment) setCompanionMoment(null);
+    else setReminderQueue((q) => q.slice(1));
+  }
+
   const saveStatusLabel = data.settings.offline
     ? "Offline"
     : serverConnected
@@ -279,6 +348,7 @@ function Application() {
       {stage === "app" ? (
         <div
           className={`pw-app ${primaryCollapsed ? "primary-collapsed" : ""} ${contextCollapsed ? "context-collapsed" : ""} ${assistant ? "assistant-open" : ""} ${location.pathname.includes("/editor/") ? "editor-route" : ""}`}
+          data-space={space === "settings" ? "settings" : active}
         >
           <aside className="pw-primary">
             <div className="pw-primary-brand">
@@ -457,12 +527,29 @@ function Application() {
                   )}
                   <span>{saveStatusLabel}</span>
                 </span>
-                <IconButton label="Quick add" onClick={() => setQuick(true)}>
+                <button
+                  type="button"
+                  className={`pw-pulse-pill ${pendingReminders.length > 0 ? "has-alerts" : ""}`}
+                  aria-label="Open Max and Badi check-ins and stats"
+                  onClick={openCheckInOverlay}
+                >
+                  <Sparkles size={15} />
+                  <span>
+                    {pendingReminders.length > 0
+                      ? `${pendingReminders.length} check-in${pendingReminders.length === 1 ? "" : "s"}`
+                      : "Pulse"}
+                  </span>
+                </button>
+                <IconButton
+                  label="Quick add"
+                  className="pw-header-add"
+                  onClick={() => setQuick(true)}
+                >
                   <Plus size={19} />
                 </IconButton>
                 <IconButton
                   label="Search workspace"
-                  className="pw-mobile-search pw-icon-btn"
+                  className="pw-mobile-search"
                   onClick={() => setSearch(true)}
                 >
                   <Search size={19} />
@@ -475,14 +562,33 @@ function Application() {
                     onClick={() => setNotifications((v) => !v)}
                   >
                     <Bell size={19} />
-                    {data.activity.some((n) => !n.read) && (
-                      <span className="pw-bell-dot" />
-                    )}
+                    {(data.activity || []).some((n) => {
+                      if (n.read) return false;
+                      const m = data.settings?.mutedNotifications || {};
+                      if (
+                        m.neonSync &&
+                        (n.category === "Activity" ||
+                          /neon|saved on this device/i.test(n.detail || ""))
+                      )
+                        return false;
+                      if (m.systemAlerts && n.category === "System") return false;
+                      if (m.urgentReminders && n.category === "Reminders")
+                        return false;
+                      return true;
+                    }) && <span className="pw-bell-dot" />}
                   </IconButton>
                   {notifications && (
                     <Notifications onClose={() => setNotifications(false)} />
                   )}
                 </div>
+                <IconButton
+                  label="Open menu and settings"
+                  className="pw-mobile-menu-btn"
+                  onClick={() => setMore(true)}
+                >
+                  <Menu size={20} />
+                  {unreadEmails > 0 && <span className="pw-bell-dot" />}
+                </IconButton>
                 <button
                   className="pw-avatar small"
                   aria-label="Open profile settings"
@@ -496,23 +602,44 @@ function Application() {
                 </button>
               </div>
             </header>
-            <div className="pw-mobile-context">
-              <select
-                aria-label={`${active} view`}
-                value={activeView}
-                onChange={(e) => navigate(route(active, e.target.value))}
+            {space !== "settings" && !location.pathname.includes("/editor/") && (
+              <nav
+                className="pw-mobile-context"
+                aria-label={`${active} section views`}
               >
-                {views.map((v) => (
-                  <option key={v}>{v}</option>
-                ))}
-              </select>
-              <IconButton
-                label="Open more options"
-                onClick={() => setMore(true)}
-              >
-                <MoreHorizontal size={20} />
-              </IconButton>
-            </div>
+                <div className="pw-mobile-pills">
+                  {views.map((v) => (
+                    <NavLink
+                      key={v}
+                      to={route(active, v)}
+                      className={activeView === v ? "active" : ""}
+                    >
+                      <span>{v}</span>
+                      {v === "Tasks" &&
+                        data.tasks.filter(
+                          (t) =>
+                            !t.archived &&
+                            !["Completed", "Skipped"].includes(t.status),
+                        ).length > 0 && (
+                          <small>
+                            {
+                              data.tasks.filter(
+                                (t) =>
+                                  !t.archived &&
+                                  !["Completed", "Skipped"].includes(t.status),
+                              ).length
+                            }
+                          </small>
+                        )}
+                      {v === "Open Documents" &&
+                        Object.keys(drafts).length > 0 && (
+                          <span className="pw-dirty-dot" />
+                        )}
+                    </NavLink>
+                  ))}
+                </div>
+              </nav>
+            )}
             <div className="pw-body-and-assistant">
               <main
                 className={`pw-main ${companionActivity ? `spectating phase-${companionActivity.phase}` : ""}`}
@@ -623,6 +750,10 @@ function Application() {
                   <Routes>
                     <Route path="/plan/:view" element={<Plan />} />
                     <Route path="/goals/:view" element={<Goals />} />
+                    <Route
+                      path="/workspace/notes-library"
+                      element={<Navigate to="/workspace/all-documents" replace />}
+                    />
                     <Route path="/workspace/editor/:id" element={<Editors />} />
                     <Route path="/workspace/:view" element={<Workspace />} />
                     <Route path="/lifestyle/:view" element={<Lifestyle />} />
@@ -648,31 +779,32 @@ function Application() {
           </div>
           {!assistant && !location.pathname.includes("/editor/") && (
             <button
-              className="pw-companion-launcher"
+              type="button"
+              className={`pw-companion-launcher ${pendingReminders.length > 0 ? "has-alerts" : ""}`}
+              aria-label={`Ask ${assistantDog === "max" ? "Max" : "Badi"}`}
+              title={
+                data.profile.quiet
+                  ? `Ask ${assistantDog === "max" ? "Max" : "Badi"} (Quiet mode)`
+                  : assistantDog === "badi"
+                    ? "Ask Badi — Workouts & meals"
+                    : "Ask Max — Tasks, notes & plans"
+              }
               onClick={() => setAssistant(assistantDog)}
             >
               <Mascot
                 path={`${assistantDog}/launchers/${assistantDog}_launcher_${data.profile.quiet || data.settings.offline ? "quiet" : "ready"}_01.png`}
-                alt=""
+                alt={assistantDog === "max" ? "Max" : "Badi"}
               />
-              <span>
-                Ask {assistantDog === "max" ? "Max" : "Badi"}
-                <small>
-                  {data.profile.quiet
-                    ? "Quiet mode"
-                    : assistantDog === "badi"
-                      ? "Workouts & meals"
-                      : "Tasks, notes & plans"}
-                </small>
-              </span>
-              <MessageIcon />
+              {pendingReminders.length > 0 && (
+                <em className="pw-helper-badge">{pendingReminders.length}</em>
+              )}
             </button>
           )}
           <nav className="pw-bottom-nav" aria-label="Mobile workspaces">
-            {primary.slice(0, 4).map((s) => (
+            {primary.slice(0, 2).map((s) => (
               <NavLink
                 key={s}
-                className={active === s ? "active" : ""}
+                className={active === s && space !== "settings" ? "active" : ""}
                 to={route(s)}
               >
                 <Icon name={s[0].toUpperCase() + s.slice(1)} />
@@ -680,14 +812,32 @@ function Application() {
               </NavLink>
             ))}
             <button
-              className={
-                active === "inbox" || space === "settings" ? "active" : ""
-              }
-              onClick={() => setMore(true)}
+              type="button"
+              className={`pw-bottom-helper ${assistant ? "active" : ""} ${pendingReminders.length > 0 ? "has-alerts" : ""}`}
+              aria-label={`Open ${assistantDog === "badi" ? "Badi" : "Max"} helper`}
+              onClick={() => setAssistant(assistant ? null : assistantDog)}
             >
-              <MoreHorizontal size={21} />
-              <span>More</span>
+              <span className="pw-bottom-helper-avatar">
+                <Mascot
+                  path={`${assistantDog}/launchers/${assistantDog}_launcher_${data.profile.quiet || data.settings.offline ? "quiet" : "ready"}_01.png`}
+                  alt=""
+                />
+                {pendingReminders.length > 0 && (
+                  <em className="pw-helper-badge">{pendingReminders.length}</em>
+                )}
+              </span>
+              <span>{assistantDog === "badi" ? "Badi" : "Max"}</span>
             </button>
+            {primary.slice(2, 4).map((s) => (
+              <NavLink
+                key={s}
+                className={active === s && space !== "settings" ? "active" : ""}
+                to={route(s)}
+              >
+                <Icon name={s[0].toUpperCase() + s.slice(1)} />
+                <span>{s[0].toUpperCase() + s.slice(1)}</span>
+              </NavLink>
+            ))}
           </nav>
           {toast && (
             <div className="pw-toast" role="status">
@@ -705,28 +855,71 @@ function Application() {
           {search && <CommandSearch onClose={() => setSearch(false)} />}
           {vault && <PrivateVault onClose={() => setVault(false)} />}
           {more && (
-            <Modal title="A little more" onClose={() => setMore(false)}>
+            <Modal title="Workspace menu" onClose={() => setMore(false)}>
               <div className="pw-more-menu">
                 {[
-                  ["Inbox", () => navigate("/inbox/all-inboxes")],
-                  ["Settings", () => navigate("/settings")],
-                  ["Search", () => setSearch(true)],
-                  ["Notifications", () => setNotifications(true)],
-                  [
-                    `Ask ${assistantDog === "max" ? "Max" : "Badi"}`,
-                    () => setAssistant(assistantDog),
-                  ],
-                  ["Lock session", null],
-                ].map(([label, fn]) => (
+                  {
+                    label: "Inbox",
+                    sub:
+                      unreadEmails > 0
+                        ? `${unreadEmails} unread messages`
+                        : "Read-only mail & attachments",
+                    icon: Mail,
+                    fn: () => navigate("/inbox/all-inboxes"),
+                  },
+                  {
+                    label: `Ask ${assistantDog === "max" ? "Max" : "Badi"}`,
+                    sub: "Quick actions, navigation & AI helper",
+                    icon: Sparkles,
+                    fn: () => setAssistant(assistantDog),
+                  },
+                  {
+                    label: "Quick add",
+                    sub: "Create a task, goal, document, or meal",
+                    icon: Plus,
+                    fn: () => setQuick(true),
+                  },
+                  {
+                    label: "Search everything",
+                    sub: "Jump to any task, note, goal, or screen",
+                    icon: Search,
+                    fn: () => setSearch(true),
+                  },
+                  {
+                    label: "Settings & appearance",
+                    sub: "Theme, Neon sync, connected apps & PIN",
+                    icon: SettingsIcon,
+                    fn: () => navigate("/settings"),
+                  },
+                  {
+                    label: "Private Vault",
+                    sub: "PIN + passphrase encrypted personal entries",
+                    icon: LockKeyhole,
+                    fn: () => setVault(true),
+                  },
+                  {
+                    label: "Lock session",
+                    sub: "Return to the PIN lock screen",
+                    icon: EyeOff,
+                    fn: null,
+                  },
+                ].map(({ label, sub, icon: Glyph, fn }) => (
                   <button
                     key={label}
+                    className="pw-more-item"
                     onClick={() => {
                       setMore(false);
                       if (fn) fn();
                       else lock("pin-unlock");
                     }}
                   >
-                    {label}
+                    <span className="pw-more-icon">
+                      <Glyph size={18} />
+                    </span>
+                    <span className="pw-more-copy">
+                      <strong>{label}</strong>
+                      <small>{sub}</small>
+                    </span>
                     <ChevronRight size={17} />
                   </button>
                 ))}
@@ -735,33 +928,107 @@ function Application() {
           )}
           {quick && (
             <Modal
-              title="Make a little addition"
+              title="Quick add"
               onClose={() => setQuick(false)}
             >
-              <div className="pw-more-menu">
-                {[
-                  ["Task", () => setTask(true)],
-                  ["Goal", () => navigate("/goals/bucket-list")],
-                  ["Document", () => setNewDoc(true)],
-                  ["Meal", () => navigate("/lifestyle/nutrition")],
-                ].map(([label, fn]) => (
-                  <button
-                    key={label}
-                    onClick={() => {
-                      setQuick(false);
-                      fn();
-                    }}
-                  >
-                    <Plus size={17} />
-                    {label}
-                    <ArrowUpRight size={17} />
-                  </button>
-                ))}
+              <div className="pw-quick-add">
+                <p className="pw-quick-sub">
+                  Pick what you want to create, or ask Max &amp; Badi to add it for you.
+                </p>
+                <div className="pw-quick-grid">
+                  {[
+                    [
+                      "Task",
+                      "Add to your schedule",
+                      CheckSquare,
+                      "tone-plan",
+                      () => setTask(true),
+                    ],
+                    [
+                      "Goal",
+                      "Track a milestone",
+                      Target,
+                      "tone-goals",
+                      () => navigate("/goals/bucket-list"),
+                    ],
+                    [
+                      "Document",
+                      "Note, doc, or sheet",
+                      FileText,
+                      "tone-workspace",
+                      () => setNewDoc(true),
+                    ],
+                    [
+                      "Meal",
+                      "Log calories & food",
+                      Utensils,
+                      "tone-lifestyle",
+                      () => navigate("/lifestyle/nutrition"),
+                    ],
+                  ].map(([label, sub, Glyph, tone, fn]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      className={`pw-quick-card ${tone}`}
+                      onClick={() => {
+                        setQuick(false);
+                        fn();
+                      }}
+                    >
+                      <span className="pw-quick-icon">
+                        <Glyph size={20} />
+                      </span>
+                      <span className="pw-quick-copy">
+                        <strong>{label}</strong>
+                        <small>{sub}</small>
+                      </span>
+                      <span className="pw-quick-arrow" aria-hidden="true">
+                        <ArrowUpRight size={16} />
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="pw-quick-helper"
+                  onClick={() => {
+                    setQuick(false);
+                    setAssistant(assistantDog);
+                  }}
+                >
+                  <Mascot
+                    path={`${assistantDog}/launchers/${assistantDog}_launcher_ready_01.png`}
+                    alt={assistantDog === "badi" ? "Badi" : "Max"}
+                    className="pw-quick-helper-art"
+                  />
+                  <span className="pw-quick-copy">
+                    <strong>Ask {assistantDog === "badi" ? "Badi" : "Max"} instead</strong>
+                    <small>
+                      {assistantDog === "badi"
+                        ? "Log meals, BMI, or start a workout by chatting"
+                        : "Add one or multiple tasks in a single message"}
+                    </small>
+                  </span>
+                  <ChevronRight size={18} />
+                </button>
               </div>
             </Modal>
           )}
           {task && <TaskDialog onClose={() => setTask(false)} />}
           {newDoc && <NewDocument onClose={() => setNewDoc(false)} />}
+          <CompanionMoments
+            moment={activeMoment}
+            queueCount={companionMoment ? 1 : reminderQueue.length}
+            onClose={closeMoment}
+            onNext={nextMoment}
+            onOpenAssistant={(dog) => setAssistant(dog)}
+            onMarkAllRead={() =>
+              setData((d) => ({
+                ...d,
+                activity: (d.activity || []).map((n) => ({ ...n, read: true })),
+              }))
+            }
+          />
         </div>
       ) : stage === "expired" ? (
         <div className="pw-session-expired">
@@ -797,23 +1064,6 @@ function Application() {
         />
       )}
     </div>
-  );
-}
-
-function MessageIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      width="17"
-      height="17"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.7"
-      aria-hidden="true"
-    >
-      <path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l-3 3V11.5A7.5 7.5 0 0 1 9.5 4h3A7.5 7.5 0 0 1 20 11.5Z" />
-      <path d="M7 10h8M7 14h5" />
-    </svg>
   );
 }
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   Bell,
   Check,
@@ -134,7 +134,18 @@ export function Notifications({ onClose }) {
       window.removeEventListener("keydown", handleKey);
     };
   }, [onClose]);
-  const rows = data.activity.filter(
+  const muted = data.settings?.mutedNotifications || {};
+  const visibleActivity = (data.activity || []).filter((n) => {
+    if (
+      muted.neonSync &&
+      (n.category === "Activity" || /neon|saved on this device/i.test(n.detail || ""))
+    )
+      return false;
+    if (muted.systemAlerts && n.category === "System") return false;
+    if (muted.urgentReminders && n.category === "Reminders") return false;
+    return true;
+  });
+  const rows = visibleActivity.filter(
     (n) =>
       filter === "All" ||
       (filter === "Unread" && !n.read) ||
@@ -149,23 +160,36 @@ export function Notifications({ onClose }) {
     >
       <div className="pw-notification-head">
         <div>
-          <h2>Your activity</h2>
+          <h2>Notifications</h2>
           <small className="pw-muted">
-            Recent workspace updates and reminders
+            {muted.neonSync
+              ? "Neon save updates are muted"
+              : "Recent workspace updates and reminders"}
           </small>
         </div>
         <div className="pw-row-wrap">
           <Button
             kind="text"
-            onClick={() =>
-              setData((d) => ({
-                ...d,
-                activity: d.activity.map((n) => ({ ...n, read: true })),
-              }))
-            }
+            onClick={() => {
+              onClose();
+              navigate("/settings?section=notifications");
+            }}
           >
-            Mark all read
+            Mute settings
           </Button>
+          {visibleActivity.length > 0 && (
+            <Button
+              kind="text"
+              onClick={() =>
+                setData((d) => ({
+                  ...d,
+                  activity: d.activity.map((n) => ({ ...n, read: true })),
+                }))
+              }
+            >
+              Mark all read
+            </Button>
+          )}
           <IconButton label="Close notifications" onClick={onClose}>
             <X size={16} />
           </IconButton>
@@ -263,7 +287,17 @@ export function Settings({ onLock, onReplay }) {
     setServerConnected,
   } = useStore();
   const navigate = useNavigate();
-  const [section, setSection] = useState("Profile");
+  const location = useLocation();
+  const [section, setSection] = useState(() =>
+    new URLSearchParams(location.search).get("section") === "notifications"
+      ? "Notifications & Vibration"
+      : "Profile",
+  );
+  useEffect(() => {
+    if (new URLSearchParams(location.search).get("section") === "notifications") {
+      setTimeout(() => setSection("Notifications & Vibration"), 0);
+    }
+  }, [location.search]);
   const [reset, setReset] = useState(false);
   const [clear, setClear] = useState(false);
   const [sync, setSync] = useState(false);
@@ -793,8 +827,85 @@ export function Settings({ onLock, onReplay }) {
           ) : section === "Notifications & Vibration" ? (
             <>
               <p>
-                Configure how reminders and gentle alerts appear while you work.
+                Choose which notifications, database sync updates, and companion
+                alerts you want to mute.
               </p>
+              <h3>Mute notification types</h3>
+              {[
+                {
+                  key: "neonSync",
+                  label: "Mute Neon database & save updates",
+                  description:
+                    "Hides “Saved to Neon database” and routine activity entries from your notifications bell.",
+                },
+                {
+                  key: "toasts",
+                  label: "Mute bottom toast pop-ups",
+                  description:
+                    "Stops floating confirmation banners at the bottom of the screen after edits.",
+                },
+                {
+                  key: "celebrations",
+                  label: "Mute celebration overlays",
+                  description:
+                    "Stops Max & Badi from popping up celebration cards when you finish tasks, meals, or workouts.",
+                },
+                {
+                  key: "urgentReminders",
+                  label: "Mute urgent & overdue task reminders",
+                  description:
+                    "Mutes Max’s overdue and high-priority task check-in overlays.",
+                },
+                {
+                  key: "bmiReminders",
+                  label: "Mute monthly BMI check-in reminders",
+                  description:
+                    "Mutes Badi’s monthly height & weight reminder overlay.",
+                },
+                {
+                  key: "trainingReminders",
+                  label: "Mute training day workout nudges",
+                  description:
+                    "Mutes Badi’s workout reminder on scheduled training days.",
+                },
+                {
+                  key: "systemAlerts",
+                  label: "Mute system & unread digest alerts",
+                  description:
+                    "Hides system notifications and “New updates” digest overlays.",
+                },
+              ].map((item) => (
+                <Toggle
+                  key={item.key}
+                  label={item.label}
+                  description={item.description}
+                  checked={Boolean(settings.mutedNotifications?.[item.key])}
+                  onChange={(v) =>
+                    setting("mutedNotifications", {
+                      ...(settings.mutedNotifications || {}),
+                      [item.key]: v,
+                    })
+                  }
+                />
+              ))}
+              <div className="pw-setting-row">
+                <div>
+                  <strong>Clear notification history</strong>
+                  <p>
+                    Remove all existing activity and Neon sync notices from your
+                    notifications list.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  onClick={() => {
+                    setData((d) => ({ ...d, activity: [] }));
+                    notify("Notification history cleared");
+                  }}
+                >
+                  Clear all ({(data.activity || []).length})
+                </Button>
+              </div>
               <Select
                 label="Notification permission"
                 options={[

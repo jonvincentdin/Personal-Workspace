@@ -62,8 +62,14 @@ export const api = {
     apiRequest("/auth/pin/reset-with-token", { method: "POST", body: payload }),
 
   getWorkspace: () => apiRequest("/workspace"),
-  syncWorkspace: (workspace) =>
-    apiRequest("/sync", { method: "POST", body: { workspace } }),
+  syncWorkspace: (workspace, options = {}) =>
+    apiRequest("/sync", {
+      method: "POST",
+      body: {
+        workspace,
+        allowEmptyOverwrite: Boolean(options.allowEmptyOverwrite),
+      },
+    }),
   resetWorkspace: () => apiRequest("/workspace/reset", { method: "POST" }),
 
   getVaultStatus: () => apiRequest("/vault/status"),
@@ -100,4 +106,55 @@ export const api = {
   getDriveFiles: () => apiRequest("/drive/files"),
   uploadFile: (payload) =>
     apiRequest("/files", { method: "POST", body: payload }),
+  uploadFileStream: (file, meta = {}, onProgress) =>
+    new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `${API_BASE}/files/upload-stream`, true);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader("X-Requested-With", "PersonalWorkspace");
+      xhr.setRequestHeader("Content-Type", file.type || "video/mp4");
+      if (meta.id) xhr.setRequestHeader("X-File-Id", encodeURIComponent(meta.id));
+      if (meta.name)
+        xhr.setRequestHeader("X-File-Name", encodeURIComponent(meta.name));
+      if (meta.originalName || file.name)
+        xhr.setRequestHeader(
+          "X-File-Original-Name",
+          encodeURIComponent(meta.originalName || file.name),
+        );
+      if (meta.type)
+        xhr.setRequestHeader("X-File-Type", encodeURIComponent(meta.type));
+      if (meta.folder)
+        xhr.setRequestHeader("X-File-Folder", encodeURIComponent(meta.folder));
+      if (meta.source)
+        xhr.setRequestHeader("X-File-Source", encodeURIComponent(meta.source));
+      if (meta.modified)
+        xhr.setRequestHeader(
+          "X-File-Modified",
+          encodeURIComponent(meta.modified),
+        );
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && typeof onProgress === "function") {
+          onProgress(Math.round((evt.loaded / evt.total) * 100));
+        }
+      };
+      xhr.onload = () => {
+        let json = {};
+        try {
+          json = JSON.parse(xhr.responseText || "{}");
+        } catch {
+          // ignore
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(json);
+        } else {
+          reject(
+            new Error(
+              json?.error?.message || `Stream upload failed (${xhr.status})`,
+            ),
+          );
+        }
+      };
+      xhr.onerror = () => reject(new Error("Network error while streaming video"));
+      xhr.send(file);
+    }),
 };

@@ -399,8 +399,8 @@ export default function Startup({
               <>
                 <div className="pw-pin-avatar">
                   <Mascot
-                    path="max/poses/max_pose_attentive_01.png"
-                    alt="Max"
+                    path="duo/duo_welcome_01.png"
+                    alt="Max and Badi"
                   />
                 </div>
                 <h1>

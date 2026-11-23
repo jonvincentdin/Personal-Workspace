@@ -192,6 +192,8 @@ export default function Inbox() {
       </div>
       {!connected ? (
         <Empty
+          mascot="max/costumes/max_costume_emails_01.png"
+          mascotAlt="Max with a mail pouch"
           title={
             providers.googleOAuthConfigured
               ? "No Gmail account connected."
@@ -202,6 +204,10 @@ export default function Inbox() {
               ? "Connect your Gmail account with read-only scope to view messages."
               : "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in server/.env to enable real read-only Gmail OAuth."
           }
+          helperAction={{
+            label: "Open Connected Apps",
+            onClick: () => navigate("/settings"),
+          }}
         />
       ) : view === "attachments" ? (
         <div className="pw-list-surface">

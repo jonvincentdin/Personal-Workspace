@@ -222,6 +222,86 @@ describe("Personal Workspace — Neon Postgres API, Security, Isolation & Editor
     ).toBe(false);
   });
 
+  it("splits multi-item prompts into a tasks_batch proposal, creates all tasks at once, and undoes all of them cleanly", async () => {
+    const batchProp = await jonAgent.post("/api/v1/assistant/proposals").send({
+      companion: "max",
+      text: "Make a task for these: Finish lab report, Buy groceries at 6 PM, Call dentist tomorrow",
+    });
+    expect(batchProp.status).toBe(201);
+    const proposal = batchProp.body.data.proposal;
+    expect(proposal.type).toBe("tasks_batch");
+    expect(proposal.items.length).toBe(3);
+
+    const confirmRes = await jonAgent
+      .post(`/api/v1/assistant/proposals/${proposal.id}/confirm`)
+      .send({ payload: proposal });
+    expect(confirmRes.status).toBe(200);
+
+    const tasksAfterConfirm = await jonAgent.get("/api/v1/tasks");
+    const titles = tasksAfterConfirm.body.data.map((t) => t.title);
+    expect(titles.some((t) => /Finish lab report/i.test(t))).toBe(true);
+    expect(titles.some((t) => /Buy groceries/i.test(t))).toBe(true);
+    expect(titles.some((t) => /Call dentist/i.test(t))).toBe(true);
+
+    const undoRes = await jonAgent.post(
+      `/api/v1/assistant/proposals/${proposal.id}/undo`,
+    );
+    expect(undoRes.status).toBe(200);
+
+    const tasksAfterUndo = await jonAgent.get("/api/v1/tasks");
+    const remainingTitles = tasksAfterUndo.body.data.map((t) => t.title);
+    expect(remainingTitles.some((t) => /Finish lab report/i.test(t))).toBe(false);
+    expect(remainingTitles.some((t) => /Buy groceries/i.test(t))).toBe(false);
+    expect(remainingTitles.some((t) => /Call dentist/i.test(t))).toBe(false);
+  });
+
+  it("answers workspace library queries with a structured clickable document table scoped to the owner", async () => {
+    const doc1 = await jonAgent.post("/api/v1/files").send({
+      name: "Algorithms Cheat Sheet",
+      type: "md",
+      folder: "Projects",
+      content: "# Big-O\n- QuickSort",
+    });
+    expect(doc1.status).toBe(201);
+    const doc2 = await jonAgent.post("/api/v1/files").send({
+      name: "Weekly Reflection",
+      type: "note",
+      folder: "Personal",
+      content: "<p>Good week.</p>",
+    });
+    expect(doc2.status).toBe(201);
+
+    const libRes = await jonAgent.post("/api/v1/assistant/proposals").send({
+      companion: "max",
+      text: "What's currently inside my library? Give me a table of all my documents.",
+    });
+    expect(libRes.status).toBe(200);
+    expect(libRes.body.data.proposal).toBeNull();
+    expect(libRes.body.data.table).toBeTruthy();
+    expect(libRes.body.data.table.columns).toEqual([
+      "Document",
+      "Format",
+      "Folder",
+      "Modified",
+    ]);
+    const names = libRes.body.data.table.rows.map((r) => r.cells[0]);
+    expect(names).toContain("Algorithms Cheat Sheet");
+    expect(names).toContain("Weekly Reflection");
+    const algoRow = libRes.body.data.table.rows.find(
+      (r) => r.cells[0] === "Algorithms Cheat Sheet",
+    );
+    expect(algoRow.path).toBe(`/workspace/editor/${doc1.body.data.id}`);
+
+    // Verify Alex does not see Jon's documents when querying his own library
+    const alexLib = await alexAgent.post("/api/v1/assistant/proposals").send({
+      companion: "max",
+      text: "whats currently inside my library",
+    });
+    expect(alexLib.status).toBe(200);
+    const alexNames = (alexLib.body.data.table?.rows || []).map((r) => r.cells[0]);
+    expect(alexNames).not.toContain("Algorithms Cheat Sheet");
+  });
+
   it("enforces PIN setup, 3-attempt cooldown rate limit, passphrase recovery, and AES-256-GCM encrypted Private Vault", async () => {
     const setupPin = await jonAgent
       .post("/api/v1/auth/pin/setup")
@@ -389,4 +469,153 @@ describe("Personal Workspace — Neon Postgres API, Security, Isolation & Editor
     checkDir(srcDir);
     checkDir(path.resolve(__dirname, "../dist"));
   });
+
+  it("persists custom folders and supports Document RAG with brought documents and live drafts", async () => {
+    const wsBefore = await jonAgent.get("/api/v1/workspace");
+    expect(wsBefore.status).toBe(200);
+    const current = wsBefore.body.data;
+    const customFolder = "RAG Research";
+    const ragDocId = "rag-doc-architecture-01";
+    const nextFolders = Array.from(
+      new Set([...(current.folders || ["Personal", "Projects", "Travel"]), customFolder]),
+    );
+    const nextFiles = [
+      ...(current.files || []).filter((f) => f.id !== ragDocId),
+      {
+        id: ragDocId,
+        name: "Distributed Cache Architecture",
+        type: "md",
+        folder: customFolder,
+        source: "App copy",
+        content:
+          "# Distributed Cache Architecture\n\nWe use Redis Cluster with a 15-minute TTL and write-through invalidation to keep latency under 12ms.",
+        modified: "2026-11-23",
+        deleted: false,
+      },
+    ];
+
+    const syncRes = await jonAgent
+      .post("/api/v1/sync")
+      .send({ workspace: { ...current, folders: nextFolders, files: nextFiles } });
+    expect(syncRes.status).toBe(200);
+    const wsAfter = await jonAgent.get("/api/v1/workspace");
+    expect(wsAfter.status).toBe(200);
+    expect(wsAfter.body.data.folders).toContain(customFolder);
+
+    // 1. Explicitly brought document + live draft override
+    const broughtRes = await jonAgent
+      .post("/api/v1/assistant/proposals")
+      .send({
+        text: "What TTL and latency target do we use?",
+        companion: "max",
+        documentIds: [ragDocId],
+        documentDrafts: {
+          [ragDocId]:
+            "# Distributed Cache Architecture\n\nUpdated draft: We use a 30-minute TTL with write-through invalidation to keep p99 latency under 8ms.",
+        },
+      });
+    expect(broughtRes.status).toBe(200);
+    expect(broughtRes.body.data.reply).toContain("30-minute TTL");
+    expect(broughtRes.body.data.sources).toHaveLength(1);
+    expect(broughtRes.body.data.sources[0]).toMatchObject({
+      id: ragDocId,
+      name: "Distributed Cache Architecture",
+      pinned: true,
+      path: `/workspace/editor/${ragDocId}`,
+    });
+
+    // 2. Auto-RAG retrieval without explicitly pinning documentIds
+    const autoRagRes = await jonAgent
+      .post("/api/v1/assistant/proposals")
+      .send({
+        text: "What does Distributed Cache Architecture say about write-through invalidation?",
+        companion: "max",
+      });
+    expect(autoRagRes.status).toBe(200);
+    expect(autoRagRes.body.data.reply).toContain("write-through invalidation");
+    expect(
+      autoRagRes.body.data.sources.some((s) => s.id === ragDocId),
+    ).toBe(true);
+  }, 20000);
+
+  it("streams local MP4 uploads to disk with zero DB content bloat and supports HTTP 206 Range seeking", async () => {
+    const fakeMp4 = Buffer.from(
+      "00000018667479706d703432000000006d70343269736f6d_FAKE_3HR_MOVIE_STREAM_PAYLOAD",
+      "utf8",
+    );
+    const videoId = "video-offline-movie-01";
+    const uploadRes = await jonAgent
+      .post("/api/v1/files/upload-stream")
+      .set("Content-Type", "video/mp4")
+      .set("X-File-Id", videoId)
+      .set("X-File-Name", encodeURIComponent("Interstellar Cut"))
+      .set("X-File-Original-Name", encodeURIComponent("interstellar.mp4"))
+      .set("X-File-Type", "video")
+      .set("X-File-Folder", "Personal")
+      .send(fakeMp4);
+
+    expect(uploadRes.status).toBe(201);
+    expect(uploadRes.body.data).toMatchObject({
+      id: videoId,
+      name: "Interstellar Cut",
+      type: "video",
+      content: "",
+      sizeBytes: fakeMp4.length,
+    });
+    expect(uploadRes.body.data.storageKey).toContain(videoId);
+
+    // HTTP 206 Partial Content Range request for instant seeking
+    const rangeRes = await jonAgent
+      .get(`/api/v1/files/${videoId}/stream`)
+      .set("Range", "bytes=0-15")
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => cb(null, Buffer.concat(chunks)));
+      });
+    expect(rangeRes.status).toBe(206);
+    expect(rangeRes.headers["accept-ranges"]).toBe("bytes");
+    expect(rangeRes.headers["content-range"]).toBe(
+      `bytes 0-15/${fakeMp4.length}`,
+    );
+    expect(rangeRes.body.toString("utf8")).toBe(
+      fakeMp4.subarray(0, 16).toString("utf8"),
+    );
+
+    // Owner isolation: other user cannot stream Jon's video
+    const denied = await alexAgent.get(`/api/v1/files/${videoId}/stream`);
+    expect(denied.status).toBe(404);
+  }, 20000);
+
+  it("preserves shared Neon workspace data if a fresh installed app sends an empty unhydrated sync", async () => {
+    const before = await jonAgent.get("/api/v1/workspace");
+    expect(before.status).toBe(200);
+    expect(before.body.data.files.length).toBeGreaterThan(0);
+
+    // Simulate a brand-new standalone PWA install syncing an empty initial snapshot
+    const emptySync = await jonAgent.post("/api/v1/sync").send({
+      workspace: {
+        tasks: [],
+        goals: [],
+        projects: [],
+        routines: [],
+        automations: [],
+        files: [],
+        presets: [],
+        sessions: [],
+        meals: [],
+        measurements: [],
+      },
+      allowEmptyOverwrite: false,
+    });
+    expect(emptySync.status).toBe(200);
+    expect(emptySync.body.meta?.preservedServerData).toBe(true);
+    expect(emptySync.body.data.files.length).toBe(before.body.data.files.length);
+
+    // Confirm Neon still holds all existing records
+    const after = await jonAgent.get("/api/v1/workspace");
+    expect(after.status).toBe(200);
+    expect(after.body.data.files.length).toBe(before.body.data.files.length);
+  }, 20000);
 });

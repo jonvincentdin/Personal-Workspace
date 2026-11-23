@@ -356,7 +356,13 @@ export async function generateCompanionResponse({
   tasks = [],
   goals = [],
   projects = [],
+  routines = [],
+  files = [],
   presets = [],
+  sessions = [],
+  meals = [],
+  measurements = [],
+  ragContext = "",
   engine,
   image = null,
 }) {
@@ -382,17 +388,45 @@ export async function generateCompanionResponse({
     ? "You are Badi, the warm, encouraging lifestyle, workout, nutrition, measurements, and everyday wellbeing dog companion inside Jon's Personal Workspace."
     : "You are Max, the thoughtful, organized planning, study, tasks, projects, routines, goals, and documents dog companion inside Jon's Personal Workspace.";
 
+  const fileSummary = files.length
+    ? files
+        .slice(0, 30)
+        .map((f) => {
+          const snippet = String(f.content || "")
+            .replace(/<[^>]*>/g, " ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 80);
+          return `[id:${f.id}] "${f.name}" (type:${String(f.type || "note").toUpperCase()}, folder:${f.folder_name || "Personal"}, modified:${f.modified_date || today}${f.favorite ? ", favorite" : ""}${snippet ? `, preview:"${snippet}"` : ""})`;
+        })
+        .join("; ")
+    : "none yet";
+
   const systemPrompt = [
     persona,
     `Today's date is ${today}.`,
-    `Active workspace tasks: ${tasks.length ? tasks.slice(0, 10).map((t) => `[id:${t.id}] "${t.title}" (${t.status}, ${t.scheduled_date || "unscheduled"} ${t.scheduled_time || ""})`).join(", ") : "none yet"}.`,
-    `Active projects: ${projects.length ? projects.slice(0, 6).map((p) => `"${p.title}"`).join(", ") : "none yet"}.`,
-    `Active bucket-list goals: ${goals.length ? goals.slice(0, 6).map((g) => `"${g.title}"`).join(", ") : "none yet"}.`,
-    `Saved workout presets: ${presets.length ? presets.map((p) => `[id:${p.id}] "${p.title}" (${p.duration_minutes} min)`).join(", ") : "none yet"}.`,
+    "You have DIRECT read-only access to the user's live Personal Workspace data below (never claim you lack access to their library, documents, tasks, goals, or lifestyle records):",
+    `Document Library & Files (${files.length} total): ${fileSummary}.`,
+    `Active workspace tasks (${tasks.length}): ${tasks.length ? tasks.slice(0, 20).map((t) => `[id:${t.id}] "${t.title}" (${t.status}, priority:${t.priority || "Medium"}, ${t.scheduled_date || "unscheduled"} ${t.scheduled_time || ""})`).join("; ") : "none yet"}.`,
+    `Active projects (${projects.length}): ${projects.length ? projects.slice(0, 8).map((p) => `"${p.title}"`).join(", ") : "none yet"}.`,
+    `Saved routines (${routines.length}): ${routines.length ? routines.slice(0, 8).map((r) => `"${r.title}" (${r.repeat_rule || "Daily"})`).join(", ") : "none yet"}.`,
+    `Active bucket-list goals (${goals.length}): ${goals.length ? goals.slice(0, 10).map((g) => `"${g.title}" (${g.status || "Planned"}, ${g.target_date || "no date"})`).join("; ") : "none yet"}.`,
+    `Saved workout presets (${presets.length}): ${presets.length ? presets.map((p) => `[id:${p.id}] "${p.title}" (${p.duration_minutes} min)`).join(", ") : "none yet"}.`,
+    `Recent workout sessions (${sessions.length}): ${sessions.length ? sessions.slice(0, 6).map((s) => `"${s.title}" on ${s.session_date} (${s.minutes}m)`).join(", ") : "none yet"}.`,
+    `Recent meals (${meals.length}): ${meals.length ? meals.slice(0, 10).map((m) => `"${m.food_name}" (${m.meal_type}, ${m.calories} kcal, ${m.protein_g}g protein, ${m.entry_date})`).join("; ") : "none yet"}.`,
+    `Latest body measurements (${measurements.length}): ${measurements.length ? measurements.slice(0, 4).map((m) => `${m.measured_on}: ${m.weight_kg}kg, ${m.height_cm}cm`).join("; ") : "none yet"}.`,
+    ...(ragContext
+      ? [
+          "",
+          "RETRIEVED WORKSPACE DOCUMENTS (RAG KNOWLEDGE BASE — ground your answer in these excerpts and cite document titles when relevant):",
+          ragContext,
+        ]
+      : []),
     "",
     "Respond ONLY with a valid JSON object matching this exact schema (no markdown code fences):",
     "{",
     '  "reply": "Your warm, concise reply in character (1-3 sentences).",',
+    '  "table": null OR { "title": "Table title", "columns": ["Col 1", "Col 2", ...], "rows": [{ "cells": ["Val 1", "Val 2", ...], "path": "/workspace/editor/FILE_ID or /plan/tasks or null" }] },',
     '  "proposal": null OR one of these 11 action types:',
     '    1. Single task: { "type": "task", "title": "...", "date": "YYYY-MM-DD", "time": "HH:MM", "duration": 45, "priority": "Low"|"Medium"|"High"|"Urgent"|"None", "project": "Personal", "repeat": "Weekdays"|"Daily"|"Weekly"|"Never", "reminder": "10 minutes before"|"30 minutes before"|"None", "notes": "" }',
     '    2. Multiple tasks at once (e.g. from syllabus/schedule): { "type": "tasks_batch", "title": "Batch label", "items": [{ "title": "...", "date": "YYYY-MM-DD", "time": "HH:MM", "duration": 45, "priority": "Medium", "project": "Personal" }] }',
@@ -408,10 +442,12 @@ export async function generateCompanionResponse({
     "}",
     "Rules:",
     "- Pick the most accurate proposal type for what the user asked (or showed in an image).",
-    "- Use `tasks_batch` if the user asks for multiple tasks or uploads an image with multiple assignments/deadlines.",
+    "- ALWAYS use `tasks_batch` whenever the user lists 2 or more tasks/items (via bullets, numbers, newlines, commas, semicolons, 'and', or phrases like 'make a task for these', 'create tasks for these', 'turn this into tasks') OR uploads an image with multiple assignments/deadlines. Create one separate entry in `items` for each distinct task.",
     "- Use `document` if the user asks to draft/write/save a note, study guide, summary, markdown file, spreadsheet CSV, or JSON.",
     "- Use `meal` if the user logs food or attaches a meal photo asking to log/estimate calories & macros.",
-    "- Set `proposal` to null if the user is just chatting or asking a question without requesting a workspace change.",
+    "- Set `proposal` to null if the user is just asking a question, requesting a list/table, or chatting without requesting a workspace change.",
+    "- Whenever the user asks what is in their library/documents/files, tasks, goals, meals, workouts, or measurements—or explicitly asks for a table/list—populate `table` with real rows from the data above (using `/workspace/editor/<id>` as `path` for documents).",
+    "- When RETRIEVED WORKSPACE DOCUMENTS are provided above, read them carefully to answer questions accurately, summarize key details, compare documents, or extract real tasks/notes/tables directly from their text. Never invent facts not present in the documents.",
   ].join("\n");
 
   let rawText;
@@ -514,7 +550,7 @@ export async function generateCompanionResponse({
       },
       body: JSON.stringify({
         model: cfg.model,
-        max_tokens: 700,
+        max_tokens: 1400,
         system: systemPrompt,
         messages: [{ role: "user", content: anthropicContent }],
       }),
@@ -610,11 +646,32 @@ export async function generateCompanionResponse({
 
   try {
     const parsed = JSON.parse(cleaned);
+    const validTable =
+      parsed.table &&
+      Array.isArray(parsed.table.columns) &&
+      parsed.table.columns.length > 0 &&
+      Array.isArray(parsed.table.rows)
+        ? {
+            title: String(parsed.table.title || "Workspace Overview"),
+            columns: parsed.table.columns.map((c) => String(c)),
+            rows: parsed.table.rows.map((r) =>
+              Array.isArray(r)
+                ? { cells: r.map((v) => String(v ?? "")), path: null }
+                : {
+                    cells: Array.isArray(r?.cells)
+                      ? r.cells.map((v) => String(v ?? ""))
+                      : [],
+                    path: typeof r?.path === "string" ? r.path : null,
+                  },
+            ),
+          }
+        : null;
     return {
       reply:
         typeof parsed.reply === "string" && parsed.reply.trim()
           ? parsed.reply.trim()
           : "Here is what I put together for you.",
+      table: validTable,
       proposal:
         parsed.proposal && validProposalTypes.includes(parsed.proposal.type)
           ? parsed.proposal
@@ -625,6 +682,7 @@ export async function generateCompanionResponse({
   } catch {
     return {
       reply: rawText.trim() || "I’m here to help with your workspace.",
+      table: null,
       proposal: null,
       provider: cfg.provider,
       model: cfg.model,

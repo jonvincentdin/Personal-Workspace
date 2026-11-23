@@ -30,7 +30,10 @@ import {
   Mascot,
   Segments,
   Empty,
+  HelperCard,
+  Disclosure,
 } from "./ui";
+import { computeBmi } from "../lib/companionMoments";
 
 function calculateStreak(sessions, trainingDays, today = TODAY) {
   if (!sessions.length) return { current: 0, best: 0 };
@@ -648,11 +651,13 @@ function MealForm({ meal, date, onClose }) {
 }
 
 function Nutrition() {
-  const { data, commit, serverConnected } = useStore();
+  const { data, commit, serverConnected, setAssistant } = useStore();
   const [date, setDate] = useState(TODAY);
   const [edit, setEdit] = useState(null);
   const [creating, setCreating] = useState(false);
   const [target, setTarget] = useState(2000);
+  const [showTargetEdit, setShowTargetEdit] = useState(false);
+  const [openGroups, setOpenGroups] = useState({});
   const rows = data.meals.filter((m) => m.date === date);
   const total = rows.reduce((n, m) => n + Number(m.calories), 0);
   const shift = (n) => {
@@ -670,6 +675,22 @@ function Nutrition() {
           Add meal
         </Button>
       </PageTitle>
+      <HelperCard
+        dog="badi"
+        mascot="badi/costumes/badi_costume_nutrition_01.png"
+        dismissKey="lifestyle-nutrition"
+        quiet={data.profile.quiet}
+        title={
+          rows.length > 0
+            ? `Badi’s keeping track — ${total.toLocaleString()} kcal logged so far.`
+            : "Don’t feel like typing every macro?"
+        }
+        text="Tell Badi what you ate or attach a quick food photo and he’ll fill in the meal details for you."
+        actions={[
+          { label: "Log with Badi", onClick: () => setAssistant("badi") },
+          { label: "Add manually", kind: "text", onClick: () => setCreating(true) },
+        ]}
+      />
       <div className="pw-toolbar">
         <div className="pw-row-wrap">
           <IconButton label="Previous day" onClick={() => shift(-1)}>
@@ -702,80 +723,109 @@ function Nutrition() {
           </strong>
           <p>
             {rows.reduce((n, m) => n + Number(m.protein || 0), 0)} g protein ·{" "}
-            {rows.length} entries
+            {rows.length} {rows.length === 1 ? "entry" : "entries"}
           </p>
         </div>
         <div>
-          <Field
-            label="Personal reference (kcal)"
-            type="number"
-            value={target}
-            min="1"
-            max="20000"
-            onChange={(e) => setTarget(Math.max(1, Number(e.target.value)))}
-          />
           <Progress
             value={Math.min((total / target) * 100, 100)}
-            label="Diary reference"
+            label={`Daily reference (${target} kcal)`}
           />
-          <small>Personal nutrition log for your daily reference.</small>
+          <Button
+            type="button"
+            kind="text"
+            onClick={() => setShowTargetEdit((v) => !v)}
+          >
+            {showTargetEdit ? "Done adjusting" : "Adjust daily target"}
+          </Button>
+          {showTargetEdit && (
+            <Field
+              label="Personal reference (kcal)"
+              type="number"
+              value={target}
+              min="1"
+              max="20000"
+              onChange={(e) => setTarget(Math.max(1, Number(e.target.value)))}
+            />
+          )}
         </div>
       </div>
       <div className="pw-meal-groups">
-        {["Breakfast", "Lunch", "Dinner", "Snack"].map((group) => (
-          <section key={group}>
-            <div className="pw-row-between">
-              <h2>{group}</h2>
-              <span className="pw-muted">
-                {rows
-                  .filter((m) => m.meal === group)
-                  .reduce((n, m) => n + Number(m.calories), 0)}{" "}
-                kcal
-              </span>
-            </div>
-            {rows
-              .filter((m) => m.meal === group)
-              .map((m) => (
-                <div className="pw-meal-row" key={m.id}>
-                  {m.photo ? (
-                    <img src={m.photo} alt={m.name} />
-                  ) : (
-                    <Utensils size={22} />
-                  )}
-                  <button onClick={() => setEdit(m)}>
-                    <strong>{m.name}</strong>
-                    <p>
-                      {m.portion} · {m.protein || 0} g protein
-                    </p>
-                  </button>
-                  <strong>{m.calories} kcal</strong>
-                  <IconButton
-                    label={`Delete ${m.name}`}
-                    onClick={() =>
-                      commit(
-                        "Meal removed · Undo available",
-                        (d) => ({
-                          ...d,
-                          meals: d.meals.filter((x) => x.id !== m.id),
-                        }),
-                        "/lifestyle/nutrition",
-                      )
-                    }
-                  >
-                    <Trash2 size={16} />
-                  </IconButton>
-                </div>
-              ))}
-            {!rows.some((m) => m.meal === group) && (
+        {["Breakfast", "Lunch", "Dinner", "Snack"].map((group) => {
+          const groupRows = rows.filter((m) => m.meal === group);
+          const groupKcal = groupRows.reduce(
+            (n, m) => n + Number(m.calories),
+            0,
+          );
+          const expanded = groupRows.length > 0 || Boolean(openGroups[group]);
+          return (
+            <section
+              key={group}
+              className={expanded ? "expanded" : "compact"}
+            >
               <button
-                className="pw-empty-meal"
-                onClick={() => setCreating(true)}
+                type="button"
+                className="pw-meal-group-head"
+                onClick={() =>
+                  setOpenGroups((prev) => ({
+                    ...prev,
+                    [group]: !expanded,
+                  }))
+                }
               >
-                <Plus size={16} /> Add something to your diary
+                <h2>{group}</h2>
+                <span className="pw-muted">
+                  {groupRows.length > 0
+                    ? `${groupRows.length} · ${groupKcal} kcal`
+                    : "Tap to add"}
+                </span>
               </button>
-            )}
-          </section>
-        ))}
+              {expanded && (
+                <>
+                  {groupRows.map((m) => (
+                    <div className="pw-meal-row" key={m.id}>
+                      {m.photo ? (
+                        <img src={m.photo} alt={m.name} />
+                      ) : (
+                        <Utensils size={22} />
+                      )}
+                      <button onClick={() => setEdit(m)}>
+                        <strong>{m.name}</strong>
+                        <p>
+                          {m.portion} · {m.protein || 0} g protein
+                        </p>
+                      </button>
+                      <strong>{m.calories} kcal</strong>
+                      <IconButton
+                        label={`Delete ${m.name}`}
+                        onClick={() =>
+                          commit(
+                            "Meal removed · Undo available",
+                            (d) => ({
+                              ...d,
+                              meals: d.meals.filter((x) => x.id !== m.id),
+                            }),
+                            "/lifestyle/nutrition",
+                          )
+                        }
+                      >
+                        <Trash2 size={16} />
+                      </IconButton>
+                    </div>
+                  ))}
+                  {!groupRows.length && (
+                    <button
+                      className="pw-empty-meal"
+                      onClick={() => setCreating(true)}
+                    >
+                      <Plus size={16} /> Add {group.toLowerCase()} to your diary
+                    </button>
+                  )}
+                </>
+              )}
+            </section>
+          );
+        })}
       </div>
       {(edit || creating) && (
         <MealForm
@@ -792,7 +842,7 @@ function Nutrition() {
 }
 
 function Measurements() {
-  const { data, add, commit } = useStore();
+  const { data, add, commit, setAssistant } = useStore();
   const [units, setUnits] = useState("Metric");
   const [creating, setCreating] = useState(false);
   const [unchanged, setUnchanged] = useState(false);
@@ -859,7 +909,17 @@ function Measurements() {
       </div>
       {latest ? (
         <>
-          <div className="pw-measurement-current">
+          <div className="pw-measurement-current pw-measurement-bmi-grid">
+            <section className="pw-bmi-card">
+              <span>Current BMI</span>
+              <strong>
+                {computeBmi(latest.weight, latest.height)?.bmi ?? "—"}
+              </strong>
+              <p>
+                {computeBmi(latest.weight, latest.height)?.label ||
+                  "Recorded " + latest.date}
+              </p>
+            </section>
             <section>
               <span>Latest weight</span>
               <strong>
@@ -881,57 +941,67 @@ function Measurements() {
               <p>No change is a valid check-in.</p>
             </section>
           </div>
-          <div className="pw-measurement-chart">
-            <h2>A little perspective</h2>
-            <div
-              className="pw-measurement-bars"
-              role="img"
-              aria-label="Weight history, in kilograms"
-            >
-              {data.measurements.map((m) => (
-                <div key={m.id}>
-                  <span>{m.weight} kg</span>
-                  <div
-                    style={{
-                      height: `${Math.max(
-                        10,
-                        (m.weight /
-                          Math.max(
-                            ...data.measurements.map((v) => v.weight),
-                            1,
-                          )) *
-                          120,
-                      )}px`,
-                    }}
-                  />
-                  <small>{m.date.slice(5)}</small>
-                </div>
-              ))}
+          <Disclosure
+            title={`View weight trend & history (${data.measurements.length} check-ins)`}
+          >
+            <div className="pw-measurement-chart">
+              <h2>A little perspective</h2>
+              <div
+                className="pw-measurement-bars"
+                role="img"
+                aria-label="Weight history, in kilograms"
+              >
+                {data.measurements.map((m) => (
+                  <div key={m.id}>
+                    <span>{m.weight} kg</span>
+                    <div
+                      style={{
+                        height: `${Math.max(
+                          10,
+                          (m.weight /
+                            Math.max(
+                              ...data.measurements.map((v) => v.weight),
+                              1,
+                            )) *
+                            120,
+                        )}px`,
+                      }}
+                    />
+                    <small>{m.date.slice(5)}</small>
+                  </div>
+                ))}
+              </div>
+              <p className="pw-muted">
+                Weight in kg · Baseline 0 kg. Heights are recorded in the
+                history below.
+              </p>
             </div>
-            <p className="pw-muted">
-              Weight in kg · Baseline 0 kg. Heights are recorded in the history
-              below.
-            </p>
-          </div>
-          <div className="pw-list-surface">
-            {[...data.measurements]
-              .sort((a, b) => b.date.localeCompare(a.date))
-              .map((m) => (
-                <div className="pw-setting-row" key={m.id}>
-                  <strong>{m.date}</strong>
-                  <span>
-                    {units === "Metric"
-                      ? `${m.weight} kg · ${m.height} cm`
-                      : `${(m.weight * 2.20462).toFixed(1)} lb · ${(m.height / 2.54).toFixed(1)} in`}
-                  </span>
-                </div>
-              ))}
-          </div>
+            <div className="pw-list-surface">
+              {[...data.measurements]
+                .sort((a, b) => b.date.localeCompare(a.date))
+                .map((m) => (
+                  <div className="pw-setting-row" key={m.id}>
+                    <strong>{m.date}</strong>
+                    <span>
+                      {units === "Metric"
+                        ? `${m.weight} kg · ${m.height} cm`
+                        : `${(m.weight * 2.20462).toFixed(1)} lb · ${(m.height / 2.54).toFixed(1)} in`}
+                    </span>
+                  </div>
+                ))}
+            </div>
+          </Disclosure>
         </>
       ) : (
         <Empty
+          mascot="badi/poses/badi_pose_active_01.png"
+          mascotAlt="Badi ready for your check-in"
           title="No measurements recorded yet."
-          text="Add your first height and weight check-in whenever you’re ready."
+          text="Add your first height and weight check-in whenever you’re ready, or log one with Badi."
+          helperAction={{
+            label: "Ask Badi to log",
+            onClick: () => setAssistant("badi"),
+          }}
         />
       )}
       <div className="pw-reminder-setting">
@@ -1098,54 +1168,58 @@ function Streaks() {
           );
         })}
       </div>
-      <section className="pw-list-surface pw-streak-settings">
-        <h2>Your rhythm</h2>
-        <p>
-          At most one qualifying completion per scheduled date counts. Missing a
-          training day resets the current streak; rest days preserve it.
-        </p>
-        <div className="pw-day-choices">
-          {days.map((day) => (
-            <button
-              aria-pressed={data.settings.trainingDays.includes(day)}
-              key={day}
-              onClick={() =>
-                setPreview(
-                  data.settings.trainingDays.includes(day)
-                    ? data.settings.trainingDays.filter((d) => d !== day)
-                    : [...data.settings.trainingDays, day],
-                )
-              }
-            >
-              {day}
-            </button>
-          ))}
-        </div>
-        <h3>Session history</h3>
-        {data.sessions.length ? (
-          [...data.sessions].reverse().map((s) => (
-            <div className="pw-setting-row" key={s.id}>
-              <div>
-                <strong>{s.title}</strong>
-                <p>
-                  {s.date} · {s.minutes} min
-                </p>
+      <Disclosure
+        title={`Customize training rhythm & view history (${data.sessions.length} sessions)`}
+      >
+        <section className="pw-list-surface pw-streak-settings">
+          <h2>Your rhythm</h2>
+          <p>
+            At most one qualifying completion per scheduled date counts. Missing
+            a training day resets the current streak; rest days preserve it.
+          </p>
+          <div className="pw-day-choices">
+            {days.map((day) => (
+              <button
+                aria-pressed={data.settings.trainingDays.includes(day)}
+                key={day}
+                onClick={() =>
+                  setPreview(
+                    data.settings.trainingDays.includes(day)
+                      ? data.settings.trainingDays.filter((d) => d !== day)
+                      : [...data.settings.trainingDays, day],
+                  )
+                }
+              >
+                {day}
+              </button>
+            ))}
+          </div>
+          <h3>Session history</h3>
+          {data.sessions.length ? (
+            [...data.sessions].reverse().map((s) => (
+              <div className="pw-setting-row" key={s.id}>
+                <div>
+                  <strong>{s.title}</strong>
+                  <p>
+                    {s.date} · {s.minutes} min
+                  </p>
+                </div>
+                <Badge>
+                  {data.settings.trainingDays.includes(
+                    new Date(s.date + "T12:00").toLocaleDateString("en-US", {
+                      weekday: "short",
+                    }),
+                  )
+                    ? "Training day"
+                    : "Extra workout"}
+                </Badge>
               </div>
-              <Badge>
-                {data.settings.trainingDays.includes(
-                  new Date(s.date + "T12:00").toLocaleDateString("en-US", {
-                    weekday: "short",
-                  }),
-                )
-                  ? "Training day"
-                  : "Extra workout"}
-              </Badge>
-            </div>
-          ))
-        ) : (
-          <p className="pw-muted">No workout sessions logged yet.</p>
-        )}
-      </section>
+            ))
+          ) : (
+            <p className="pw-muted">No workout sessions logged yet.</p>
+          )}
+        </section>
+      </Disclosure>
       {preview && (
         <Modal
           title="Update your training rhythm"

@@ -225,6 +225,7 @@ function GoalForm({ goal, onClose }) {
 }
 function GoalCard({ goal, onOpen }) {
   const { update } = useStore();
+  const [showDetails, setShowDetails] = useState(false);
   const progress = goal.milestones.length
     ? (goal.milestones.filter((m) => m.done).length / goal.milestones.length) *
       100
@@ -261,29 +262,45 @@ function GoalCard({ goal, onOpen }) {
         </IconButton>
       </div>
       <div className="pw-goal-body">
-        <span className="pw-goal-category">{goal.category}</span>
+        <div className="pw-row-between">
+          <span className="pw-goal-category">{goal.category}</span>
+          <Badge tone={goal.status === "Completed" ? "teal" : ""}>
+            {goal.status}
+          </Badge>
+        </div>
         <button className="pw-goal-heading" onClick={() => onOpen(goal)}>
           <h2>{goal.title}</h2>
           <ArrowUpRight size={19} />
         </button>
-        <p>{goal.description}</p>
         <Progress
           value={progress}
           label={`${goal.milestones.filter((m) => m.done).length} of ${goal.milestones.length} milestones`}
         />
-        <div className="pw-row-between">
-          <span className="pw-muted">
-            {goal.date
-              ? new Date(goal.date + "T12:00").toLocaleDateString("en-US", {
-                  month: "short",
-                  day: "numeric",
-                  year: "numeric",
-                })
-              : "No date. No rush."}
-          </span>
-          <Badge tone={goal.status === "Completed" ? "teal" : ""}>
-            {goal.status}
-          </Badge>
+        {showDetails && (
+          <div className="pw-abstract-detail">
+            {goal.description && <p>{goal.description}</p>}
+            <span className="pw-muted">
+              {goal.date
+                ? `Target: ${new Date(goal.date + "T12:00").toLocaleDateString("en-US", {
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                  })}`
+                : "No date. No rush."}
+            </span>
+          </div>
+        )}
+        <div className="pw-row-between pw-goal-foot">
+          <Button
+            type="button"
+            kind="text"
+            onClick={() => setShowDetails((v) => !v)}
+          >
+            {showDetails ? "Hide details" : "Show details"}
+          </Button>
+          <Button type="button" kind="text" onClick={() => onOpen(goal)}>
+            Edit
+          </Button>
         </div>
       </div>
     </article>
@@ -448,7 +465,7 @@ function Achievements() {
 }
 export default function Goals() {
   const { view } = useParams();
-  const { data, update } = useStore();
+  const { data, update, setAssistant } = useStore();
   const [editing, setEditing] = useState(null);
   const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState("All");
@@ -555,9 +572,19 @@ export default function Goals() {
         </div>
       ) : (
         <Empty
+          mascot="max/costumes/max_costume_bucket-list_01.png"
+          mascotAlt="Max explorer ready to plan a goal"
           title="There’s room for a new dream."
-          text="Add a goal, with or without a date."
-        />
+          text="Add a goal with or without a date, or let Max break a big dream into simple steps."
+          helperAction={{
+            label: "Plan a goal with Max",
+            onClick: () => setAssistant("max"),
+          }}
+        >
+          <Button kind="primary" icon={Plus} onClick={() => setCreating(true)}>
+            New goal
+          </Button>
+        </Empty>
       )}
       {view === "completed" &&
         rows.map((g) => (

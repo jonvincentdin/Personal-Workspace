@@ -41,9 +41,24 @@ import {
   Stamp,
   Calculator,
   Trash2,
+  SlidersHorizontal,
+  Sparkles,
+  Film,
+  Bookmark,
+  RotateCcw,
+  FolderOpen,
 } from "lucide-react";
 import { useStore } from "./Store";
 import { TODAY, uid } from "../data/fixtures";
+import {
+  supportsFileSystemAccess,
+  pickLocalVideoHandle,
+  saveLocalFileHandle,
+  rememberSessionMediaUrl,
+  resolveLocalVideoUrl,
+  formatFileSize,
+  formatTimestamp,
+} from "../lib/localMediaStore";
 import {
   Button,
   IconButton,
@@ -171,6 +186,7 @@ function RichCanvas({ file, value, onChange, annotations = {}, onAnnotate, paged
   const [watermark, setWatermark] = useState(annotations.watermark || "None");
   const [protectedDoc, setProtectedDoc] = useState(Boolean(annotations.protectedDoc));
   const [layoutOpen, setLayoutOpen] = useState(false);
+  const [moreToolsOpen, setMoreToolsOpen] = useState(false);
   const [find, setFind] = useState("");
   const [replace, setReplace] = useState("");
   const [finding, setFinding] = useState(false);
@@ -256,7 +272,7 @@ function RichCanvas({ file, value, onChange, annotations = {}, onAnnotate, paged
 
   return (
     <>
-      <div className="pw-editor-tools">
+      <div className={`pw-editor-tools ${moreToolsOpen ? "expanded" : ""}`}>
         <RichTools
           onCommand={command}
           onImage={image}
@@ -265,6 +281,15 @@ function RichCanvas({ file, value, onChange, annotations = {}, onAnnotate, paged
           onInsertLink={() => setLinkModal(true)}
           disabled={protectedDoc}
         />
+        <Button
+          type="button"
+          className="pw-mobile-tools-toggle"
+          icon={SlidersHorizontal}
+          onClick={() => setMoreToolsOpen((v) => !v)}
+        >
+          {moreToolsOpen ? "Fewer tools" : "More tools"}
+        </Button>
+        <div className="pw-editor-extra-tools">
         <IconButton
           label="Find and replace"
           onClick={() => setFinding(!finding)}
@@ -364,6 +389,7 @@ function RichCanvas({ file, value, onChange, annotations = {}, onAnnotate, paged
             </Button>
           </>
         )}
+        </div>
       </div>
       {layoutOpen && paged && (
         <div className="pw-editor-tools">
@@ -1857,6 +1883,299 @@ function ImageEditor({ file, annotations = {}, onAnnotate }) {
   );
 }
 
+function VideoPlayer({ file, annotations = {}, onAnnotate, serverConnected, offline }) {
+  const videoRef = useRef(null);
+  const filePickerRef = useRef(null);
+  const [videoUrl, setVideoUrl] = useState(file.url || "");
+  const [status, setStatus] = useState("loading"); // loading | ready | needs-permission | missing
+  const [speed, setSpeed] = useState(1);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [bookmarkNote, setBookmarkNote] = useState("");
+  const restoredRef = useRef(false);
+
+  const bookmarks = Array.isArray(annotations.bookmarks)
+    ? annotations.bookmarks
+    : [];
+  const savedResume = (() => {
+    try {
+      const local = Number(localStorage.getItem(`pw-video-pos-${file.id}`) || 0);
+      return Math.max(local, Number(annotations.resumeSeconds || 0));
+    } catch {
+      return Number(annotations.resumeSeconds || 0);
+    }
+  })();
+
+  useEffect(() => {
+    let active = true;
+    restoredRef.current = false;
+    async function hydrateSource() {
+      const localRes = await resolveLocalVideoUrl(file.id, false);
+      if (!active) return;
+      if (localRes.status === "ready") {
+        setVideoUrl(localRes.url);
+        setStatus("ready");
+        return;
+      }
+      if (file.url) {
+        setVideoUrl(file.url);
+        setStatus("ready");
+        return;
+      }
+      if (file.storageKey && serverConnected && !offline) {
+        setVideoUrl(`/api/v1/files/${file.id}/stream`);
+        setStatus("ready");
+        return;
+      }
+      if (localRes.status === "needs-permission") {
+        setStatus("needs-permission");
+        return;
+      }
+      setStatus("missing");
+    }
+    hydrateSource();
+    return () => {
+      active = false;
+    };
+  }, [file.id, file.url, file.storageKey, serverConnected, offline]);
+
+  async function grantLocalAccess() {
+    const res = await resolveLocalVideoUrl(file.id, true);
+    if (res.status === "ready") {
+      setVideoUrl(res.url);
+      setStatus("ready");
+    } else {
+      await relinkLocalFile();
+    }
+  }
+
+  async function relinkLocalFile() {
+    if (supportsFileSystemAccess()) {
+      try {
+        const picked = await pickLocalVideoHandle();
+        if (!picked) return;
+        const url = URL.createObjectURL(picked.file);
+        await saveLocalFileHandle(file.id, picked.handle);
+        rememberSessionMediaUrl(file.id, url);
+        setVideoUrl(url);
+        setStatus("ready");
+        return;
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+      }
+    }
+    filePickerRef.current?.click();
+  }
+
+  function skip(delta) {
+    const el = videoRef.current;
+    if (!el) return;
+    el.currentTime = Math.max(0, Math.min(el.duration || Infinity, el.currentTime + delta));
+  }
+
+  function applySpeed(next) {
+    setSpeed(next);
+    if (videoRef.current) videoRef.current.playbackRate = next;
+  }
+
+  function addBookmark(e) {
+    e.preventDefault();
+    const t = Math.floor(videoRef.current?.currentTime || currentTime || 0);
+    const label = bookmarkNote.trim() || `Moment at ${formatTimestamp(t)}`;
+    const next = [
+      ...bookmarks,
+      { id: uid(), time: t, label },
+    ].sort((a, b) => a.time - b.time);
+    onAnnotate({ ...annotations, bookmarks: next, resumeSeconds: t });
+    setBookmarkNote("");
+  }
+
+  function removeBookmark(bmId) {
+    onAnnotate({
+      ...annotations,
+      bookmarks: bookmarks.filter((b) => b.id !== bmId),
+    });
+  }
+
+  function jumpTo(seconds) {
+    const el = videoRef.current;
+    if (!el) return;
+    el.currentTime = seconds;
+    el.play?.().catch(() => {});
+  }
+
+  return (
+    <div className="pw-video-workspace">
+      <input
+        ref={filePickerRef}
+        type="file"
+        accept="video/*,.mp4,.webm,.mov,.m4v,.mkv"
+        hidden
+        onChange={(e) => {
+          const picked = e.target.files?.[0];
+          if (picked) {
+            const url = URL.createObjectURL(picked);
+            rememberSessionMediaUrl(file.id, url);
+            setVideoUrl(url);
+            setStatus("ready");
+          }
+          e.target.value = "";
+        }}
+      />
+      <div className="pw-video-stage">
+        {status === "ready" && videoUrl ? (
+          <video
+            ref={videoRef}
+            className="pw-video-player"
+            src={videoUrl}
+            controls
+            playsInline
+            preload="metadata"
+            onLoadedMetadata={(e) => {
+              const el = e.currentTarget;
+              setDuration(el.duration || 0);
+              el.playbackRate = speed;
+              if (!restoredRef.current && savedResume > 5 && savedResume < (el.duration || 0) - 5) {
+                el.currentTime = savedResume;
+                restoredRef.current = true;
+              }
+            }}
+            onTimeUpdate={(e) => {
+              const t = Math.floor(e.currentTarget.currentTime || 0);
+              setCurrentTime(t);
+              if (t % 5 === 0) {
+                try {
+                  localStorage.setItem(`pw-video-pos-${file.id}`, String(t));
+                } catch {
+                  // ignore storage errors
+                }
+              }
+            }}
+            onPause={(e) => {
+              const t = Math.floor(e.currentTarget.currentTime || 0);
+              try {
+                localStorage.setItem(`pw-video-pos-${file.id}`, String(t));
+              } catch {
+                // ignore
+              }
+              if (t > 0 && Math.abs(t - Number(annotations.resumeSeconds || 0)) >= 5) {
+                onAnnotate({ ...annotations, resumeSeconds: t });
+              }
+            }}
+          />
+        ) : (
+          <div className="pw-video-relink">
+            <Film size={36} />
+            <h3>
+              {status === "needs-permission"
+                ? "Reconnect offline video file"
+                : "Select your local video file to play offline"}
+            </h3>
+            <p>
+              {status === "needs-permission"
+                ? "Your browser asks for one-click read permission after a restart. Zero bytes are uploaded to Neon."
+                : "This video stays on your computer with zero database storage bloat. Pick the MP4 file on disk to resume playback."}
+            </p>
+            <div className="pw-row-wrap">
+              {status === "needs-permission" && (
+                <Button kind="primary" icon={FolderOpen} onClick={grantLocalAccess}>
+                  Grant read access &amp; play
+                </Button>
+              )}
+              <Button
+                kind={status === "needs-permission" ? "" : "primary"}
+                icon={FolderOpen}
+                onClick={relinkLocalFile}
+              >
+                Locate local video
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="pw-video-bar">
+        <div className="pw-row-wrap">
+          <Button type="button" icon={RotateCcw} onClick={() => skip(-10)}>
+            -10s
+          </Button>
+          <Button type="button" onClick={() => skip(10)}>
+            +10s
+          </Button>
+          <span className="pw-video-time">
+            {formatTimestamp(currentTime)}
+            {duration > 0 ? ` / ${formatTimestamp(duration)}` : ""}
+            {file.sizeBytes ? ` · ${formatFileSize(file.sizeBytes)}` : ""}
+          </span>
+        </div>
+        <div className="pw-row-wrap">
+          <div className="pw-video-speeds" role="group" aria-label="Playback speed">
+            {[0.75, 1, 1.25, 1.5, 2].map((r) => (
+              <button
+                key={r}
+                type="button"
+                className={speed === r ? "active" : ""}
+                onClick={() => applySpeed(r)}
+              >
+                {r}×
+              </button>
+            ))}
+          </div>
+          <Button type="button" icon={FolderOpen} onClick={relinkLocalFile}>
+            Relink file
+          </Button>
+        </div>
+      </div>
+
+      <section className="pw-video-bookmarks">
+        <div className="pw-row-between">
+          <div>
+            <h3>Timestamped notes &amp; bookmarks</h3>
+            <p className="pw-muted">
+              Only these lightweight timestamps are saved in Neon — never the video file.
+            </p>
+          </div>
+          <Badge>{bookmarks.length} saved</Badge>
+        </div>
+        <form className="pw-video-bm-form" onSubmit={addBookmark}>
+          <input
+            type="text"
+            placeholder={`Add a note at ${formatTimestamp(currentTime)}…`}
+            value={bookmarkNote}
+            onChange={(e) => setBookmarkNote(e.target.value)}
+            maxLength={180}
+          />
+          <Button kind="primary" type="submit" icon={Bookmark}>
+            Bookmark {formatTimestamp(currentTime)}
+          </Button>
+        </form>
+        {bookmarks.length > 0 && (
+          <div className="pw-video-bm-list">
+            {bookmarks.map((bm) => (
+              <div key={bm.id} className="pw-video-bm-row">
+                <button
+                  type="button"
+                  className="pw-video-bm-jump"
+                  onClick={() => jumpTo(bm.time)}
+                >
+                  <Badge tone="brand">{formatTimestamp(bm.time)}</Badge>
+                  <span>{bm.label}</span>
+                </button>
+                <IconButton
+                  label="Remove bookmark"
+                  onClick={() => removeBookmark(bm.id)}
+                >
+                  <Trash2 size={15} />
+                </IconButton>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
 export default function Editors() {
   const { id } = useParams();
   const {
@@ -1869,6 +2188,7 @@ export default function Editors() {
     notify,
     update,
     serverConnected,
+    bringDocumentsToAssistant,
   } = useStore();
   const navigate = useNavigate();
   const file = data.files.find((f) => f.id === id && !f.deleted);
@@ -1891,8 +2211,8 @@ export default function Editors() {
         title="This document isn’t available."
         text="It may have been removed or was only available in a previous session."
       >
-        <Button onClick={() => navigate("/workspace/notes-library")}>
-          Back to library
+        <Button onClick={() => navigate("/workspace/all-documents")}>
+          Back to All Documents
         </Button>
       </Empty>
     );
@@ -2001,12 +2321,14 @@ export default function Editors() {
           .join("\n"),
         "text/csv",
       );
-    } else if (file.type === "image" || file.type === "pdf") {
+    } else if (file.type === "image" || file.type === "pdf" || file.type === "video") {
       if (file.url) {
         const a = document.createElement("a");
         a.href = file.url;
         a.download = file.originalName || file.name;
         a.click();
+      } else if (file.storageKey && serverConnected) {
+        window.open(`/api/v1/files/${file.id}/download`, "_blank");
       } else
         download(
           file.name + "-annotations.json",
@@ -2046,8 +2368,8 @@ export default function Editors() {
       <div className="pw-editor-heading">
         <div className="pw-row-wrap">
           <IconButton
-            label="Back to library"
-            onClick={() => navigate("/workspace/notes-library")}
+            label="Back to All Documents"
+            onClick={() => navigate("/workspace/all-documents")}
           >
             <ArrowLeft size={19} />
           </IconButton>
@@ -2068,6 +2390,12 @@ export default function Editors() {
           <IconButton label="Focus editor" onClick={() => setFocus(!focus)}>
             <Maximize2 size={18} />
           </IconButton>
+          <Button
+            icon={Sparkles}
+            onClick={() => bringDocumentsToAssistant([file.id], "max")}
+          >
+            Bring to Max
+          </Button>
           <Button icon={Download} onClick={exportFile}>
             Export copy
           </Button>
@@ -2147,6 +2475,15 @@ export default function Editors() {
           file={file}
           annotations={activeAnnotations}
           onAnnotate={changeAnnotations}
+        />
+      ) : file.type === "video" ? (
+        <VideoPlayer
+          key={id}
+          file={file}
+          annotations={activeAnnotations}
+          onAnnotate={changeAnnotations}
+          serverConnected={serverConnected}
+          offline={data.settings.offline}
         />
       ) : (
         <ImageEditor

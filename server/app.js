@@ -40,6 +40,10 @@ import {
   fetchGmailMessagesForUser,
   fetchGoogleDriveFilesForUser,
 } from "./googleIntegration.js";
+import {
+  retrieveDocumentContext,
+  buildDeterministicRagAnswer,
+} from "./ragEngine.js";
 import { initialData, TODAY } from "../src/data/fixtures.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1416,6 +1420,37 @@ export function createApp() {
   app.post("/api/v1/sync", requireAuth, async (req, res) => {
     try {
       const snapshot = req.body?.workspace || req.body || {};
+      const allowEmptyOverwrite = Boolean(req.body?.allowEmptyOverwrite);
+      const countWorkspaceRecords = (ws) => {
+        if (!ws || typeof ws !== "object") return 0;
+        return (
+          (Array.isArray(ws.tasks) ? ws.tasks.length : 0) +
+          (Array.isArray(ws.goals) ? ws.goals.length : 0) +
+          (Array.isArray(ws.projects) ? ws.projects.length : 0) +
+          (Array.isArray(ws.routines) ? ws.routines.length : 0) +
+          (Array.isArray(ws.automations) ? ws.automations.length : 0) +
+          (Array.isArray(ws.files) ? ws.files.length : 0) +
+          (Array.isArray(ws.presets) ? ws.presets.length : 0) +
+          (Array.isArray(ws.sessions) ? ws.sessions.length : 0) +
+          (Array.isArray(ws.meals) ? ws.meals.length : 0) +
+          (Array.isArray(ws.measurements) ? ws.measurements.length : 0)
+        );
+      };
+
+      // Guard against an unhydrated fresh install / PWA wiping existing shared Neon data
+      if (!allowEmptyOverwrite && countWorkspaceRecords(snapshot) === 0) {
+        const existing = await getWorkspaceState(req.userId);
+        if (countWorkspaceRecords(existing) > 0) {
+          return res.json({
+            data: existing,
+            meta: {
+              preservedServerData: true,
+              syncedAt: new Date().toISOString(),
+            },
+          });
+        }
+      }
+
       await syncWorkspaceSnapshot(req.userId, snapshot);
       const updated = await getWorkspaceState(req.userId);
       return res.json({
@@ -2121,6 +2156,119 @@ export function createApp() {
     return res.status(201).json({ data: mapFileRow(r.rows[0]) });
   });
 
+  // Streamed binary upload for large offline/local media (e.g. 3-hour MP4 videos)
+  // Writes directly to local server disk without base64 or RAM buffering; stores only metadata in Neon.
+  app.post("/api/v1/files/upload-stream", requireAuth, async (req, res) => {
+    const decodeHeader = (key, fallback = "") => {
+      const raw = req.headers[key];
+      if (!raw || typeof raw !== "string") return fallback;
+      try {
+        return decodeURIComponent(raw).trim();
+      } catch {
+        return raw.trim();
+      }
+    };
+
+    const name = decodeHeader("x-file-name");
+    const originalName = decodeHeader("x-file-original-name", name || "video.mp4");
+    const type = decodeHeader("x-file-type", "video");
+    const folder = decodeHeader("x-file-folder", "Personal");
+    const source = decodeHeader(
+      "x-file-source",
+      "Local disk stream · offline-ready",
+    );
+    const modified = decodeHeader("x-file-modified", TODAY);
+    const mimeType =
+      String(req.headers["content-type"] || "video/mp4")
+        .split(";")[0]
+        .trim() || "video/mp4";
+    const id = decodeHeader("x-file-id") || crypto.randomUUID();
+
+    if (!name) {
+      return sendError(
+        res,
+        400,
+        "VALIDATION_ERROR",
+        "X-File-Name header is required.",
+      );
+    }
+
+    const userDir = path.join(storageRoot, req.userId);
+    fs.mkdirSync(userDir, { recursive: true });
+    const safeFileName = `${id}-${path.basename(originalName || name).replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+    const fullPath = path.join(userDir, safeFileName);
+    const storageKey = `${req.userId}/${safeFileName}`;
+
+    let sizeBytes = 0;
+    try {
+      await new Promise((resolve, reject) => {
+        const out = fs.createWriteStream(fullPath);
+        req.on("data", (chunk) => {
+          sizeBytes += chunk.length;
+        });
+        req.on("aborted", () => {
+          out.destroy();
+          reject(new Error("Upload aborted by client"));
+        });
+        req.on("error", (err) => {
+          out.destroy();
+          reject(err);
+        });
+        out.on("error", reject);
+        out.on("finish", resolve);
+        req.pipe(out);
+      });
+    } catch (err) {
+      try {
+        if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+      } catch {
+        // ignore cleanup failure
+      }
+      return sendError(
+        res,
+        500,
+        "UPLOAD_STREAM_FAILED",
+        err.message || "Could not stream file to local storage.",
+      );
+    }
+
+    const r = await query(
+      `INSERT INTO files (
+        id, user_id, folder_name, name, original_name, type, mime_type,
+        source, content, storage_key, size_bytes, favorite, modified_date
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+      ON CONFLICT (id) DO UPDATE SET
+        name = EXCLUDED.name,
+        original_name = EXCLUDED.original_name,
+        type = EXCLUDED.type,
+        mime_type = EXCLUDED.mime_type,
+        source = EXCLUDED.source,
+        storage_key = EXCLUDED.storage_key,
+        size_bytes = EXCLUDED.size_bytes,
+        modified_date = EXCLUDED.modified_date,
+        deleted = FALSE,
+        deleted_at = NULL,
+        updated_at = NOW()
+      RETURNING *`,
+      [
+        id,
+        req.userId,
+        folder,
+        name,
+        originalName,
+        type,
+        mimeType,
+        source,
+        "",
+        storageKey,
+        sizeBytes,
+        false,
+        modified,
+      ],
+    );
+    return res.status(201).json({ data: mapFileRow(r.rows[0]) });
+  });
+
   app.get("/api/v1/files/:id", requireAuth, async (req, res) => {
     const r = await query(
       "SELECT * FROM files WHERE id = $1 AND user_id = $2",
@@ -2183,6 +2331,84 @@ export function createApp() {
       ],
     );
     return res.json({ data: mapFileRow(r.rows[0]) });
+  });
+
+  app.get("/api/v1/files/:id/stream", requireAuth, async (req, res) => {
+    const r = await query(
+      "SELECT * FROM files WHERE id = $1 AND user_id = $2",
+      [req.params.id, req.userId],
+    );
+    if (!r.rowCount) {
+      return sendError(res, 404, "NOT_FOUND", "File not found.");
+    }
+    const f = r.rows[0];
+    if (!f.storage_key) {
+      return sendError(
+        res,
+        404,
+        "BINARY_NOT_FOUND",
+        "No stored local media file found for this record.",
+      );
+    }
+    const normalized = path
+      .normalize(f.storage_key)
+      .replace(/^(\.\.(\/|\\|$))+/, "");
+    const fullPath = path.resolve(storageRoot, normalized);
+    if (
+      !fullPath.startsWith(path.resolve(storageRoot, req.userId)) ||
+      !fs.existsSync(fullPath)
+    ) {
+      return sendError(
+        res,
+        404,
+        "BINARY_NOT_FOUND",
+        "Stored binary file not found.",
+      );
+    }
+
+    const stat = fs.statSync(fullPath);
+    const fileSize = stat.size;
+    const contentType = f.mime_type || "video/mp4";
+    const range = req.headers.range;
+
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Cache-Control", "private, max-age=3600");
+
+    if (range) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+      if (!match) {
+        res.status(416).setHeader("Content-Range", `bytes */${fileSize}`);
+        return res.end();
+      }
+      const start = match[1] ? Number(match[1]) : 0;
+      const chunkCap = 2 * 1024 * 1024;
+      const requestedEnd = match[2]
+        ? Number(match[2])
+        : Math.min(start + chunkCap - 1, fileSize - 1);
+      const end = Math.min(requestedEnd, fileSize - 1);
+
+      if (
+        Number.isNaN(start) ||
+        Number.isNaN(end) ||
+        start < 0 ||
+        start >= fileSize ||
+        end < start
+      ) {
+        res.status(416).setHeader("Content-Range", `bytes */${fileSize}`);
+        return res.end();
+      }
+
+      const contentLength = end - start + 1;
+      res.status(206);
+      res.setHeader("Content-Range", `bytes ${start}-${end}/${fileSize}`);
+      res.setHeader("Content-Length", String(contentLength));
+      return fs.createReadStream(fullPath, { start, end }).pipe(res);
+    }
+
+    res.status(200);
+    res.setHeader("Content-Length", String(fileSize));
+    return fs.createReadStream(fullPath).pipe(res);
   });
 
   app.get("/api/v1/files/:id/download", requireAuth, async (req, res) => {
@@ -2349,10 +2575,297 @@ export function createApp() {
     }
   });
 
+function extractBatchTasksFromText(rawText, todayIso) {
+  const cleaned = String(rawText || "").trim();
+  if (!cleaned) return [];
+  const tomorrowDate = new Date(`${todayIso}T12:00:00`);
+  tomorrowDate.setDate(tomorrowDate.getDate() + 1);
+  const tomorrowIso = `${tomorrowDate.getFullYear()}-${String(tomorrowDate.getMonth() + 1).padStart(2, "0")}-${String(tomorrowDate.getDate()).padStart(2, "0")}`;
+
+  // Strip greetings/salutations first, then command prefixes
+  const withoutGreeting = cleaned
+    .replace(/^(?:hey|hi|hello)?\s*(?:max|badi)\s*[,:!-]\s*/i, "")
+    .replace(/^(?:please\s+|can you\s+|could you\s+)+/i, "")
+    .trim();
+
+  const hasExplicitBatchCue =
+    /\b(?:for these|for this|for the following|multiple tasks|several tasks|tasks\s*[:\-–—]|tasks\s+for|to-?do list|checklist)\b/i.test(
+      withoutGreeting,
+    );
+
+  const body = withoutGreeting
+    .replace(
+      /^(?:make|create|add|schedule|turn|set up|put)\s+(?:a\s+|some\s+|multiple\s+)?tasks?\s*(?:for\s+(?:these|this|the following|me))?\s*[:\-–—]?\s*/i,
+      "",
+    )
+    .replace(/^(?:here are|these are)\s+(?:my\s+)?tasks?\s*[:\-–—]?\s*/i, "")
+    .trim();
+
+  if (!body) return [];
+
+  let segments = [];
+  const lines = body
+    .split(/\r?\n+/)
+    .map((l) => l.replace(/^\s*(?:[-*•◦]|\d+[.)]|\[[ xX]?\])\s*/, "").trim())
+    .filter(Boolean);
+
+  if (lines.length >= 2) {
+    segments = lines;
+  } else {
+    const numberedInline = body
+      .split(/(?:^|\s+)\d+[.)]\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (numberedInline.length >= 2) {
+      segments = numberedInline;
+    } else if (/[;,]/.test(body)) {
+      const splitList = body
+        .split(/\s*[;,]\s*(?:and\s+)?|\s+and\s+(?=(?:also\s+)?[a-z])/i)
+        .map((s) => s.replace(/^(?:and\s+|also\s+)?(?:[-*•]\s*)?/i, "").trim())
+        .filter((s) => s.length >= 2);
+      if (splitList.length >= 2) {
+        segments = splitList;
+      }
+    } else if (hasExplicitBatchCue && /\s+(?:and|&)\s+/i.test(body)) {
+      const splitAnd = body
+        .split(/\s+(?:and|&)\s+/i)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2);
+      if (splitAnd.length >= 2) {
+        segments = splitAnd;
+      }
+    }
+  }
+
+  if (segments.length < 2) return [];
+
+  return segments.slice(0, 25).map((seg) => {
+    let date = todayIso;
+    if (/\btomorrow\b/i.test(seg)) {
+      date = tomorrowIso;
+    } else {
+      const isoMatch = seg.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+      if (isoMatch) date = isoMatch[1];
+    }
+
+    let time = "19:00";
+    const timeMatch = seg.match(/\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
+    if (timeMatch) {
+      let hr = Number(timeMatch[1]);
+      const min = timeMatch[2] || "00";
+      const ampm = timeMatch[3].toLowerCase();
+      if (ampm === "pm" && hr < 12) hr += 12;
+      if (ampm === "am" && hr === 12) hr = 0;
+      time = `${String(hr).padStart(2, "0")}:${min}`;
+    } else {
+      const military = seg.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+      if (military) {
+        time = `${String(Number(military[1])).padStart(2, "0")}:${military[2]}`;
+      }
+    }
+
+    const durMatch = seg.match(/\b(\d+)\s*(?:min|minute|minutes)\b/i);
+    const priority = /\burgent|asap\b/i.test(seg)
+      ? "Urgent"
+      : /\bhigh\s*priority|important\b/i.test(seg)
+        ? "High"
+        : /\blow\s*priority\b/i.test(seg)
+          ? "Low"
+          : "Medium";
+
+    const title = seg
+      .replace(/\b(?:today|tomorrow)\b/gi, "")
+      .replace(/\b\d{4}-\d{2}-\d{2}\b/g, "")
+      .replace(/\b(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/gi, "")
+      .replace(/\bfor\s+\d+\s*(?:min|minute|minutes)\b/gi, "")
+      .replace(/\b(?:urgent|high priority|low priority)\b/gi, "")
+      .replace(/\s{2,}/g, " ")
+      .replace(/^[\s,.\-–—:]+|[\s,.\-–—:]+$/g, "")
+      .trim();
+
+    return {
+      title: title || seg.trim(),
+      date,
+      time,
+      duration: durMatch ? Number(durMatch[1]) : 45,
+      priority,
+      project: "Personal",
+    };
+  });
+}
+
+function buildWorkspaceTableQuery(text, ctx) {
+  const q = String(text || "").trim();
+  const isReadQuery =
+    /\b(what(?:'s| is| are)|show|list|table|inside|all (?:my|the)|overview|inventory|summary|check|see|view|tell me)\b/i.test(
+      q,
+    ) &&
+    !/\b(add|create|make|schedule|delete|remove|log|start|move|reschedule|complete|finish)\b/i.test(
+      q,
+    );
+  const explicitlyWantsTable = /\btable\b/i.test(q);
+  if (!isReadQuery && !explicitlyWantsTable) return null;
+
+  if (/\b(library|document|documents|doc|docs|file|files|note|notes|drive)\b/i.test(q)) {
+    const files = ctx.files || [];
+    return {
+      reply: files.length
+        ? `You currently have ${files.length} ${files.length === 1 ? "document" : "documents"} in your library. Tap any row to open it.`
+        : "Your document library is currently empty. You can ask me to draft a note or create one in Workspace!",
+      table: {
+        title: `Document Library (${files.length})`,
+        columns: ["Document", "Format", "Folder", "Modified"],
+        rows: files.map((f) => ({
+          cells: [
+            f.name,
+            String(f.type || "note").toUpperCase(),
+            f.folder_name || f.folder || "Personal",
+            f.modified_date || f.modified || "—",
+          ],
+          path: `/workspace/editor/${f.id}`,
+        })),
+      },
+    };
+  }
+
+  if (/\b(task|tasks|to-?do|schedule)\b/i.test(q)) {
+    const tasks = ctx.tasks || [];
+    return {
+      reply: tasks.length
+        ? `Here are your ${tasks.length} workspace ${tasks.length === 1 ? "task" : "tasks"}. Tap any row to open Tasks.`
+        : "You have no active tasks right now. Want me to add some for you?",
+      table: {
+        title: `Tasks (${tasks.length})`,
+        columns: ["Task", "Status", "Priority", "Date"],
+        rows: tasks.map((t) => ({
+          cells: [
+            t.title,
+            t.status || "To do",
+            t.priority || "Medium",
+            t.scheduled_date || t.date || "Unscheduled",
+          ],
+          path: "/plan/tasks",
+        })),
+      },
+    };
+  }
+
+  if (/\b(goal|goals|bucket)\b/i.test(q)) {
+    const goals = ctx.goals || [];
+    return {
+      reply: goals.length
+        ? `You have ${goals.length} ${goals.length === 1 ? "goal" : "goals"} in your Bucket List.`
+        : "Your Bucket List is open and ready for your first dream!",
+      table: {
+        title: `Goals (${goals.length})`,
+        columns: ["Goal", "Category", "Status", "Target"],
+        rows: goals.map((g) => ({
+          cells: [
+            g.title,
+            g.category || "Personal",
+            g.status || "Planned",
+            g.target_date || g.date || "No date",
+          ],
+          path: "/goals/bucket-list",
+        })),
+      },
+    };
+  }
+
+  if (/\b(meal|meals|nutrition|calorie|calories|food|diary)\b/i.test(q)) {
+    const meals = ctx.meals || [];
+    return {
+      reply: meals.length
+        ? `Here are your ${meals.length} recent nutrition entries.`
+        : "No meals logged yet. Tell Badi what you ate or attach a photo!",
+      table: {
+        title: `Meals (${meals.length})`,
+        columns: ["Food", "Meal", "Calories", "Protein"],
+        rows: meals.map((m) => ({
+          cells: [
+            m.food_name || m.name,
+            m.meal_type || m.meal || "Meal",
+            `${m.calories || 0} kcal`,
+            `${m.protein_g ?? m.protein ?? 0}g`,
+          ],
+          path: "/lifestyle/nutrition",
+        })),
+      },
+    };
+  }
+
+  if (/\b(workout|workouts|preset|presets|exercise|session|sessions)\b/i.test(q)) {
+    const presets = ctx.presets || [];
+    return {
+      reply: presets.length
+        ? `You have ${presets.length} workout ${presets.length === 1 ? "preset" : "presets"} ready to start.`
+        : "No workout presets saved yet. Ask Badi to build one for you!",
+      table: {
+        title: `Workout Presets (${presets.length})`,
+        columns: ["Preset", "Duration", "Equipment"],
+        rows: presets.map((p) => ({
+          cells: [
+            p.title,
+            `${p.duration_minutes ?? p.duration ?? 20} min`,
+            p.equipment || "No equipment",
+          ],
+          path: "/lifestyle/workouts",
+        })),
+      },
+    };
+  }
+
+  if (/\b(bmi|measurement|measurements|weight|height)\b/i.test(q)) {
+    const measurements = ctx.measurements || [];
+    return {
+      reply: measurements.length
+        ? `Here are your ${measurements.length} latest body check-ins.`
+        : "No body measurements logged yet. You can log one with Badi anytime!",
+      table: {
+        title: `Measurements (${measurements.length})`,
+        columns: ["Date", "Weight", "Height", "BMI"],
+        rows: measurements.map((m) => {
+          const w = Number(m.weight_kg ?? m.weight);
+          const h = Number(m.height_cm ?? m.height) / 100;
+          const bmi = w && h > 0 ? (w / (h * h)).toFixed(1) : "—";
+          return {
+            cells: [
+              m.measured_on || m.date,
+              `${w} kg`,
+              `${Math.round(h * 100)} cm`,
+              String(bmi),
+            ],
+            path: "/lifestyle/measurements",
+          };
+        }),
+      },
+    };
+  }
+
+  return null;
+}
+
   app.post("/api/v1/assistant/proposals", requireAuth, async (req, res) => {
     try {
       const rawText = String(req.body?.text || "").trim();
       const rawImage = req.body?.image || null;
+      const documentIds = Array.isArray(req.body?.documentIds)
+        ? req.body.documentIds
+            .filter((id) => typeof id === "string" && id.trim())
+            .slice(0, 8)
+        : [];
+      const rawDrafts =
+        req.body?.documentDrafts &&
+        typeof req.body.documentDrafts === "object" &&
+        !Array.isArray(req.body.documentDrafts)
+          ? req.body.documentDrafts
+          : {};
+      const documentDrafts = {};
+      for (const [k, v] of Object.entries(rawDrafts)) {
+        if (typeof v === "string") {
+          documentDrafts[k] = v.slice(0, 40000);
+        }
+      }
       let image = null;
       if (rawImage && typeof rawImage === "object") {
         const dataUrl = String(rawImage.dataUrl || "");
@@ -2378,7 +2891,11 @@ export function createApp() {
 
       const text =
         rawText ||
-        (image ? "Please analyze this image and describe what you see." : "");
+        (image
+          ? "Please analyze this image and describe what you see."
+          : documentIds.length
+            ? "Summarize and explain the key points in the attached documents."
+            : "");
       const companion = req.body?.companion === "badi" ? "badi" : "max";
       const requestedEngine = req.body?.engine;
       if (!text && !image) {
@@ -2386,13 +2903,84 @@ export function createApp() {
           res,
           400,
           "VALIDATION_ERROR",
-          "Prompt text or an image attachment is required.",
+          "Prompt text, an image, or a document attachment is required.",
         );
       }
 
       let intent = "unknown";
       let payload = null;
       let reply = "";
+
+      // Load owner-scoped read-only workspace snapshot (never includes Private Vault)
+      const [
+        tasksRes,
+        goalsRes,
+        projectsRes,
+        routinesRes,
+        filesRes,
+        presetsRes,
+        sessionsRes,
+        mealsRes,
+        measurementsRes,
+      ] = await Promise.all([
+        query(
+          "SELECT id, title, status, priority, scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE ORDER BY created_at DESC LIMIT 30",
+          [req.userId],
+        ),
+        query(
+          "SELECT id, title, category, status, target_date FROM goals WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE ORDER BY created_at DESC LIMIT 20",
+          [req.userId],
+        ),
+        query(
+          "SELECT id, title FROM projects WHERE user_id = $1 AND archived_at IS NULL ORDER BY created_at DESC LIMIT 12",
+          [req.userId],
+        ),
+        query(
+          "SELECT id, title, repeat_rule FROM routine_templates WHERE user_id = $1 ORDER BY created_at DESC LIMIT 12",
+          [req.userId],
+        ),
+        query(
+          "SELECT id, name, type, folder_name, modified_date, favorite, source, content, annotations FROM files WHERE user_id = $1 AND deleted = FALSE AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 60",
+          [req.userId],
+        ),
+        query(
+          "SELECT id, title, equipment, duration_minutes FROM workout_presets WHERE user_id = $1 AND archived = FALSE ORDER BY created_at ASC",
+          [req.userId],
+        ),
+        query(
+          "SELECT id, title, session_date, minutes FROM workout_sessions WHERE user_id = $1 ORDER BY session_date DESC LIMIT 12",
+          [req.userId],
+        ),
+        query(
+          "SELECT id, food_name, meal_type, calories, protein_g, entry_date FROM nutrition_entries WHERE user_id = $1 ORDER BY entry_date DESC, created_at DESC LIMIT 20",
+          [req.userId],
+        ),
+        query(
+          "SELECT id, measured_on, weight_kg, height_cm FROM measurements WHERE user_id = $1 ORDER BY measured_on DESC LIMIT 12",
+          [req.userId],
+        ),
+      ]);
+
+      const wsContext = {
+        tasks: tasksRes.rows,
+        goals: goalsRes.rows,
+        projects: projectsRes.rows,
+        routines: routinesRes.rows,
+        files: filesRes.rows,
+        presets: presetsRes.rows,
+        sessions: sessionsRes.rows,
+        meals: mealsRes.rows,
+        measurements: measurementsRes.rows,
+      };
+
+      const ragResult = retrieveDocumentContext({
+        query: text,
+        files: filesRes.rows,
+        pinnedDocIds: documentIds,
+        documentDrafts,
+      });
+
+      const directTableQuery = buildWorkspaceTableQuery(text, wsContext);
 
       // If shared AI API (Cloud or local Kosmos) is configured, use it for both Max and Badi
       const aiCfg = getAiConfig();
@@ -2405,44 +2993,26 @@ export function createApp() {
             : aiCfg.configured);
       if (useAi) {
         try {
-          const [tasksRes, goalsRes, projectsRes, presetsRes] =
-            await Promise.all([
-              query(
-                "SELECT id, title, status, scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE ORDER BY created_at DESC LIMIT 12",
-                [req.userId],
-              ),
-              query(
-                "SELECT id, title, target_date FROM goals WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE ORDER BY created_at DESC LIMIT 8",
-                [req.userId],
-              ),
-              query(
-                "SELECT id, title FROM projects WHERE user_id = $1 AND archived_at IS NULL ORDER BY created_at DESC LIMIT 8",
-                [req.userId],
-              ),
-              query(
-                "SELECT id, title, duration_minutes FROM workout_presets WHERE user_id = $1 AND archived = FALSE ORDER BY created_at ASC",
-                [req.userId],
-              ),
-            ]);
-
           const aiResult = await generateCompanionResponse({
             companion,
             text,
             today: TODAY,
-            tasks: tasksRes.rows,
-            goals: goalsRes.rows,
-            projects: projectsRes.rows,
-            presets: presetsRes.rows,
+            ...wsContext,
+            ragContext: ragResult.contextBlock,
             engine: requestedEngine,
             image,
           });
 
           if (aiResult) {
+            const attachedTable =
+              aiResult.table || directTableQuery?.table || null;
             if (!aiResult.proposal) {
               return res.json({
                 data: {
                   proposal: null,
                   reply: aiResult.reply,
+                  table: attachedTable,
+                  sources: ragResult.sources,
                   aiPowered: true,
                   provider: aiResult.provider,
                   model: aiResult.model,
@@ -2491,7 +3061,10 @@ export function createApp() {
                         { name: "Plank", sets: 3, reps: "45s", rest: 30 },
                       ],
               };
-            } else if (p.type === "tasks_batch") {
+            } else if (
+              p.type === "tasks_batch" ||
+              (p.type === "task" && Array.isArray(p.items) && p.items.length > 1)
+            ) {
               intent = "tasks.batch_create";
               const items =
                 Array.isArray(p.items) && p.items.length
@@ -2620,29 +3193,39 @@ export function createApp() {
                       ],
               };
             } else {
-              intent = "task.create";
-              payload = {
-                type: "task",
-                title: p.title || "New Workspace Task",
-                date: p.date || TODAY,
-                time: p.time || "19:00",
-                duration: Number(p.duration || 45),
-                priority: p.priority || "Medium",
-                project: p.project || "Personal",
-                repeat: ["Weekdays", "Daily", "Weekly", "Never"].includes(
-                  p.repeat,
-                )
-                  ? p.repeat
-                  : "Never",
-                reminder: [
-                  "None",
-                  "10 minutes before",
-                  "30 minutes before",
-                ].includes(p.reminder)
-                  ? p.reminder
-                  : "10 minutes before",
-                notes: p.notes || "",
-              };
+              const fallbackBatch = extractBatchTasksFromText(rawText, TODAY);
+              if (fallbackBatch.length >= 2) {
+                intent = "tasks.batch_create";
+                payload = {
+                  type: "tasks_batch",
+                  title: `Add ${fallbackBatch.length} tasks`,
+                  items: fallbackBatch,
+                };
+              } else {
+                intent = "task.create";
+                payload = {
+                  type: "task",
+                  title: p.title || "New Workspace Task",
+                  date: p.date || TODAY,
+                  time: p.time || "19:00",
+                  duration: Number(p.duration || 45),
+                  priority: p.priority || "Medium",
+                  project: p.project || "Personal",
+                  repeat: ["Weekdays", "Daily", "Weekly", "Never"].includes(
+                    p.repeat,
+                  )
+                    ? p.repeat
+                    : "Never",
+                  reminder: [
+                    "None",
+                    "10 minutes before",
+                    "30 minutes before",
+                  ].includes(p.reminder)
+                    ? p.reminder
+                    : "10 minutes before",
+                  notes: p.notes || "",
+                };
+              }
             }
             reply = aiResult.reply;
 
@@ -2669,6 +3252,7 @@ export function createApp() {
                   ...payload,
                 },
                 reply,
+                sources: ragResult.sources,
                 aiPowered: true,
                 provider: aiResult.provider,
                 model: aiResult.model,
@@ -2683,6 +3267,42 @@ export function createApp() {
             "AI_PROVIDER_ERROR",
             `Max & Badi AI API error: ${aiErr.message}`,
           );
+        }
+      }
+
+      if (directTableQuery) {
+        return res.status(200).json({
+          data: {
+            proposal: null,
+            reply: directTableQuery.reply,
+            table: directTableQuery.table,
+            sources: ragResult.sources,
+          },
+        });
+      }
+
+      // Deterministic Document RAG response when documents are brought or strongly matched by a read question
+      const isWriteIntent =
+        /\b(add|create|make|schedule|delete|remove|log|start|move|reschedule|complete|finish|turn .* into tasks?)\b/i.test(
+          text,
+        );
+      const hasStrongAutoRag =
+        !isWriteIntent &&
+        ragResult.selectedChunks.some((c) => !c.pinned && c.score >= 3.2);
+      if ((ragResult.hasPinnedDocs && !isWriteIntent) || hasStrongAutoRag) {
+        const ragReply = buildDeterministicRagAnswer({
+          query: text,
+          ragResult,
+          companion,
+        });
+        if (ragReply) {
+          return res.status(200).json({
+            data: {
+              proposal: null,
+              reply: ragReply.reply,
+              sources: ragReply.sources,
+            },
+          });
         }
       }
 
@@ -2746,43 +3366,60 @@ export function createApp() {
         };
         reply = `Found "${payload.title}". Confirm the new date and time below before saving.`;
       } else if (
-        /task|csit|review|weekday|study|recurr|add|schedule|remind/i.test(text)
+        /task|csit|review|weekday|study|recurr|add|schedule|remind|make.*for these|create.*for these/i.test(
+          text,
+        ) ||
+        extractBatchTasksFromText(text, TODAY).length >= 2
       ) {
-        const durationMatch = text.match(/(\d+)\s*(?:min|minute)/i);
-        const timeMatch = text.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
-        let parsedTime = "19:00";
-        if (timeMatch && timeMatch[3]) {
-          let hr = Number(timeMatch[1]);
-          const min = timeMatch[2] || "00";
-          const ampm = timeMatch[3].toLowerCase();
-          if (ampm === "pm" && hr < 12) hr += 12;
-          if (ampm === "am" && hr === 12) hr = 0;
-          parsedTime = `${String(hr).padStart(2, "0")}:${min}`;
+        const batchItems = extractBatchTasksFromText(text, TODAY);
+        if (batchItems.length >= 2) {
+          intent = "tasks.batch_create";
+          payload = {
+            type: "tasks_batch",
+            title: `Add ${batchItems.length} tasks`,
+            items: batchItems,
+          };
+          reply = `I split that into ${batchItems.length} separate tasks! Review, edit, or add more below before I save them all at once.`;
+        } else {
+          const durationMatch = text.match(/(\d+)\s*(?:min|minute)/i);
+          const timeMatch = text.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
+          let parsedTime = "19:00";
+          if (timeMatch && timeMatch[3]) {
+            let hr = Number(timeMatch[1]);
+            const min = timeMatch[2] || "00";
+            const ampm = timeMatch[3].toLowerCase();
+            if (ampm === "pm" && hr < 12) hr += 12;
+            if (ampm === "am" && hr === 12) hr = 0;
+            parsedTime = `${String(hr).padStart(2, "0")}:${min}`;
+          }
+          const repeat = /weekday/i.test(text)
+            ? "Weekdays"
+            : /daily|every day/i.test(text)
+              ? "Daily"
+              : /weekly/i.test(text)
+                ? "Weekly"
+                : "Never";
+          intent = "task.create";
+          payload = {
+            type: "task",
+            title: /csit/i.test(text)
+              ? "Review CSIT340 notes"
+              : text
+                  .replace(
+                    /^(max,?\s*)?(please\s*)?(add|create|make|schedule)\s+(?:a\s+)?(?:task\s+(?:for|to)\s+)?/i,
+                    "",
+                  )
+                  .split(/\s+every\s+|\s+at\s+|\s+for\s+/i)[0]
+                  .trim() || "New workspace task",
+            date: TODAY,
+            time: parsedTime,
+            duration: durationMatch ? Number(durationMatch[1]) : 45,
+            repeat,
+            reminder: "10 minutes before",
+          };
+          reply =
+            "Here’s the task proposal I prepared for your workspace. You can edit any field before confirming.";
         }
-        const repeat = /weekday/i.test(text)
-          ? "Weekdays"
-          : /daily|every day/i.test(text)
-            ? "Daily"
-            : /weekly/i.test(text)
-              ? "Weekly"
-              : "Weekdays";
-        intent = "task.create";
-        payload = {
-          type: "task",
-          title: /csit/i.test(text)
-            ? "Review CSIT340 notes"
-            : text
-                .replace(/^(max,?\s*)?(please\s*)?(add|create|schedule)\s+/i, "")
-                .split(/\s+every\s+|\s+at\s+|\s+for\s+/i)[0]
-                .trim() || "Review CSIT340 notes",
-          date: TODAY,
-          time: parsedTime,
-          duration: durationMatch ? Number(durationMatch[1]) : 45,
-          repeat,
-          reminder: "10 minutes before",
-        };
-        reply =
-          "Here’s the task proposal I prepared for your workspace. You can edit any field before confirming.";
       } else {
         return res.json({
           data: {

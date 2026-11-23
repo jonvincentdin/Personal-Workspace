@@ -51,6 +51,7 @@ const icons = {
   Milestones: Target,
   Completed: Check,
   Achievements: Trophy,
+  "All Documents": Files,
   "Notes Library": NotebookPen,
   "Recent Documents": Clock3,
   "Open Documents": Files,
@@ -87,9 +88,14 @@ export function Button({
     </button>
   );
 }
-export function IconButton({ label, children, ...props }) {
+export function IconButton({ label, children, className = "", ...props }) {
   return (
-    <button className="pw-icon-btn" aria-label={label} title={label} {...props}>
+    <button
+      className={`pw-icon-btn ${className}`.trim()}
+      aria-label={label}
+      title={label}
+      {...props}
+    >
       {children}
     </button>
   );
@@ -165,15 +171,103 @@ export function SearchField({ value, onChange, placeholder = "Search…" }) {
 export function Empty({
   title = "A little breathing room",
   text = "Nothing here just yet.",
+  mascot,
+  mascotAlt = "Companion helper",
+  helperAction,
   children,
 }) {
   return (
     <div className="pw-empty">
-      <Circle size={28} />
+      {mascot ? (
+        <div className="pw-empty-mascot">
+          <Mascot path={mascot} alt={mascotAlt} />
+        </div>
+      ) : (
+        <Circle size={28} />
+      )}
       <h3>{title}</h3>
       <p>{text}</p>
-      {children}
+      {(children || helperAction) && (
+        <div className="pw-empty-actions">
+          {children}
+          {helperAction && (
+            <Button
+              type="button"
+              kind={children ? "" : "primary"}
+              onClick={helperAction.onClick}
+            >
+              {helperAction.label}
+            </Button>
+          )}
+        </div>
+      )}
     </div>
+  );
+}
+export function HelperCard({
+  dog = "max",
+  mascot,
+  title,
+  text,
+  actions = [],
+  dismissKey,
+  quiet = false,
+}) {
+  const [dismissed, setDismissed] = useState(() => {
+    if (!dismissKey) return false;
+    try {
+      return sessionStorage.getItem(`pw-helper-hide-${dismissKey}`) === "1";
+    } catch {
+      return false;
+    }
+  });
+  if (quiet || dismissed) return null;
+  const mascotPath =
+    mascot || `${dog}/launchers/${dog}_launcher_ready_01.png`;
+  return (
+    <aside className={`pw-helper-card dog-${dog}`} aria-label={`${dog === "badi" ? "Badi" : "Max"} helper`}>
+      <div className="pw-helper-art">
+        <Mascot
+          path={mascotPath}
+          alt={dog === "badi" ? "Badi helper" : "Max helper"}
+        />
+      </div>
+      <div className="pw-helper-body">
+        <strong>{title}</strong>
+        <p>{text}</p>
+        {actions.length > 0 && (
+          <div className="pw-helper-actions">
+            {actions.map((action, idx) => (
+              <Button
+                key={action.label}
+                type="button"
+                kind={action.kind || (idx === 0 ? "primary" : "")}
+                icon={action.icon}
+                onClick={action.onClick}
+              >
+                {action.label}
+              </Button>
+            ))}
+          </div>
+        )}
+      </div>
+      {dismissKey && (
+        <IconButton
+          label="Hide helper tip"
+          className="pw-helper-close"
+          onClick={() => {
+            setDismissed(true);
+            try {
+              sessionStorage.setItem(`pw-helper-hide-${dismissKey}`, "1");
+            } catch {
+              // ignore storage failures
+            }
+          }}
+        >
+          <X size={16} />
+        </IconButton>
+      )}
+    </aside>
   );
 }
 export function Modal({ title, children, onClose, wide = false }) {
@@ -270,7 +364,7 @@ export function Progress({ value, label }) {
     </div>
   );
 }
-export function Mascot({ path, alt, className = "", reducedPath }) {
+export function Mascot({ path, alt, className = "", reducedPath, style }) {
   const [failed, setFailed] = useState(false);
   const urls = import.meta.glob("../assets/**/*.{png,webp,gif}", {
     eager: true,
@@ -287,7 +381,8 @@ export function Mascot({ path, alt, className = "", reducedPath }) {
       <img
         src={src}
         alt={alt}
-        className={`pw-mascot ${className}`}
+        className={`pw-mascot ${className}`.trim()}
+        style={style}
         onError={() => setFailed(true)}
       />
     </picture>
@@ -297,7 +392,8 @@ export function Mascot({ path, alt, className = "", reducedPath }) {
     <img
       src={src}
       alt={alt}
-      className={`pw-mascot ${className}`}
+      className={`pw-mascot ${className}`.trim()}
+      style={style}
       onError={() => setFailed(true)}
     />
   );

@@ -5,7 +5,8 @@
 ## Final Verification Summary
 
 ```text
-Component integration:  [x] Existing PersonalWorkspace mounted as src/App.jsx [x] 29 components across 11 modules reused
+Component integration:  [x] Existing PersonalWorkspace mounted as src/App.jsx [x] 31 components across 12 modules reused (+ HelperCard & CompanionMoments)
+Mobile & Helper UX:     [x] Lively space-coded theme & friendly typography (Plus Jakarta Sans + DM Sans, zero 7-11px mobile micro-text, >=16px inputs, >=44px touch targets) [x] Animated Max/Badi/Duo CompanionMoments overlay (celebrations, live stats, BMI/urgent/training/notification check-ins) [x] Data abstraction across Tasks, Calendar, Goals, Nutrition, Measurements (with live BMI), Streaks, Workspace & Editors
 Sample data removal:    [x] All sample tasks, goals, projects, routines, files, workouts, meals, measurements, emails, and vault items removed
 ONLYOFFICE / REA audit: [x] Reverse-engineered ONLYOFFICE DocumentServer (documenteditor, spreadsheeteditor, pdfeditor) via REA and applied missing features to src/components/Editors.jsx
 Neon:                   [x] CLI version 9.9.3 [x] Free project personal-space (lively-flower-02951060) [x] dev branch development (br-gentle-recipe-a1og832f)
@@ -23,10 +24,10 @@ Regression:             Original styles.css, 80+ Max & Badi assets, and desktop/
 
 - **Actual `PersonalWorkspace` import/export path:** [src/App.jsx](file:///e:/Github/Personal-Space/src/App.jsx) (default export `PersonalWorkspace`, mounted by [src/main.jsx](file:///e:/Github/Personal-Space/src/main.jsx)).
 - **Existing entry point:** [index.html](file:///e:/Github/Personal-Space/index.html) -> [src/main.jsx](file:///e:/Github/Personal-Space/src/main.jsx) -> [src/App.jsx](file:///e:/Github/Personal-Space/src/App.jsx).
-- **Existing component count and names (29 components across 11 modules):**
+- **Existing component count and names (30 components across 11 modules):**
   - [src/App.jsx](file:///e:/Github/Personal-Space/src/App.jsx): `ErrorBoundary`, `Application`, `MessageIcon`, `PersonalWorkspace`
   - [src/components/Store.jsx](file:///e:/Github/Personal-Space/src/components/Store.jsx): `StoreProvider`, `useStore`
-  - [src/components/ui.jsx](file:///e:/Github/Personal-Space/src/components/ui.jsx): `Icon`, `Button`, `IconButton`, `Badge`, `Field`, `Select`, `Segments`, `PageTitle`, `SearchField`, `Empty`, `Modal`, `Confirm`, `Toggle`, `Progress`, `Mascot`, `Disclosure`, `InlineAdd`, `download`
+  - [src/components/ui.jsx](file:///e:/Github/Personal-Space/src/components/ui.jsx): `Icon`, `Button`, `IconButton`, `Badge`, `Field`, `Select`, `Segments`, `PageTitle`, `SearchField`, `Empty`, `HelperCard`, `Modal`, `Confirm`, `Toggle`, `Progress`, `Mascot`, `Disclosure`, `InlineAdd`, `download`
   - [src/components/Startup.jsx](file:///e:/Github/Personal-Space/src/components/Startup.jsx): `Brand`, `Startup`
   - [src/components/Plan.jsx](file:///e:/Github/Personal-Space/src/components/Plan.jsx): `TaskDialog`, `TaskRow`, `Calendar`, `Tasks`, `Projects`, `Routines`, `Automations`, `History`, `Plan`
   - [src/components/Goals.jsx](file:///e:/Github/Personal-Space/src/components/Goals.jsx): `GoalForm`, `GoalCard`, `Achievements`, `Goals`

@@ -15,6 +15,7 @@ import {
   CalendarDays,
   CheckCircle2,
   RotateCcw,
+  SlidersHorizontal,
 } from "lucide-react";
 import { useStore } from "./Store";
 import { TODAY, uid } from "../data/fixtures";
@@ -32,6 +33,7 @@ import {
   InlineAdd,
   Progress,
   Disclosure,
+  HelperCard,
 } from "./ui";
 
 function FocusTimer({
@@ -615,14 +617,15 @@ export function TaskRow({ task, onOpen }) {
 }
 
 function Calendar({ onTask, onNew }) {
-  const { data } = useStore();
+  const { data, setAssistant } = useStore();
   const navigate = useNavigate();
   const [month, setMonth] = useState(new Date(TODAY + "T12:00"));
   const [selected, setSelected] = useState(TODAY);
   const [view, setView] = useState(() =>
-    window.innerWidth < 700 ? "Agenda" : "Month",
+    window.innerWidth <= 780 ? "Agenda" : "Month",
   );
   const [filter, setFilter] = useState("All");
+  const [calFilterOpen, setCalFilterOpen] = useState(false);
   const [unscheduled, setUnscheduled] = useState(false);
   const year = month.getFullYear(),
     mo = month.getMonth();
@@ -717,6 +720,12 @@ function Calendar({ onTask, onNew }) {
   };
   const iso = (d) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const weekDays = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(selected + "T12:00");
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7) + i);
+    return d;
+  });
+  const todayCount = events.filter((e) => e.date === TODAY && !e.done).length;
   return (
     <>
       <PageTitle
@@ -727,6 +736,47 @@ function Calendar({ onTask, onNew }) {
           New event
         </Button>
       </PageTitle>
+      <HelperCard
+        dog="max"
+        mascot="max/costumes/max_costume_calendar_01.png"
+        dismissKey="plan-calendar"
+        quiet={data.profile.quiet}
+        title={
+          todayCount > 0
+            ? `Max checked today — ${todayCount} ${todayCount === 1 ? "thing" : "things"} on your schedule.`
+            : "Your calendar looks nice and open today."
+        }
+        text={
+          todayCount > 0
+            ? "Tap any day below to check what’s ahead, or let Max help rearrange your plan."
+            : "Add something whenever you’re ready, or tell Max what you want to schedule."
+        }
+        actions={[
+          { label: "Add for today", icon: Plus, onClick: () => onNew(TODAY) },
+          { label: "Ask Max", kind: "text", onClick: () => setAssistant("max") },
+        ]}
+      />
+      <div className="pw-week-strip" aria-label="Quick 7-day picker">
+        {weekDays.map((d) => {
+          const date = iso(d);
+          const count = events.filter((e) => e.date === date).length;
+          return (
+            <button
+              type="button"
+              key={date}
+              className={`pw-week-chip ${date === selected ? "active" : ""} ${date === TODAY ? "today" : ""}`}
+              onClick={() => {
+                setSelected(date);
+                setMonth(new Date(d.getFullYear(), d.getMonth(), 1));
+              }}
+            >
+              <span>{d.toLocaleDateString("en-US", { weekday: "short" })}</span>
+              <strong>{d.getDate()}</strong>
+              {count > 0 && <em aria-label={`${count} items`} />}
+            </button>
+          );
+        })}
+      </div>
       <div className="pw-calendar-toolbar">
         <div className="pw-row-wrap">
           <h2>
@@ -752,13 +802,23 @@ function Calendar({ onTask, onNew }) {
             </Button>
           </div>
         </div>
-        <Segments
-          items={["Month", "Week", "Day", "Agenda"]}
-          value={view}
-          onChange={setView}
-        />
+        <div className="pw-row-wrap pw-cal-segments-row">
+          <Segments
+            items={["Month", "Week", "Day", "Agenda"]}
+            value={view}
+            onChange={setView}
+          />
+          <Button
+            type="button"
+            className={`pw-mobile-filter-btn ${calFilterOpen || filter !== "All" ? "selected" : ""}`}
+            icon={SlidersHorizontal}
+            onClick={() => setCalFilterOpen((v) => !v)}
+          >
+            {filter !== "All" ? filter : "Filter"}
+          </Button>
+        </div>
       </div>
-      <div className="pw-calendar-options">
+      <div className={`pw-calendar-options ${calFilterOpen ? "open" : ""}`}>
         <span>
           <span className="pw-dot blue" /> Tasks{" "}
           <span className="pw-dot teal" /> Lifestyle{" "}
@@ -1083,6 +1143,11 @@ function Tasks({ onTask, onNew }) {
   const [search, setSearch] = useState("");
   const [priority, setPriority] = useState("All priorities");
   const [sort, setSort] = useState("Scheduled");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const activeTaskFilters =
+    (search.trim() ? 1 : 0) +
+    (priority !== "All priorities" ? 1 : 0) +
+    (sort !== "Scheduled" ? 1 : 0);
   let tasks = data.tasks.filter(
     (t) =>
       !t.archived &&
@@ -1090,23 +1155,31 @@ function Tasks({ onTask, onNew }) {
       (priority === "All priorities" || t.priority === priority),
   );
   tasks = tasks.filter((t) =>
-    segment === "Today"
-      ? t.status !== "Completed" &&
-        t.status !== "Skipped" &&
-        t.date &&
-        t.date <= TODAY
-      : segment === "Task Inbox"
-        ? !t.date && t.status !== "Completed"
-        : segment === "Upcoming"
-          ? t.date > TODAY && t.status !== "Completed"
-          : t.status === "Completed",
+    segment === "All"
+      ? true
+      : segment === "Today"
+        ? t.status !== "Completed" &&
+          t.status !== "Skipped" &&
+          t.date &&
+          t.date <= TODAY
+        : segment === "Task Inbox"
+          ? !t.date && t.status !== "Completed"
+          : segment === "Upcoming"
+            ? t.date > TODAY && t.status !== "Completed"
+            : t.status === "Completed",
   );
-  tasks.sort((a, b) =>
-    sort === "Priority"
+  tasks.sort((a, b) => {
+    if (segment === "All") {
+      const aDone = a.status === "Completed" ? 1 : 0;
+      const bDone = b.status === "Completed" ? 1 : 0;
+      if (aDone !== bDone) return aDone - bDone;
+    }
+    return sort === "Priority"
       ? ["Urgent", "High", "Medium", "Low", "None"].indexOf(a.priority) -
         ["Urgent", "High", "Medium", "Low", "None"].indexOf(b.priority)
-      : (a.time || "99").localeCompare(b.time || "99"),
-  );
+      : (a.date || "9999-99-99").localeCompare(b.date || "9999-99-99") ||
+        (a.time || "99").localeCompare(b.time || "99");
+  });
   return (
     <>
       <PageTitle title="Tasks" description="Small steps, meaningful progress.">
@@ -1116,15 +1189,25 @@ function Tasks({ onTask, onNew }) {
       </PageTitle>
       <div className="pw-toolbar">
         <Segments
-          items={["Today", "Task Inbox", "Upcoming", "Completed"]}
+          items={["All", "Today", "Task Inbox", "Upcoming", "Completed"]}
           value={segment}
           onChange={setSegment}
         />
-        <Button kind="text" onClick={() => setAssistant("max")}>
-          Ask Max <ArrowRight size={15} />
-        </Button>
+        <div className="pw-row-wrap">
+          <Button
+            type="button"
+            className={`pw-mobile-filter-btn ${filtersOpen || activeTaskFilters > 0 ? "selected" : ""}`}
+            icon={SlidersHorizontal}
+            onClick={() => setFiltersOpen((v) => !v)}
+          >
+            Filters{activeTaskFilters > 0 ? ` (${activeTaskFilters})` : ""}
+          </Button>
+          <Button kind="text" onClick={() => setAssistant("max")}>
+            Ask Max <ArrowRight size={15} />
+          </Button>
+        </div>
       </div>
-      <div className="pw-toolbar">
+      <div className={`pw-toolbar pw-task-filters ${filtersOpen ? "open" : ""}`}>
         <SearchField
           value={search}
           onChange={setSearch}
@@ -1171,8 +1254,14 @@ function Tasks({ onTask, onNew }) {
           tasks.map((t) => <TaskRow key={t.id} task={t} onOpen={onTask} />)
         ) : (
           <Empty
+            mascot="max/costumes/max_costume_tasks_01.png"
+            mascotAlt="Max ready to help with tasks"
             title="You’re all clear here."
-            text="Add something when you’re ready."
+            text="Add a task below, or tell Max what’s on your mind and he’ll organize it for you."
+            helperAction={{
+              label: "Plan with Max",
+              onClick: () => setAssistant("max"),
+            }}
           />
         )}
         <InlineAdd
@@ -1341,7 +1430,7 @@ function Projects() {
                         modified: TODAY,
                       },
                       "Project note created",
-                      "/workspace/notes-library",
+                      "/workspace/all-documents",
                     );
                     window.location.hash = "/workspace/editor/" + created.id;
                   }
