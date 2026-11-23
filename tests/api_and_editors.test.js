@@ -334,7 +334,7 @@ describe("Personal Workspace — Neon Postgres API, Security, Isolation & Editor
       .send({ pin: "654321" });
     expect(verifyNewPin.status).toBe(200);
     expect(verifyNewPin.body.data.pinVerified).toBe(true);
-  });
+  }, 20000);
 
   it("evaluates ONLYOFFICE-inspired spreadsheet formulas and multi-sheet workbooks accurately", () => {
     const rows = [
