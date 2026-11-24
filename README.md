@@ -90,6 +90,18 @@ App Drive opens at its root and shows folders and files as a list by default.
 Local multi-file imports are added to the folder you are viewing and leave
 the explorer open.
 
+Choose **Select** to pick files by their names or previews. **Select all**
+picks the files in the current view. **Done selecting** clears the selection.
+
+## Max and Badi AI
+
+For Cloud AI, set a free-tier Gemini key in the server environment as
+`AI_API_KEY`, with `AI_PROVIDER=gemini` and your chosen `AI_MODEL`.
+For Kosmos, set `KOSMOS_BASE_URL` and `KOSMOS_MODEL` to point to your existing
+local API. `AI_MODE` sets the default. When both engines are configured, use
+the switch in the helper to select the engine for your messages.
+[Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing)
+
 The video editor reads embedded text subtitles in MKV and WebM files and plays
 DTS, AC-3, and E-AC-3 audio in the browser. The source must allow HTTP byte range
 requests for streamed media. The **Subtitles** menu above the player lets you

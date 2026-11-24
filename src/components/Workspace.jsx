@@ -608,7 +608,7 @@ function GoogleDrive() {
   );
 }
 
-function FileCover({ file, onOpen, disabled }) {
+function FileCover({ file, onOpen, disabled, pressed }) {
   const raw = String(file.content || "");
   if (file.type === "image") {
     const src = file.mediaUrl || (raw.startsWith("data:image/") ? raw : "");
@@ -617,6 +617,8 @@ function FileCover({ file, onOpen, disabled }) {
         type="button"
         className={`pw-file-cover ${src ? "pw-file-cover-img" : "pw-file-cover-media"}`}
         disabled={disabled}
+        aria-label={pressed === undefined ? undefined : `Select ${file.name}`}
+        aria-pressed={pressed}
         onClick={onOpen}
       >
         {src ? (
@@ -636,6 +638,8 @@ function FileCover({ file, onOpen, disabled }) {
         type="button"
         className="pw-file-cover pw-file-cover-media"
         disabled={disabled}
+        aria-label={pressed === undefined ? undefined : `Select ${file.name}`}
+        aria-pressed={pressed}
         onClick={onOpen}
       >
         <Film size={28} />
@@ -649,6 +653,8 @@ function FileCover({ file, onOpen, disabled }) {
         type="button"
         className="pw-file-cover pw-file-cover-media"
         disabled={disabled}
+        aria-label={pressed === undefined ? undefined : `Select ${file.name}`}
+        aria-pressed={pressed}
         onClick={onOpen}
       >
         <FileText size={28} />
@@ -681,6 +687,8 @@ function FileCover({ file, onOpen, disabled }) {
         type="button"
         className="pw-file-cover"
         disabled={disabled}
+        aria-label={pressed === undefined ? undefined : `Select ${file.name}`}
+        aria-pressed={pressed}
         onClick={onOpen}
       >
         {previewRows.length > 0 ? (
@@ -711,6 +719,8 @@ function FileCover({ file, onOpen, disabled }) {
       type="button"
       className="pw-file-cover"
       disabled={disabled}
+      aria-label={pressed === undefined ? undefined : `Select ${file.name}`}
+      aria-pressed={pressed}
       onClick={onOpen}
     >
       <div className="pw-file-cover-text">
@@ -829,7 +839,7 @@ export default function Workspace() {
           })
           .sort((a, b) => a.localeCompare(b));
 
-  let files = data.files.filter((f) => {
+  const files = data.files.filter((f) => {
     if (!!f.deleted !== trash) return false;
     if (favorites && !f.favorite) return false;
     if (query.trim() && !f.name.toLowerCase().includes(query.trim().toLowerCase()))
@@ -851,6 +861,8 @@ export default function Workspace() {
       ? a.name.localeCompare(b.name)
       : (b.modified || "").localeCompare(a.modified || ""),
   );
+  const allFilesSelected =
+    files.length > 0 && files.every((file) => selected.includes(file.id));
 
   const title = isAppDrive
     ? "App Drive"
@@ -1503,33 +1515,29 @@ export default function Workspace() {
           </Button>
           <Button
             type="button"
-            className={selected.length === files.length && files.length > 0 ? "selected" : ""}
-            disabled={!files.length}
+            className={selectMode ? "selected" : ""}
+            aria-pressed={selectMode}
+            disabled={!selectMode && !files.length}
             onClick={() => {
-              if (selected.length === files.length && files.length > 0) {
-                setSelected([]);
-              } else {
-                setSelected(files.map((f) => f.id));
-                setSelectMode(true);
-              }
-            }}
-          >
-            {selected.length === files.length && files.length > 0
-              ? "Deselect all"
-              : "Select all"}
-          </Button>
-          <Button
-            type="button"
-            className={`pw-mobile-only ${selectMode ? "selected" : ""}`}
-            onClick={() => {
-              setSelectMode((v) => {
-                if (v) setSelected([]);
-                return !v;
-              });
+              if (selectMode) setSelected([]);
+              setSelectMode(!selectMode);
             }}
           >
             {selectMode ? "Done selecting" : "Select"}
           </Button>
+          {selectMode && (
+            <Button
+              type="button"
+              disabled={!files.length}
+              onClick={() =>
+                setSelected(
+                  allFilesSelected ? [] : files.map((file) => file.id),
+                )
+              }
+            >
+              {allFilesSelected ? "Deselect all" : "Select all"}
+            </Button>
+          )}
           <Button
             type="button"
             className="pw-mobile-only"
@@ -1616,16 +1624,6 @@ export default function Workspace() {
       {selected.length > 0 && (
         <div className="pw-selection-toolbar">
           <span>{selected.length} selected</span>
-          <Button
-            type="button"
-            onClick={() =>
-              setSelected(
-                selected.length === files.length ? [] : files.map((f) => f.id),
-              )
-            }
-          >
-            {selected.length === files.length ? "Deselect all" : "Select all"}
-          </Button>
           {!trash && (
             <Button
               kind="primary"
@@ -1708,7 +1706,7 @@ export default function Workspace() {
         </div>
       )}
       <div
-        className={`pw-drive-explorer ${selectMode ? "pw-selecting" : ""}`}
+        className="pw-drive-explorer"
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
@@ -1845,7 +1843,16 @@ export default function Workspace() {
               )}
               {files.length ? (
                 files.map((f) => {
+                  const isSelected = selected.includes(f.id);
                   const openFile = () => {
+                    if (selectMode) {
+                      setSelected((current) =>
+                        current.includes(f.id)
+                          ? current.filter((id) => id !== f.id)
+                          : [...current, f.id],
+                      );
+                      return;
+                    }
                     if (f.type === "drive-link") {
                       window.open(
                         `https://drive.google.com/open?id=${encodeURIComponent(f.annotations?.driveFileId || "")}`,
@@ -1858,7 +1865,7 @@ export default function Workspace() {
                   };
                   return grid ? (
                     <div
-                      className="pw-file-row tile"
+                      className={`pw-file-row tile${isSelected ? " selected" : ""}`}
                       key={f.id}
                       draggable={!trash}
                       onDragStart={(e) => {
@@ -1868,25 +1875,15 @@ export default function Workspace() {
                       }}
                     >
                       <div className="pw-file-tile-head">
-                        <input
-                          type="checkbox"
-                          aria-label={`Select ${f.name}`}
-                          checked={selected.includes(f.id)}
-                          onChange={(e) =>
-                            setSelected(
-                              e.target.checked
-                                ? [...selected, f.id]
-                                : selected.filter((x) => x !== f.id),
-                            )
-                          }
-                        />
                         <span className={`pw-file-icon ${f.type}`}>
                           {f.type === "video" ? <Film size={16} /> : <FileText size={16} />}
                         </span>
                         <button
                           className="pw-file-name"
                           title={f.name}
-                          disabled={trash}
+                          disabled={trash && !selectMode}
+                          aria-label={selectMode ? `Select ${f.name}` : undefined}
+                          aria-pressed={selectMode ? isSelected : undefined}
                           onClick={openFile}
                         >
                           <strong>{f.name}</strong>
@@ -1919,7 +1916,12 @@ export default function Workspace() {
                           </IconButton>
                         )}
                       </div>
-                      <FileCover file={f} onOpen={openFile} disabled={trash} />
+                      <FileCover
+                        file={f}
+                        onOpen={openFile}
+                        disabled={trash && !selectMode}
+                        pressed={selectMode ? isSelected : undefined}
+                      />
                       <div className="pw-file-tile-foot">
                         <span>
                           {f.type === "drive-link" ? "LINK" : f.type.toUpperCase()} ·{" "}
@@ -1952,7 +1954,7 @@ export default function Workspace() {
                     </div>
                   ) : (
                     <div
-                      className="pw-file-row"
+                      className={`pw-file-row${isSelected ? " selected" : ""}`}
                       key={f.id}
                       draggable={!trash}
                       onDragStart={(e) => {
@@ -1961,24 +1963,14 @@ export default function Workspace() {
                         e.dataTransfer.setData("text/pw-file-ids", JSON.stringify(dragIds));
                       }}
                     >
-                      <input
-                        type="checkbox"
-                        aria-label={`Select ${f.name}`}
-                        checked={selected.includes(f.id)}
-                        onChange={(e) =>
-                          setSelected(
-                            e.target.checked
-                              ? [...selected, f.id]
-                              : selected.filter((x) => x !== f.id),
-                          )
-                        }
-                      />
                       <span className={`pw-file-icon ${f.type}`}>
                         {f.type === "video" ? <Film size={21} /> : <FileText size={21} />}
                       </span>
                       <button
                         className="pw-file-name"
-                        disabled={trash}
+                        disabled={trash && !selectMode}
+                        aria-label={selectMode ? `Select ${f.name}` : undefined}
+                        aria-pressed={selectMode ? isSelected : undefined}
                         onClick={openFile}
                       >
                         <strong>{f.name}</strong>

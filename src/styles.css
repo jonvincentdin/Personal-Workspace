@@ -2224,11 +2224,6 @@ body {
 .pw-file-row:hover {
   background: var(--canvas);
 }
-.pw-file-row > input {
-  width: 13px;
-  height: 13px;
-  flex-shrink: 0;
-}
 .pw-file-icon {
   display: flex;
   align-items: center;
@@ -10370,7 +10365,6 @@ body {
     gap: 12px;
     min-height: 70px;
   }
-  .pw-file-row:not(.tile) > input[type="checkbox"],
   .pw-file-row:not(.tile) > .pw-badge,
   .pw-file-row:not(.tile) > .pw-file-date,
   .pw-file-row:not(.tile) .pw-file-row-actions > .pw-icon-btn:first-child {
@@ -11323,11 +11317,9 @@ body {
   min-width: 0;
   width: 100%;
 }
-.pw-file-row.tile .pw-file-tile-head input[type="checkbox"] {
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  margin: 0;
+.pw-drive-explorer .pw-file-row.selected {
+  background: color-mix(in srgb, var(--brand) 10%, var(--surface));
+  box-shadow: inset 0 0 0 1px var(--brand);
 }
 .pw-file-row.tile .pw-file-tile-head .pw-file-icon {
   width: 26px !important;
@@ -11711,14 +11703,6 @@ body {
   .pw-app.editor-route .pw-toast,
   .pw-app.editor-route .pw-background-downloads-dock {
     bottom: calc(16px + env(safe-area-inset-bottom, 0px)) !important;
-  }
-
-  /* Mobile Select mode reveals checkboxes on demand */
-  .pw-drive-explorer.pw-selecting .pw-file-row > input[type="checkbox"] {
-    display: inline-block !important;
-    width: 20px !important;
-    height: 20px !important;
-    margin-right: 4px;
   }
 
   /* Clean mobile File Grid cards */

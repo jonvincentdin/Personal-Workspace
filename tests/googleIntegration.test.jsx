@@ -231,9 +231,11 @@ it("copies nested and empty folders, preserves text and subtitles, and keeps lar
   expect(bytes).toHaveBeenCalledWith(sub.id);
 });
 
-function render(path, configured = false, driveAccounts = []) {
+function render(path, configured = false, driveAccounts = [], files = []) {
   useStore.mockReturnValue({
-    data: { settings: {}, connections: { drive: driveAccounts.length > 0 }, profile: {}, driveAccounts },
+    data: { settings: {}, connections: { drive: driveAccounts.length > 0 }, profile: {}, driveAccounts, files },
+    drafts: {},
+    backgroundDownloads: [],
     providers: { googleOAuthConfigured: configured },
     serverConnected: true,
   });
@@ -246,6 +248,20 @@ function render(path, configured = false, driveAccounts = []) {
     </MemoryRouter>,
   );
 }
+
+it.each(["app-drive", "all-documents", "trash"])(
+  "renders the Select button with file selection controls hidden on %s",
+  (view) => {
+    const markup = render(`/workspace/${view}`, false, [], [
+      { id: "notes", name: "Notes.txt", type: "txt", deleted: view === "trash" },
+    ]);
+    expect(markup).toContain('aria-pressed="false"');
+    expect(markup).toContain(">Select</span>");
+    expect(markup).toContain("Notes.txt");
+    expect(markup).not.toContain(">Select all<");
+    expect(markup).not.toContain('type="checkbox"');
+  },
+);
 
 describe("Google Drive disconnected state", () => {
   it.each(["/workspace/google-drive", "/settings?section=connected-apps"])(

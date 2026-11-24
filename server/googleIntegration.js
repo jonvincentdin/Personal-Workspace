@@ -83,16 +83,12 @@ export function getAiConfig() {
     process.env.OPENAI_API_KEY ||
     ""
   ).trim();
-  const baseUrl = (
-    process.env.AI_BASE_URL ||
-    process.env.OLLAMA_BASE_URL ||
-    ""
-  ).trim();
+  const baseUrl = (process.env.AI_BASE_URL || "").trim();
 
-  const kosmosBaseUrl = (
+  const configuredKosmosUrl = (
     process.env.KOSMOS_BASE_URL ||
     process.env.OLLAMA_BASE_URL ||
-    "http://localhost:11434"
+    ""
   ).trim();
   const kosmosModel = (
     process.env.KOSMOS_MODEL ||
@@ -101,20 +97,25 @@ export function getAiConfig() {
   ).trim();
   const kosmosApiKey = (process.env.KOSMOS_API_KEY || "").trim();
 
-  let provider = (process.env.AI_PROVIDER || "").trim().toLowerCase();
-  if (!provider) {
-    if (apiKey.startsWith("AIza")) provider = "gemini";
-    else if (apiKey.startsWith("gsk_")) provider = "groq";
-    else if (apiKey.startsWith("sk-or-")) provider = "openrouter";
-    else if (apiKey.startsWith("sk-ant-")) provider = "anthropic";
-    else if (apiKey.startsWith("sk-")) provider = "openai";
-    else if (baseUrl) provider = "kosmos";
-    else provider = "gemini";
+  const provider = (process.env.AI_PROVIDER || "").trim().toLowerCase() ||
+    (!apiKey && (baseUrl || configuredKosmosUrl) ? "kosmos" : "gemini");
+  const localProvider = provider === "kosmos" || provider === "ollama";
+  const kosmosBaseUrl = configuredKosmosUrl ||
+    (localProvider ? baseUrl : "") ||
+    "http://localhost:11434";
+  let cloudProvider = provider;
+  if (!process.env.AI_PROVIDER?.trim() || localProvider) {
+    if (apiKey.startsWith("gsk_")) cloudProvider = "groq";
+    else if (apiKey.startsWith("sk-or-")) cloudProvider = "openrouter";
+    else if (apiKey.startsWith("sk-ant-")) cloudProvider = "anthropic";
+    else if (apiKey.startsWith("sk-")) cloudProvider = "openai";
+    else cloudProvider = "gemini";
   }
 
   const modeRaw = (process.env.AI_MODE || "").trim().toLowerCase();
   const mode =
-    modeRaw === "kosmos" || modeRaw === "local" || provider === "kosmos"
+    modeRaw === "kosmos" || modeRaw === "local" ||
+    (modeRaw !== "cloud" && localProvider)
       ? "kosmos"
       : "cloud";
 
@@ -124,37 +125,28 @@ export function getAiConfig() {
     groq: "llama-3.3-70b-versatile",
     openrouter: "google/gemini-3.5-flash",
     anthropic: "claude-3-5-haiku-latest",
-    kosmos: kosmosModel || "kosmos",
-    ollama: kosmosModel || "kosmos",
   };
 
-  let rawModel = (
+  const model = (
     process.env.AI_MODEL ||
-    defaultModelByProvider[provider] ||
+    defaultModelByProvider[cloudProvider] ||
     "gemini-3.5-flash"
   ).trim();
-  if (
-    provider === "gemini" &&
-    (rawModel === "gemini-2.5-flash" || rawModel === "gemini-3.8-flash")
-  ) {
-    rawModel = "gemini-3.5-flash";
-  }
-  const model = rawModel;
-
   const cloudConfigured = Boolean(apiKey && !apiKey.includes("<"));
   const kosmosConfigured = Boolean(
-    kosmosBaseUrl && !kosmosBaseUrl.includes("<"),
+    (configuredKosmosUrl || mode === "kosmos" || localProvider) &&
+      !kosmosBaseUrl.includes("<"),
   );
   const configured = mode === "kosmos" ? kosmosConfigured : cloudConfigured;
 
   return {
     mode,
-    provider: mode === "kosmos" ? "kosmos" : provider,
-    cloudProvider: provider === "kosmos" ? "gemini" : provider,
+    provider: mode === "kosmos" ? "kosmos" : cloudProvider,
+    cloudProvider,
     apiKey,
     model: mode === "kosmos" ? kosmosModel : model,
     cloudModel: model,
-    baseUrl,
+    baseUrl: localProvider ? "" : baseUrl,
     kosmosBaseUrl,
     kosmosModel,
     kosmosApiKey,
@@ -205,6 +197,7 @@ export function saveAiCredentialsToEnv({
 
   // Write only to server/.env (never root .env) so Vite dev server does not trigger a full-page browser reload
   upsertEnvFile(serverEnvPath);
+  if (mode === "cloud" || mode === "kosmos") process.env.AI_MODE = mode;
   reloadEnv();
 }
 
@@ -467,30 +460,20 @@ export async function generateCompanionResponse({
   ].join("\n");
 
   let rawText;
+  let model = activeMode === "cloud" ? cfg.cloudModel : cfg.kosmosModel;
 
   if (activeProvider === "kosmos" || activeProvider === "ollama") {
     rawText = await callKosmosLocalAi({
-      baseUrl: cfg.kosmosBaseUrl || cfg.baseUrl || "http://localhost:11434",
-      model: cfg.kosmosModel || cfg.model || "kosmos",
-      apiKey: cfg.kosmosApiKey || cfg.apiKey,
+      baseUrl: cfg.kosmosBaseUrl,
+      model,
+      apiKey: cfg.kosmosApiKey,
       systemPrompt,
       text,
       image,
       images: allImages,
     });
-    cfg.provider = "kosmos";
-    cfg.model = cfg.kosmosModel || "kosmos";
   } else if (activeProvider === "gemini") {
-    const candidateModels = Array.from(
-      new Set([
-        cfg.model.replace(/^models\//, ""),
-        "gemini-3.5-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-3.7-flash",
-        "gemini-3.8-flash",
-        "gemini-3.1-flash-lite",
-      ]),
-    );
+    model = model.replace(/^models\//, "");
     const userParts = [{ text }];
     for (const imgItem of allImages) {
       if (imgItem?.base64 && imgItem?.mimeType) {
@@ -502,49 +485,31 @@ export async function generateCompanionResponse({
         });
       }
     }
-    let lastError = null;
-    for (const candidateModel of candidateModels) {
-      const endpoint =
-        cfg.baseUrl ||
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: "user", parts: userParts }],
-          generationConfig: {
-            temperature: 0.4,
-            responseMimeType: "application/json",
-          },
-        }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (res.ok) {
-        rawText =
-          json?.candidates?.[0]?.content?.parts
-            ?.map((p) => p.text || "")
-            .join("") || "";
-        cfg.model = candidateModel;
-        lastError = null;
-        break;
-      }
-      lastError = new Error(
-        json?.error?.message || `Gemini API error (${res.status})`,
-      );
-      // Only stop retrying if the API key itself is invalid (400/401/403 key error)
-      if (
-        res.status === 401 ||
-        res.status === 403 ||
-        /API_KEY_INVALID|API key not valid/i.test(lastError.message)
-      ) {
-        break;
-      }
-    }
-    if (lastError) {
-      throw lastError;
-    }
-  } else if (cfg.provider === "anthropic") {
+    const endpoint =
+      cfg.baseUrl ||
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": cfg.apiKey,
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: "user", parts: userParts }],
+        generationConfig: {
+          temperature: 0.4,
+          responseMimeType: "application/json",
+        },
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`Gemini API error (${res.status})`);
+    rawText =
+      json?.candidates?.[0]?.content?.parts
+        ?.map((part) => part.text || "")
+        .join("") || "";
+  } else if (activeProvider === "anthropic") {
     const endpoint = cfg.baseUrl || "https://api.anthropic.com/v1/messages";
     const anthropicImages = allImages
       .filter((i) => i?.base64 && i?.mimeType)
@@ -567,7 +532,7 @@ export async function generateCompanionResponse({
         "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify({
-        model: cfg.model,
+        model,
         max_tokens: 1400,
         system: systemPrompt,
         messages: [{ role: "user", content: anthropicContent }],
@@ -581,32 +546,12 @@ export async function generateCompanionResponse({
     }
     rawText =
       json?.content?.map((c) => c.text || "").join("") || "";
-  } else if (cfg.provider === "ollama" && !cfg.apiKey) {
-    const base = (cfg.baseUrl || "http://localhost:11434").replace(/\/+$/, "");
-    const res = await fetch(`${base}/api/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: cfg.model,
-        stream: false,
-        format: "json",
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: text },
-        ],
-      }),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(json?.error || `Ollama error (${res.status})`);
-    }
-    rawText = json?.message?.content || "";
   } else {
     // OpenAI / Groq / OpenRouter / DeepSeek / Custom OpenAI-compatible endpoint
     const defaultBase =
-      cfg.provider === "groq"
+      activeProvider === "groq"
         ? "https://api.groq.com/openai/v1"
-        : cfg.provider === "openrouter"
+        : activeProvider === "openrouter"
           ? "https://openrouter.ai/api/v1"
           : "https://api.openai.com/v1";
     const base = (cfg.baseUrl || defaultBase).replace(/\/+$/, "");
@@ -628,7 +573,7 @@ export async function generateCompanionResponse({
         Authorization: `Bearer ${cfg.apiKey}`,
       },
       body: JSON.stringify({
-        model: cfg.model,
+        model,
         temperature: 0.4,
         messages: [
           { role: "system", content: systemPrompt },
@@ -645,6 +590,7 @@ export async function generateCompanionResponse({
     rawText = json?.choices?.[0]?.message?.content || "";
   }
 
+  if (!rawText.trim()) throw new Error("The AI API returned an empty reply.");
   const cleaned = rawText
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
@@ -696,16 +642,16 @@ export async function generateCompanionResponse({
         parsed.proposal && validProposalTypes.includes(parsed.proposal.type)
           ? parsed.proposal
           : null,
-      provider: cfg.provider,
-      model: cfg.model,
+      provider: activeProvider,
+      model,
     };
   } catch {
     return {
       reply: rawText.trim() || "I’m here to help with your workspace.",
       table: null,
       proposal: null,
-      provider: cfg.provider,
-      model: cfg.model,
+      provider: activeProvider,
+      model,
     };
   }
 }

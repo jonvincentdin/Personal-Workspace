@@ -370,7 +370,6 @@ export default function Assistant() {
     notify,
     serverConnected,
     providers,
-    setProviders,
   } = useStore();
   const navigate = useNavigate();
   const location = useLocation();
@@ -379,7 +378,17 @@ export default function Assistant() {
   const [docPickerOpen, setDocPickerOpen] = useState(false);
   const [docQuery, setDocQuery] = useState("");
   const [pickerFolder, setPickerFolder] = useState("");
-  const [aiSwitching, setAiSwitching] = useState(false);
+  const [preferredAiEngine, setPreferredAiEngine] = useState(null);
+  const aiEngine = preferredAiEngine ?? (
+    providers?.aiMode === "kosmos" && providers?.kosmosConfigured
+      ? "kosmos"
+      : providers?.cloudAiConfigured
+        ? "cloud"
+        : providers?.kosmosConfigured
+          ? "kosmos"
+          : null
+  );
+  const aiAvailable = serverConnected && !data.settings.offline && aiEngine;
   const [messages, setMessages] = useState([]);
   const [proposal, setProposal] = useState(null);
   const [thinking, setThinking] = useState(false);
@@ -603,6 +612,7 @@ export default function Assistant() {
         const res = await api.proposeAssistantAction({
           text: effectivePrompt,
           companion: dog,
+          ...(aiEngine ? { engine: aiEngine } : {}),
           ...(img ? { image: img } : {}),
           ...(imgs.length ? { images: imgs } : {}),
           ...(documentIds.length ? { documentIds } : {}),
@@ -626,17 +636,14 @@ export default function Assistant() {
         }
         return;
       } catch (err) {
-        if (err.code === "AI_PROVIDER_ERROR") {
-          setThinking(false);
-          setHasError(true);
-          setCompanionActivity(null);
-          setMessages((m) => [
-            ...m,
-            { role: "assistant", text: err.message },
-          ]);
-          return;
-        }
-        // Fallback to local deterministic parser when server is unreachable
+        setThinking(false);
+        setHasError(true);
+        setCompanionActivity(null);
+        setMessages((m) => [
+          ...m,
+          { role: "assistant", text: err.message },
+        ]);
+        return;
       }
     }
 
@@ -1480,36 +1487,12 @@ export default function Assistant() {
         </button>
         <button
           type="button"
-          disabled={aiSwitching}
+          disabled={!aiAvailable || thinking || !providers?.kosmosConfigured || !providers?.cloudAiConfigured}
           title="Switch between Cloud AI and your local Kosmos AI"
-          onClick={async () => {
-            const nextMode =
-              providers?.aiMode === "kosmos" ? "cloud" : "kosmos";
-            setAiSwitching(true);
-            setProviders((prev) => ({ ...(prev || {}), aiMode: nextMode }));
-            try {
-              const res = await api.saveAiConfig({ mode: nextMode });
-              if (res?.data?.providers) {
-                setProviders({ ...res.data.providers, aiMode: nextMode });
-              }
-              notify(
-                nextMode === "kosmos"
-                  ? "Switched to Local AI (Kosmos)"
-                  : "Switched to Cloud AI",
-              );
-            } catch (err) {
-              notify(
-                nextMode === "kosmos"
-                  ? "Switched to Local AI (Kosmos) for this session"
-                  : err?.message || "Switched to Cloud AI",
-              );
-            } finally {
-              setAiSwitching(false);
-            }
-          }}
+          onClick={() => setPreferredAiEngine(aiEngine === "kosmos" ? "cloud" : "kosmos")}
         >
-          {providers?.aiMode === "kosmos" ? "Local AI" : "Cloud AI"}{" "}
-          <RefreshCw size={13} className={aiSwitching ? "pw-spin" : ""} />
+          {!aiAvailable ? "Built-in helper" : aiEngine === "kosmos" ? "Local AI" : "Cloud AI"}{" "}
+          <RefreshCw size={13} />
         </button>
       </div>
       <div className="pw-assistant-transcript">
@@ -2637,8 +2620,10 @@ export default function Assistant() {
           </div>
         </div>
         <small>
-          {providers?.aiConfigured
-            ? `${providers.aiProvider} (${providers.aiModel}) · Always asks before saving`
+          {aiAvailable
+            ? aiEngine === "kosmos"
+              ? `Kosmos (${providers.kosmosModel}) · Always asks before saving`
+              : `${providers.aiCloudProvider} (${providers.aiCloudModel}) · Always asks before saving`
             : "Built-in helper · Always asks before saving"}
         </small>
       </form>

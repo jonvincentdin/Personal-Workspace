@@ -2944,7 +2944,8 @@ function buildWorkspaceTableQuery(text, ctx) {
               ? "Summarize and explain the key points in the attached documents."
               : "");
       const companion = req.body?.companion === "badi" ? "badi" : "max";
-      const requestedEngine = req.body?.engine;
+      const requestedEngine =
+        req.body?.engine === "local" ? "kosmos" : req.body?.engine;
       if (!text && !image) {
         return sendError(
           res,
@@ -3031,13 +3032,24 @@ function buildWorkspaceTableQuery(text, ctx) {
 
       // If shared AI API (Cloud or local Kosmos) is configured, use it for both Max and Badi
       const aiCfg = getAiConfig();
-      const useAi =
-        !process.env.VITEST &&
-        (requestedEngine === "kosmos"
+      const engineConfigured =
+        requestedEngine === "kosmos"
           ? aiCfg.kosmosConfigured
           : requestedEngine === "cloud"
             ? aiCfg.cloudConfigured
-            : aiCfg.configured);
+            : aiCfg.configured;
+      if ((requestedEngine === "cloud" || requestedEngine === "kosmos") && !engineConfigured) {
+        return sendError(
+          res,
+          503,
+          "AI_PROVIDER_ERROR",
+          requestedEngine === "cloud"
+            ? "Cloud AI is unavailable. Check the AI configuration in Settings."
+            : "Local AI is unavailable. Check the Kosmos configuration in Settings.",
+        );
+      }
+      const useAi =
+        !process.env.VITEST && engineConfigured;
       if (useAi) {
         try {
           const aiResult = await generateCompanionResponse({
