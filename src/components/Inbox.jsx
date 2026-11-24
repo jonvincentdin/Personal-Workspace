@@ -26,19 +26,30 @@ import {
 export default function Inbox() {
   const { view } = useParams();
   const navigate = useNavigate();
-  const { data, commit, notify, providers, serverConnected } = useStore();
+  const { data, notify, providers, serverConnected } = useStore();
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState(null);
   const [attachment, setAttachment] = useState(null);
   const [loading, setLoading] = useState(false);
   const [liveMessages, setLiveMessages] = useState([]);
 
-  const account = view?.startsWith("gmail-account-")
-    ? Number(view.split("-").at(-1))
+  const googleAccounts = data.driveAccounts || [];
+  const accountKeyParam = view?.startsWith("account-")
+    ? decodeURIComponent(view.slice("account-".length))
     : null;
-  const connected = account
-    ? Boolean(data.connections["gmail" + account])
-    : Object.entries(data.connections).some(
+  const activeAccount = accountKeyParam
+    ? googleAccounts.find((a) => a.key === accountKeyParam) || null
+    : null;
+  const getAccountDisplayName = (acc, fallbackIndex = 1) => {
+    if (!acc) return `Google Account ${fallbackIndex}`;
+    if (acc.label && !acc.label.includes("@")) return acc.label;
+    if (acc.email) return acc.email.split("@")[0];
+    return `Google Account ${fallbackIndex}`;
+  };
+  const connected = activeAccount
+    ? true
+    : googleAccounts.length > 0 ||
+      Object.entries(data.connections).some(
         ([k, v]) => k.startsWith("gmail") && v,
       );
 
@@ -65,18 +76,22 @@ export default function Inbox() {
   const sourceMessages = liveMessages.length ? liveMessages : emails;
   const rows = sourceMessages.filter(
     (m) =>
-      (!account || m.account === account) &&
+      (!activeAccount ||
+        m.accountKey === activeAccount.key ||
+        (activeAccount.email && m.accountEmail?.toLowerCase() === activeAccount.email.toLowerCase())) &&
       (view !== "unread" || m.unread) &&
       (view !== "attachments" || m.attachment) &&
-      data.connections["gmail" + m.account] &&
       (!data.settings.offline || m.cached) &&
       (m.subject + " " + m.sender + " " + m.snippet)
         .toLowerCase()
         .includes(search.toLowerCase()),
   );
 
-  const title = account
-    ? `Gmail Account ${account}`
+  const activeAccountIndex = activeAccount
+    ? Math.max(1, googleAccounts.findIndex((a) => a.key === activeAccount.key) + 1)
+    : 1;
+  const title = activeAccount
+    ? getAccountDisplayName(activeAccount, activeAccountIndex)
     : view === "unread"
       ? "Unread"
       : view === "attachments"
@@ -115,64 +130,20 @@ export default function Inbox() {
             : "Gmail sign-in is unavailable on this deployment."}
         </span>
       </div>
-      {account && (
+      {activeAccount && (
         <div className="pw-account-strip">
-          <span className={`pw-account-dot account-${account}`} />
+          <span className={`pw-account-dot account-${activeAccountIndex}`} />
           <div>
-            <strong>
-              {account === 1
-                ? "Personal"
-                : account === 2
-                  ? "University"
-                  : data.settings.extraGmail?.[account - 3] ||
-                    `Account ${account}`}
-            </strong>
+            <strong>{getAccountDisplayName(activeAccount, activeAccountIndex)}</strong>
             <p>
               {providers.googleOAuthConfigured
-                ? connected
-                  ? "Authorized read-only mailbox"
-                  : "Not connected"
+                ? "Authorized read-only mailbox · Managed in Settings → Connected Apps"
                 : "Google OAuth not configured"}
             </p>
           </div>
-          <Badge tone={connected ? "teal" : ""}>
-            {connected ? "Connected" : "Not connected"}
-          </Badge>
-          <Button
-            onClick={async () => {
-              if (connected) {
-                await api
-                  .disconnectIntegration("gmail" + account)
-                  .catch(() => {});
-                commit("Account disconnected", (d) => ({
-                  ...d,
-                  connections: {
-                    ...d.connections,
-                    ["gmail" + account]: false,
-                  },
-                }));
-                setSelected(null);
-                return;
-              }
-              try {
-                const res = await api.connectIntegration("gmail" + account);
-                if (res?.data?.authUrl) {
-                  window.location.href = res.data.authUrl;
-                  return;
-                }
-                commit("Account connected", (d) => ({
-                  ...d,
-                  connections: {
-                    ...d.connections,
-                    ["gmail" + account]: true,
-                  },
-                }));
-              } catch (err) {
-                notify(err.message);
-              }
-            }}
-          >
-            {connected ? "Disconnect" : "Connect"}
+          <Badge tone="teal">Connected</Badge>
+          <Button onClick={() => navigate("/settings?section=connected-apps")}>
+            Manage in Settings
           </Button>
         </div>
       )}
@@ -260,11 +231,11 @@ export default function Inbox() {
                     <h3>{m.subject}</h3>
                     <p>{m.snippet}</p>
                     <span>
-                      <span className={`pw-account-dot account-${m.account}`} />{" "}
-                      {m.account === 1
-                        ? "Personal"
-                        : m.account === 2
-                          ? "University"
+                      <span className={`pw-account-dot account-${m.account || 1}`} />{" "}
+                      {m.accountLabel && !m.accountLabel.includes("@")
+                        ? m.accountLabel
+                        : m.accountEmail
+                          ? m.accountEmail.split("@")[0]
                           : "Connected account"}
                       {m.attachment && <Paperclip size={12} />}
                     </span>

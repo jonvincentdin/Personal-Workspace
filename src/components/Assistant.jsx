@@ -378,6 +378,8 @@ export default function Assistant() {
   const [attachedImage, setAttachedImage] = useState(null);
   const [docPickerOpen, setDocPickerOpen] = useState(false);
   const [docQuery, setDocQuery] = useState("");
+  const [pickerFolder, setPickerFolder] = useState("");
+  const [aiSwitching, setAiSwitching] = useState(false);
   const [messages, setMessages] = useState([]);
   const [proposal, setProposal] = useState(null);
   const [thinking, setThinking] = useState(false);
@@ -900,7 +902,7 @@ export default function Assistant() {
   }
 
   async function confirm() {
-    const p = proposal;
+    let p = proposal;
     if (!p) return;
 
     const initialMeta = getAreaMetaForType(p.type);
@@ -991,6 +993,51 @@ export default function Assistant() {
       return;
     }
 
+    // Deduplicate tasks before confirming (both server & local fallback)
+    const existingTaskTitles = new Set(
+      (data.tasks || [])
+        .filter((t) => !t.archived && !t.deleted)
+        .map((t) => String(t.title || "").trim().toLowerCase()),
+    );
+    let skippedDuplicates = 0;
+    if (p.type === "task") {
+      const norm = String(p.title || "").trim().toLowerCase();
+      if (norm && existingTaskTitles.has(norm)) {
+        notify(`Skipped duplicate task “${p.title}” — already exists in Tasks.`);
+        setProposal(null);
+        setMessages((m) => [
+          ...m,
+          { role: "assistant", text: `“${p.title}” is already in your Tasks, so I skipped creating a duplicate.` },
+        ]);
+        finishSpectating(getResultDestination("task", null), false);
+        return;
+      }
+    } else if (p.type === "tasks_batch") {
+      const seenBatch = new Set();
+      const dedupedItems = [];
+      for (const item of p.items || []) {
+        const norm = String(item?.title || "").trim().toLowerCase();
+        if (!norm) continue;
+        if (existingTaskTitles.has(norm) || seenBatch.has(norm)) {
+          skippedDuplicates++;
+          continue;
+        }
+        seenBatch.add(norm);
+        dedupedItems.push(item);
+      }
+      if (!dedupedItems.length) {
+        notify(`All ${skippedDuplicates} proposed tasks already exist — skipped duplicates.`);
+        setProposal(null);
+        setMessages((m) => [
+          ...m,
+          { role: "assistant", text: "Those tasks are already in your Tasks list, so I skipped creating duplicates." },
+        ]);
+        finishSpectating(getResultDestination("tasks_batch", null), false);
+        return;
+      }
+      p = { ...p, items: dedupedItems };
+    }
+
     if (p.id && serverConnected && !data.settings.offline) {
       setConfirming(true);
       try {
@@ -1039,7 +1086,10 @@ export default function Assistant() {
           ...m,
           {
             role: "assistant",
-            text: "All set! Saved to Neon Postgres—you can open it directly or undo anytime.",
+            text:
+              skippedDuplicates > 0
+                ? `All set! Saved to Neon Postgres (skipped ${skippedDuplicates} duplicate ${skippedDuplicates === 1 ? "task" : "tasks"}).`
+                : "All set! Saved to Neon Postgres—you can open it directly or undo anytime.",
           },
         ]);
         finishSpectating(dest, celebrate);
@@ -1405,27 +1455,36 @@ export default function Assistant() {
         </button>
         <button
           type="button"
+          disabled={aiSwitching}
           title="Switch between Cloud AI and your local Kosmos AI"
           onClick={async () => {
             const nextMode =
               providers?.aiMode === "kosmos" ? "cloud" : "kosmos";
+            setAiSwitching(true);
+            setProviders((prev) => ({ ...(prev || {}), aiMode: nextMode }));
             try {
               const res = await api.saveAiConfig({ mode: nextMode });
               if (res?.data?.providers) {
-                setProviders(res.data.providers);
+                setProviders({ ...res.data.providers, aiMode: nextMode });
               }
               notify(
                 nextMode === "kosmos"
-                  ? "Max & Badi switched to Kosmos (Local AI)"
-                  : "Max & Badi switched to Cloud AI",
+                  ? "Switched to Local AI (Kosmos)"
+                  : "Switched to Cloud AI",
               );
             } catch (err) {
-              notify(err.message);
+              notify(
+                nextMode === "kosmos"
+                  ? "Switched to Local AI (Kosmos) for this session"
+                  : err?.message || "Switched to Cloud AI",
+              );
+            } finally {
+              setAiSwitching(false);
             }
           }}
         >
-          {providers?.aiMode === "kosmos" ? "Kosmos" : "Cloud AI"}{" "}
-          <RefreshCw size={13} />
+          {providers?.aiMode === "kosmos" ? "Local AI" : "Cloud AI"}{" "}
+          <RefreshCw size={13} className={aiSwitching ? "pw-spin" : ""} />
         </button>
       </div>
       <div className="pw-assistant-transcript">
@@ -2292,56 +2351,113 @@ export default function Assistant() {
           request(text);
         }}
       >
-        {docPickerOpen && (
-          <div className="pw-rag-picker" role="dialog" aria-label="Bring documents to chat">
-            <div className="pw-rag-picker-head">
-              <strong>Bring documents from All Documents</strong>
-              <IconButton
-                label="Close document picker"
-                type="button"
-                onClick={() => setDocPickerOpen(false)}
-              >
-                <X size={15} />
-              </IconButton>
-            </div>
-            <input
-              type="text"
-              className="pw-rag-picker-search"
-              placeholder="Search your documents…"
-              value={docQuery}
-              onChange={(e) => setDocQuery(e.target.value)}
-            />
-            <div className="pw-rag-picker-list">
-              {pickerFiles.length ? (
-                pickerFiles.map((file) => {
-                  const checked = assistantDocs.includes(file.id);
-                  return (
-                    <button
-                      key={file.id}
-                      type="button"
-                      className={`pw-rag-picker-item ${checked ? "selected" : ""}`}
-                      onClick={() => toggleAttachedDoc(file.id)}
-                    >
-                      <span className="pw-rag-check">
-                        {checked && <Check size={13} />}
-                      </span>
-                      <span className="pw-rag-item-copy">
-                        <strong>{file.name}</strong>
-                        <small>
-                          {String(file.type || "note").toUpperCase()} · {file.folder || "Personal"}
-                        </small>
-                      </span>
-                    </button>
-                  );
+        {docPickerOpen && (() => {
+          const allDriveFolders = Array.from(
+            new Set([
+              "Personal",
+              "Projects",
+              "Travel",
+              ...(data.folders || []),
+              ...libraryFiles.map((f) => f.folder).filter(Boolean),
+            ].flatMap((fp) => {
+              const parts = String(fp).split("/").filter(Boolean);
+              return parts.map((_, idx) => parts.slice(0, idx + 1).join("/"));
+            })),
+          );
+          const childFolders = docQuery.trim()
+            ? []
+            : allDriveFolders
+                .filter((fp) => {
+                  if (!pickerFolder) return !fp.includes("/");
+                  if (!fp.startsWith(pickerFolder + "/")) return false;
+                  const rest = fp.slice(pickerFolder.length + 1);
+                  return rest.length > 0 && !rest.includes("/");
                 })
-              ) : (
-                <p className="pw-rag-picker-empty">
-                  No documents found in All Documents yet.
-                </p>
-              )}
+                .sort((a, b) => a.localeCompare(b));
+          const shownFiles = docQuery.trim()
+            ? pickerFiles
+            : libraryFiles.filter((f) =>
+                pickerFolder ? f.folder === pickerFolder : !f.folder || !allDriveFolders.includes(f.folder),
+              );
+          const crumbs = pickerFolder ? pickerFolder.split("/").filter(Boolean) : [];
+          return (
+            <div className="pw-rag-picker" role="region" aria-label="Browse App Drive references">
+              <div className="pw-rag-picker-head">
+                <strong>Attach from App Drive</strong>
+                <IconButton
+                  label="Close reference browser"
+                  type="button"
+                  onClick={() => setDocPickerOpen(false)}
+                >
+                  <X size={15} />
+                </IconButton>
+              </div>
+              <div className="pw-rag-crumbs">
+                <button type="button" onClick={() => setPickerFolder("")}>
+                  App Drive
+                </button>
+                {crumbs.map((seg, i) => {
+                  const path = crumbs.slice(0, i + 1).join("/");
+                  return (
+                    <span key={path}>
+                      {" / "}
+                      <button type="button" onClick={() => setPickerFolder(path)}>
+                        {seg}
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+              <input
+                type="text"
+                className="pw-rag-picker-search"
+                placeholder="Search App Drive files…"
+                value={docQuery}
+                onChange={(e) => setDocQuery(e.target.value)}
+              />
+              <div className="pw-rag-picker-list">
+                {childFolders.map((fp) => (
+                  <button
+                    key={fp}
+                    type="button"
+                    className="pw-rag-picker-item folder"
+                    onClick={() => setPickerFolder(fp)}
+                  >
+                    <span className="pw-rag-item-copy">
+                      <strong>📁 {fp.split("/").pop()}</strong>
+                      <small>Folder</small>
+                    </span>
+                  </button>
+                ))}
+                {shownFiles.length ? (
+                  shownFiles.map((file) => {
+                    const checked = assistantDocs.includes(file.id);
+                    return (
+                      <button
+                        key={file.id}
+                        type="button"
+                        className={`pw-rag-picker-item ${checked ? "selected" : ""}`}
+                        onClick={() => toggleAttachedDoc(file.id)}
+                      >
+                        <span className="pw-rag-check">
+                          {checked && <Check size={13} />}
+                        </span>
+                        <span className="pw-rag-item-copy">
+                          <strong>{file.name}</strong>
+                          <small>
+                            {String(file.type || "note").toUpperCase()} · {file.folder || "App Drive"}
+                          </small>
+                        </span>
+                      </button>
+                    );
+                  })
+                ) : childFolders.length === 0 ? (
+                  <p className="pw-rag-picker-empty">No files in this folder.</p>
+                ) : null}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
         {attachedDocs.length > 0 && (
           <div className="pw-rag-bar" aria-label="Attached knowledge documents">
             <span className="pw-rag-bar-label">

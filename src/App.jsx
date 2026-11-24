@@ -41,6 +41,15 @@ import "@fontsource/dm-sans/400.css";
 import "@fontsource/dm-sans/500.css";
 import "@fontsource/dm-sans/600.css";
 import "@fontsource/dm-sans/700.css";
+import "@fontsource/inter/400.css";
+import "@fontsource/inter/600.css";
+import "@fontsource/inter/700.css";
+import "@fontsource/manrope/400.css";
+import "@fontsource/manrope/600.css";
+import "@fontsource/manrope/700.css";
+import "@fontsource/ibm-plex-sans/400.css";
+import "@fontsource/ibm-plex-sans/600.css";
+import "@fontsource/ibm-plex-sans/700.css";
 import { StoreProvider, useStore } from "./components/Store";
 import Startup, { Brand } from "./components/Startup";
 import Plan, { TaskDialog } from "./components/Plan";
@@ -153,20 +162,41 @@ function Application() {
   const navigate = useNavigate();
   const space = location.pathname.split("/")[1];
   const active = Object.keys(navigation).includes(space) ? space : "plan";
-  let views = navigation[active];
-  if (active === "inbox" && data.settings.extraGmail?.length)
-    views = [
-      ...views.slice(0, 3),
-      ...data.settings.extraGmail.map((_, i) => `Gmail Account ${i + 3}`),
-      ...views.slice(3),
-    ];
+  const viewEntries =
+    active === "inbox"
+      ? [
+          { label: "All Inboxes", to: route("inbox", "All Inboxes"), slugKey: "all-inboxes", icon: "All Inboxes" },
+          ...(data.driveAccounts || []).map((acc, idx) => {
+            const displayName =
+              acc.label && !acc.label.includes("@")
+                ? acc.label
+                : acc.email
+                  ? acc.email.split("@")[0]
+                  : `Google Account ${idx + 1}`;
+            return {
+              label: displayName,
+              to: `/inbox/account-${encodeURIComponent(acc.key)}`,
+              slugKey: `account-${acc.key}`,
+              icon: "All Inboxes",
+            };
+          }),
+          { label: "Unread", to: route("inbox", "Unread"), slugKey: "unread", icon: "Unread" },
+          { label: "Attachments", to: route("inbox", "Attachments"), slugKey: "attachments", icon: "Attachments" },
+        ]
+      : navigation[active].map((v) => ({
+          label: v,
+          to: route(active, v),
+          slugKey: slug(v),
+          icon: v,
+        }));
+  const currentViewSeg = decodeURIComponent(location.pathname.split("/")[2] || "");
   const activeView =
-    views.find((v) => slug(v) === location.pathname.split("/")[2]) ||
+    viewEntries.find((v) => v.slugKey === currentViewSeg)?.label ||
     (space === "settings"
       ? "Settings"
-      : location.pathname.includes("/editor/")
+      : location.pathname.includes("/editor/") || location.pathname.includes("/fullscreen/")
         ? "Document editor"
-        : views[0]);
+        : viewEntries[0]?.label || "");
   const theme =
     data.profile.theme === "system"
       ? systemDark
@@ -372,6 +402,10 @@ function Application() {
                     active === s && space !== "settings" ? "active" : ""
                   }
                   to={route(s)}
+                  onClick={() => {
+                    setPrimaryCollapsed(true);
+                    setContextCollapsed(false);
+                  }}
                 >
                   <Icon name={s[0].toUpperCase() + s.slice(1)} />
                   <span>{s[0].toUpperCase() + s.slice(1)}</span>
@@ -457,11 +491,15 @@ function Application() {
               </IconButton>
             </header>
             <nav aria-label={`${active} views`}>
-              {views.map((v) => (
-                <NavLink key={v} to={route(active, v)}>
-                  <Icon name={v} />
-                  <span>{v}</span>
-                  {v === "Tasks" && (
+              {viewEntries.map((v) => (
+                <NavLink
+                  key={v.to}
+                  to={v.to}
+                  onClick={() => setContextCollapsed(true)}
+                >
+                  <Icon name={v.icon} />
+                  <span>{v.label}</span>
+                  {v.label === "Tasks" && (
                     <small>
                       {
                         data.tasks.filter(
@@ -472,7 +510,7 @@ function Application() {
                       }
                     </small>
                   )}
-                  {v === "Open Documents" && Object.keys(drafts).length > 0 && (
+                  {v.label === "Open Documents" && Object.keys(drafts).length > 0 && (
                     <span className="pw-dirty-dot" />
                   )}
                 </NavLink>
@@ -615,14 +653,14 @@ function Application() {
                 aria-label={`${active} section views`}
               >
                 <div className="pw-mobile-pills">
-                  {views.map((v) => (
+                  {viewEntries.map((v) => (
                     <NavLink
-                      key={v}
-                      to={route(active, v)}
-                      className={activeView === v ? "active" : ""}
+                      key={v.to}
+                      to={v.to}
+                      className={activeView === v.label ? "active" : ""}
                     >
-                      <span>{v}</span>
-                      {v === "Tasks" &&
+                      <span>{v.label}</span>
+                      {v.label === "Tasks" &&
                         data.tasks.filter(
                           (t) =>
                             !t.archived &&
@@ -638,7 +676,7 @@ function Application() {
                             }
                           </small>
                         )}
-                      {v === "Open Documents" &&
+                      {v.label === "Open Documents" &&
                         Object.keys(drafts).length > 0 && (
                           <span className="pw-dirty-dot" />
                         )}
@@ -758,16 +796,20 @@ function Application() {
                     <Route path="/plan/:view" element={<Plan />} />
                     <Route path="/goals/:view" element={<Goals />} />
                     <Route
+                      path="/workspace/all-documents"
+                      element={<Navigate to="/workspace/app-drive" replace />}
+                    />
+                    <Route
                       path="/workspace/notes-library"
-                      element={<Navigate to="/workspace/all-documents" replace />}
+                      element={<Navigate to="/workspace/app-drive" replace />}
                     />
                     <Route
                       path="/workspace/recent-documents"
-                      element={<Navigate to="/workspace/all-documents" replace />}
+                      element={<Navigate to="/workspace/app-drive" replace />}
                     />
                     <Route
                       path="/workspace/open-documents"
-                      element={<Navigate to="/workspace/all-documents" replace />}
+                      element={<Navigate to="/workspace/app-drive" replace />}
                     />
                     <Route path="/workspace/editor/:id" element={<Editors />} />
                     <Route path="/workspace/fullscreen/:id" element={<Editors fullscreen />} />

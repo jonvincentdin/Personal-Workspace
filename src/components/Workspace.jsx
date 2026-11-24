@@ -64,6 +64,9 @@ export function NewDocument({ onClose, defaultFolder = "Personal" }) {
   const [name, setName] = useState("");
   const [folder, setFolder] = useState(defaultFolder);
   const [template, setTemplate] = useState("Blank");
+  const [xlsxCols, setXlsxCols] = useState(6);
+  const [xlsxRows, setXlsxRows] = useState(15);
+  const [xlsxColWidth, setXlsxColWidth] = useState(120);
   const selected = formats.find((f) => f.type === type);
   const folderOptions = Array.from(
     new Set([
@@ -77,19 +80,26 @@ export function NewDocument({ onClose, defaultFolder = "Personal" }) {
 
   function create(e) {
     e.preventDefault();
-    let content =
-      type === "xlsx"
-        ? JSON.stringify([
-            ["Category", "Value"],
-            ["", ""],
-          ])
-        : type === "json"
-          ? "{\n  \n}"
-          : type === "csv"
-            ? "Name,Value\n,"
-            : type === "note" || type === "docx"
-              ? `<h1>${name.replace(/[<>&]/g, "")}</h1><p>Start with a little thought.</p>`
-              : "";
+    let content = "";
+    if (type === "xlsx") {
+      const cols = Math.max(1, Math.min(26, Number(xlsxCols) || 6));
+      const rowCount = Math.max(2, Math.min(200, Number(xlsxRows) || 15));
+      const colWidth = Math.max(60, Math.min(400, Number(xlsxColWidth) || 120));
+      const header = Array.from({ length: cols }, (_, i) => `Column ${String.fromCharCode(65 + i)}`);
+      const body = Array.from({ length: rowCount - 1 }, () => Array(cols).fill(""));
+      content = JSON.stringify({
+        sheets: { "Sheet 1": [header, ...body] },
+        activeSheet: "Sheet 1",
+        styles: {},
+        colWidth,
+      });
+    } else if (type === "json") {
+      content = "{\n  \n}";
+    } else if (type === "csv") {
+      content = "Name,Value\n,";
+    } else if (type === "note" || type === "docx") {
+      content = `<h1>${name.replace(/[<>&]/g, "")}</h1><p>Start with a little thought.</p>`;
+    }
     if (template === "Meeting notes")
       content =
         type === "md"
@@ -109,7 +119,7 @@ export function NewDocument({ onClose, defaultFolder = "Personal" }) {
         lastOpenedAt: new Date().toISOString(),
       },
       "Document created",
-      "/workspace/all-documents",
+      "/workspace/app-drive",
     );
     setOpenDocs((v) => [...v, file.id]);
     navigate("/workspace/editor/" + file.id);
@@ -178,6 +188,34 @@ export function NewDocument({ onClose, defaultFolder = "Personal" }) {
               onChange={(e) => setTemplate(e.target.value)}
             />
           </div>
+          {type === "xlsx" && (
+            <div className="pw-form-grid">
+              <Field
+                label="Initial columns (1–26)"
+                type="number"
+                min={1}
+                max={26}
+                value={xlsxCols}
+                onChange={(e) => setXlsxCols(Number(e.target.value) || 6)}
+              />
+              <Field
+                label="Initial rows"
+                type="number"
+                min={2}
+                max={200}
+                value={xlsxRows}
+                onChange={(e) => setXlsxRows(Number(e.target.value) || 15)}
+              />
+              <Field
+                label="Column width (px)"
+                type="number"
+                min={60}
+                max={400}
+                value={xlsxColWidth}
+                onChange={(e) => setXlsxColWidth(Number(e.target.value) || 120)}
+              />
+            </div>
+          )}
           <div className="pw-form-actions">
             <Button onClick={onClose} type="button">
               Cancel
@@ -516,6 +554,119 @@ function GoogleDrive() {
   );
 }
 
+function FileCover({ file, onOpen, disabled }) {
+  const raw = String(file.content || "");
+  if (file.type === "image") {
+    const src = file.mediaUrl || (raw.startsWith("data:image/") ? raw : "");
+    return (
+      <button
+        type="button"
+        className={`pw-file-cover ${src ? "pw-file-cover-img" : "pw-file-cover-media"}`}
+        disabled={disabled}
+        onClick={onOpen}
+      >
+        {src ? (
+          <img src={src} alt={file.name} loading="lazy" />
+        ) : (
+          <>
+            <FileText size={26} />
+            <span>IMAGE</span>
+          </>
+        )}
+      </button>
+    );
+  }
+  if (file.type === "video") {
+    return (
+      <button
+        type="button"
+        className="pw-file-cover pw-file-cover-media"
+        disabled={disabled}
+        onClick={onOpen}
+      >
+        <Film size={28} />
+        <span>{isVideoSavedOffline(file.id) ? "VIDEO · OFFLINE" : "VIDEO"}</span>
+      </button>
+    );
+  }
+  if (file.type === "pdf" || file.type === "drive-link") {
+    return (
+      <button
+        type="button"
+        className="pw-file-cover pw-file-cover-media"
+        disabled={disabled}
+        onClick={onOpen}
+      >
+        <FileText size={28} />
+        <span>{file.type === "drive-link" ? "DRIVE LINK" : "PDF DOCUMENT"}</span>
+      </button>
+    );
+  }
+  if (file.type === "xlsx" || file.type === "csv") {
+    let previewRows = [];
+    if (file.type === "xlsx") {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) previewRows = parsed.slice(0, 4);
+        else if (parsed?.sheets) {
+          const firstKey = parsed.activeSheet || Object.keys(parsed.sheets)[0];
+          previewRows = (parsed.sheets[firstKey] || []).slice(0, 4);
+        }
+      } catch {
+        previewRows = [];
+      }
+    } else {
+      previewRows = raw
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .slice(0, 4)
+        .map((line) => line.split(","));
+    }
+    return (
+      <button
+        type="button"
+        className="pw-file-cover"
+        disabled={disabled}
+        onClick={onOpen}
+      >
+        {previewRows.length > 0 ? (
+          <table className="pw-file-cover-table" aria-hidden="true">
+            <tbody>
+              {previewRows.map((row, ri) => (
+                <tr key={ri}>
+                  {(Array.isArray(row) ? row : [row]).slice(0, 3).map((cell, ci) => (
+                    <td key={ci}>{String(cell || "")}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <div className="pw-file-cover-text">Empty spreadsheet</div>
+        )}
+      </button>
+    );
+  }
+  const plain = raw
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return (
+    <button
+      type="button"
+      className="pw-file-cover"
+      disabled={disabled}
+      onClick={onOpen}
+    >
+      <div className="pw-file-cover-text">
+        <strong>{file.name}</strong>
+        {plain ? plain.slice(0, 200) : "Empty document — click to start writing."}
+      </div>
+    </button>
+  );
+}
+
 export default function Workspace() {
   const { view } = useParams();
   const {
@@ -528,7 +679,6 @@ export default function Workspace() {
     serverConnected,
     setAssistant,
     bringDocumentsToAssistant,
-    assistantDocs,
     backgroundDownloads,
     startBackgroundFolderDownload,
     cancelBackgroundDownload,
@@ -544,7 +694,7 @@ export default function Workspace() {
   }
   const [type, setType] = useState("All types");
   const [sort, setSort] = useState("Recent first");
-  const [grid, setGrid] = useState(false);
+  const [grid, setGrid] = useState(true);
   const [chooser, setChooser] = useState(false);
   const [selected, setSelected] = useState([]);
   const [selectMode, setSelectMode] = useState(false);
@@ -1202,6 +1352,23 @@ export default function Workspace() {
           </Button>
           <Button
             type="button"
+            className={selected.length === files.length && files.length > 0 ? "selected" : ""}
+            disabled={!files.length}
+            onClick={() => {
+              if (selected.length === files.length && files.length > 0) {
+                setSelected([]);
+              } else {
+                setSelected(files.map((f) => f.id));
+                setSelectMode(true);
+              }
+            }}
+          >
+            {selected.length === files.length && files.length > 0
+              ? "Deselect all"
+              : "Select all"}
+          </Button>
+          <Button
+            type="button"
             className={`pw-mobile-only ${selectMode ? "selected" : ""}`}
             onClick={() => {
               setSelectMode((v) => {
@@ -1296,6 +1463,16 @@ export default function Workspace() {
       {selected.length > 0 && (
         <div className="pw-selection-toolbar">
           <span>{selected.length} selected</span>
+          <Button
+            type="button"
+            onClick={() =>
+              setSelected(
+                selected.length === files.length ? [] : files.map((f) => f.id),
+              )
+            }
+          >
+            {selected.length === files.length ? "Deselect all" : "Select all"}
+          </Button>
           {!trash && (
             <Button
               kind="primary"
@@ -1470,126 +1647,213 @@ export default function Workspace() {
                 </div>
               )}
               {files.length ? (
-                files.map((f) => (
-                  <div
-                    className={`pw-file-row ${grid ? "tile" : ""}`}
-                    key={f.id}
-                    draggable={!trash}
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData("text/pw-file-id", f.id);
-                    }}
-                  >
-                    <input
-                      type="checkbox"
-                      aria-label={`Select ${f.name}`}
-                      checked={selected.includes(f.id)}
-                      onChange={(e) =>
-                        setSelected(
-                          e.target.checked
-                            ? [...selected, f.id]
-                            : selected.filter((x) => x !== f.id),
-                        )
-                      }
-                    />
-                    <span className={`pw-file-icon ${f.type}`}>
-                      {f.type === "video" ? <Film size={21} /> : <FileText size={21} />}
-                    </span>
-                    <button
-                      className="pw-file-name"
-                      disabled={trash}
-                      onClick={() => {
-                        if (f.type === "drive-link") {
-                          window.open(`https://drive.google.com/open?id=${encodeURIComponent(f.annotations?.driveFileId || "")}`, "_blank", "noopener,noreferrer");
-                          return;
-                        }
-                        navigate("/workspace/editor/" + f.id);
+                files.map((f) => {
+                  const openFile = () => {
+                    if (f.type === "drive-link") {
+                      window.open(
+                        `https://drive.google.com/open?id=${encodeURIComponent(f.annotations?.driveFileId || "")}`,
+                        "_blank",
+                        "noopener,noreferrer",
+                      );
+                      return;
+                    }
+                    navigate("/workspace/editor/" + f.id);
+                  };
+                  return grid ? (
+                    <div
+                      className="pw-file-row tile"
+                      key={f.id}
+                      draggable={!trash}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData("text/pw-file-id", f.id);
                       }}
                     >
-                      <strong>{f.name}</strong>
-                      <small>
-                        <span className="pw-mobile-type-tag">
-                          {f.type === "drive-link" ? "LINK" : f.type.toUpperCase()} ·{" "}
+                      <div className="pw-file-tile-head">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${f.name}`}
+                          checked={selected.includes(f.id)}
+                          onChange={(e) =>
+                            setSelected(
+                              e.target.checked
+                                ? [...selected, f.id]
+                                : selected.filter((x) => x !== f.id),
+                            )
+                          }
+                        />
+                        <span className={`pw-file-icon ${f.type}`}>
+                          {f.type === "video" ? <Film size={16} /> : <FileText size={16} />}
                         </span>
-                        {f.folder || "App Drive"}
-                        {f.annotations?.driveFileId ? " · Google Drive link" : ""}
-                        {f.sizeBytes ? ` · ${formatFileSize(f.sizeBytes)}` : ""}
-                        {(f.type === "video" && isVideoSavedOffline(f.id)) ||
-                        (isSubtitleFile(f) && (f.content?.trim() || getOfflineSubtitle(f.id)))
-                          ? " · Offline ✓"
-                          : f.pending
-                            ? " · Pending sync"
-                            : ""}
-                        {drafts[f.id] !== undefined ? " · Draft" : ""}
-                      </small>
-                    </button>
-                    <Badge>{f.type === "drive-link" ? "LINK" : f.type.toUpperCase()}</Badge>
-                    <span className="pw-file-date">
-                      {f.modified === TODAY ? "Today" : f.modified}
-                    </span>
-                    {trash ? (
-                      <div className="pw-row-wrap">
-                        <IconButton
-                          label={`Restore ${f.name}`}
-                          onClick={() =>
-                            update(
-                              "files",
-                              f.id,
-                              { deleted: false },
-                              "File restored",
-                              "/workspace/all-documents",
-                            )
-                          }
+                        <button
+                          className="pw-file-name"
+                          disabled={trash}
+                          onClick={openFile}
                         >
-                          <RotateCcw size={17} />
-                        </IconButton>
-                        <IconButton
-                          label={`Permanently remove ${f.name}`}
-                          onClick={() => setConfirm(f)}
-                        >
-                          <Trash2 size={17} />
-                        </IconButton>
+                          <strong>{f.name}</strong>
+                        </button>
+                        {!trash ? (
+                          <IconButton
+                            label={`Actions for ${f.name}`}
+                            onClick={() => {
+                              setAction(f);
+                              setName(f.name);
+                              setDestination(f.folder);
+                            }}
+                          >
+                            <MoreHorizontal size={16} />
+                          </IconButton>
+                        ) : (
+                          <IconButton
+                            label={`Restore ${f.name}`}
+                            onClick={() =>
+                              update(
+                                "files",
+                                f.id,
+                                { deleted: false },
+                                "File restored",
+                                "/workspace/app-drive",
+                              )
+                            }
+                          >
+                            <RotateCcw size={16} />
+                          </IconButton>
+                        )}
                       </div>
-                    ) : (
-                      <div className="pw-row-wrap pw-file-row-actions">
-                        <IconButton
-                          label={f.favorite ? `Unfavorite ${f.name}` : `Favorite ${f.name}`}
-                          className={f.favorite ? "pw-star-active" : ""}
-                          onClick={() =>
-                            update(
-                              "files",
-                              f.id,
-                              { favorite: !f.favorite },
-                              f.favorite ? "Favorite removed" : "Document favorited",
-                            )
-                          }
-                        >
-                          <Star size={16} fill={f.favorite ? "currentColor" : "none"} />
-                        </IconButton>
-                        <IconButton
-                          label={`Bring ${f.name} to Max`}
-                          className={
-                            assistantDocs.includes(f.id)
-                              ? "pw-rag-attached-btn"
-                              : ""
-                          }
-                          onClick={() => bringDocumentsToAssistant([f.id], "max")}
-                        >
-                          <Sparkles size={16} />
-                        </IconButton>
-                        <IconButton
-                          label={`Actions for ${f.name}`}
-                          onClick={() => {
-                            setAction(f);
-                            setName(f.name);
-                            setDestination(f.folder);
-                          }}
-                        >
-                          <MoreHorizontal size={18} />
-                        </IconButton>
+                      <FileCover file={f} onOpen={openFile} disabled={trash} />
+                      <div className="pw-file-tile-foot">
+                        <span>
+                          {f.type === "drive-link" ? "LINK" : f.type.toUpperCase()} ·{" "}
+                          {f.modified === TODAY ? "Today" : f.modified}
+                        </span>
+                        {!trash ? (
+                          <IconButton
+                            label={f.favorite ? `Unfavorite ${f.name}` : `Favorite ${f.name}`}
+                            className={f.favorite ? "pw-star-active" : ""}
+                            onClick={() =>
+                              update(
+                                "files",
+                                f.id,
+                                { favorite: !f.favorite },
+                                f.favorite ? "Favorite removed" : "Document favorited",
+                              )
+                            }
+                          >
+                            <Star size={14} fill={f.favorite ? "currentColor" : "none"} />
+                          </IconButton>
+                        ) : (
+                          <IconButton
+                            label={`Permanently remove ${f.name}`}
+                            onClick={() => setConfirm(f)}
+                          >
+                            <Trash2 size={14} />
+                          </IconButton>
+                        )}
                       </div>
-                    )}
-                  </div>
-                ))
+                    </div>
+                  ) : (
+                    <div
+                      className="pw-file-row"
+                      key={f.id}
+                      draggable={!trash}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData("text/pw-file-id", f.id);
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${f.name}`}
+                        checked={selected.includes(f.id)}
+                        onChange={(e) =>
+                          setSelected(
+                            e.target.checked
+                              ? [...selected, f.id]
+                              : selected.filter((x) => x !== f.id),
+                          )
+                        }
+                      />
+                      <span className={`pw-file-icon ${f.type}`}>
+                        {f.type === "video" ? <Film size={21} /> : <FileText size={21} />}
+                      </span>
+                      <button
+                        className="pw-file-name"
+                        disabled={trash}
+                        onClick={openFile}
+                      >
+                        <strong>{f.name}</strong>
+                        <small>
+                          <span className="pw-mobile-type-tag">
+                            {f.type === "drive-link" ? "LINK" : f.type.toUpperCase()} ·{" "}
+                          </span>
+                          {f.folder || "App Drive"}
+                          {f.annotations?.driveFileId ? " · Google Drive link" : ""}
+                          {f.sizeBytes ? ` · ${formatFileSize(f.sizeBytes)}` : ""}
+                          {(f.type === "video" && isVideoSavedOffline(f.id)) ||
+                          (isSubtitleFile(f) && (f.content?.trim() || getOfflineSubtitle(f.id)))
+                            ? " · Offline ✓"
+                            : f.pending
+                              ? " · Pending sync"
+                              : ""}
+                          {drafts[f.id] !== undefined ? " · Draft" : ""}
+                        </small>
+                      </button>
+                      <Badge>{f.type === "drive-link" ? "LINK" : f.type.toUpperCase()}</Badge>
+                      <span className="pw-file-date">
+                        {f.modified === TODAY ? "Today" : f.modified}
+                      </span>
+                      {trash ? (
+                        <div className="pw-row-wrap">
+                          <IconButton
+                            label={`Restore ${f.name}`}
+                            onClick={() =>
+                              update(
+                                "files",
+                                f.id,
+                                { deleted: false },
+                                "File restored",
+                                "/workspace/app-drive",
+                              )
+                            }
+                          >
+                            <RotateCcw size={17} />
+                          </IconButton>
+                          <IconButton
+                            label={`Permanently remove ${f.name}`}
+                            onClick={() => setConfirm(f)}
+                          >
+                            <Trash2 size={17} />
+                          </IconButton>
+                        </div>
+                      ) : (
+                        <div className="pw-row-wrap pw-file-row-actions">
+                          <IconButton
+                            label={f.favorite ? `Unfavorite ${f.name}` : `Favorite ${f.name}`}
+                            className={f.favorite ? "pw-star-active" : ""}
+                            onClick={() =>
+                              update(
+                                "files",
+                                f.id,
+                                { favorite: !f.favorite },
+                                f.favorite ? "Favorite removed" : "Document favorited",
+                              )
+                            }
+                          >
+                            <Star size={16} fill={f.favorite ? "currentColor" : "none"} />
+                          </IconButton>
+                          <IconButton
+                            label={`Actions for ${f.name}`}
+                            onClick={() => {
+                              setAction(f);
+                              setName(f.name);
+                              setDestination(f.folder);
+                            }}
+                          >
+                            <MoreHorizontal size={18} />
+                          </IconButton>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
               ) : (
                 <Empty
                   mascot={

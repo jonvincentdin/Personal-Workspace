@@ -57,6 +57,9 @@ const FILL_COLORS = [
 const FONT_FAMILIES = [
   { label: "DM Sans", value: '"DM Sans", sans-serif' },
   { label: "Plus Jakarta", value: '"Plus Jakarta Sans", sans-serif' },
+  { label: "Inter", value: '"Inter", sans-serif' },
+  { label: "Manrope", value: '"Manrope", sans-serif' },
+  { label: "IBM Plex Sans", value: '"IBM Plex Sans", sans-serif' },
   { label: "Arial", value: "Arial, sans-serif" },
   { label: "Georgia", value: "Georgia, serif" },
   { label: "Courier New", value: '"Courier New", monospace' },
@@ -116,15 +119,39 @@ function MenuDropdown({ label, open, onToggle, items }) {
 function parseRichWorkbook(value, parseWorkbook) {
   const base = parseWorkbook(value, false);
   let styles = {};
+  let colWidth = 120;
   try {
     const parsed = JSON.parse(value);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.styles) {
-      styles = parsed.styles;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      if (parsed.styles) styles = parsed.styles;
+      if (Number(parsed.colWidth) >= 60) colWidth = Number(parsed.colWidth);
     }
   } catch {
     // plain 2D array fallback
   }
-  return { ...base, styles };
+  return { ...base, styles, colWidth };
+}
+
+function formatCellDisplay(rawVal, st = {}) {
+  if (rawVal === "" || rawVal === null || rawVal === undefined) return "";
+  const num = Number(rawVal);
+  if (Number.isNaN(num) || String(rawVal).trim() === "") return rawVal;
+  const decimals = typeof st.decimals === "number" ? st.decimals : null;
+  if (st.numFmt === "currency") {
+    return num.toLocaleString("en-US", {
+      style: "currency",
+      currency: "USD",
+      minimumFractionDigits: decimals ?? 2,
+      maximumFractionDigits: decimals ?? 2,
+    });
+  }
+  if (st.numFmt === "percent") {
+    return `${(num * 100).toFixed(decimals ?? 0)}%`;
+  }
+  if (decimals !== null) {
+    return num.toFixed(decimals);
+  }
+  return rawVal;
 }
 
 export default function XlsxSheetsEditor({
@@ -177,6 +204,8 @@ export default function XlsxSheetsEditor({
   const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
   const [showFormulaBar, setShowFormulaBar] = useState(true);
   const [freeze, setFreeze] = useState(false);
+  const [zoom, setZoom] = useState(100);
+  const [colWidth, setColWidth] = useState(wb.colWidth || 120);
   const [filter, setFilter] = useState("");
   const [sheetMenu, setSheetMenu] = useState(null);
   const [renamingSheet, setRenamingSheet] = useState(null);
@@ -198,13 +227,14 @@ export default function XlsxSheetsEditor({
     targetSheet = activeSheetName,
     nextSheetsMap = wb.sheets,
     nextStylesMap = wb.styles,
+    nextColWidth = colWidth,
   ) {
     const updatedSheets = { ...nextSheetsMap, [targetSheet]: nextRows };
     const names = Object.keys(updatedSheets);
     const hasStyles = Object.values(nextStylesMap || {}).some(
       (m) => m && Object.keys(m).length > 0,
     );
-    if (names.length === 1 && names[0] === "Sheet 1" && !hasStyles) {
+    if (names.length === 1 && names[0] === "Sheet 1" && !hasStyles && nextColWidth === 120) {
       onChange(JSON.stringify(nextRows));
     } else {
       onChange(
@@ -212,6 +242,7 @@ export default function XlsxSheetsEditor({
           sheets: updatedSheets,
           activeSheet: targetSheet,
           styles: nextStylesMap || {},
+          colWidth: nextColWidth,
         }),
       );
     }
@@ -408,6 +439,11 @@ export default function XlsxSheetsEditor({
         },
       },
     ],
+    Tools: [
+      { label: "Auto-sum column", icon: Calculator, onClick: () => applyFormula("SUM") },
+      { label: "Widen columns (+20px)", onClick: () => { const w = Math.min(400, colWidth + 20); setColWidth(w); serialize(rows, activeSheetName, wb.sheets, wb.styles, w); } },
+      { label: "Narrow columns (−20px)", onClick: () => { const w = Math.max(60, colWidth - 20); setColWidth(w); serialize(rows, activeSheetName, wb.sheets, wb.styles, w); } },
+    ],
     Max: [{ label: "Analyze workbook with Max", icon: Sparkles, onClick: onAskMax }],
     Help: [
       { label: "Shortcuts & formulas", icon: Keyboard, onClick: () => setShortcutsOpen(true) },
@@ -499,6 +535,69 @@ export default function XlsxSheetsEditor({
                 onClick={() => serialize([...rows, Array(rows[0]?.length || 3).fill("")])}
               >
                 <Plus size={15} />
+              </button>
+              <select
+                className="pw-gdoc-select"
+                aria-label="Zoom"
+                value={zoom}
+                onChange={(e) => setZoom(Number(e.target.value))}
+              >
+                {[50, 75, 90, 100, 125, 150, 200].map((z) => (
+                  <option key={z} value={z}>{z}%</option>
+                ))}
+              </select>
+            </div>
+
+            <span className="pw-gdoc-sep" />
+
+            <div className="pw-gdoc-pill-group">
+              <button
+                type="button"
+                className={`pw-gdoc-tool ${activeCellStyle.numFmt === "currency" ? "active" : ""}`}
+                title="Format as currency ($)"
+                onClick={() =>
+                  updateCellStyle({
+                    numFmt: activeCellStyle.numFmt === "currency" ? undefined : "currency",
+                  })
+                }
+              >
+                <span style={{ fontWeight: 700, fontSize: 13 }}>$</span>
+              </button>
+              <button
+                type="button"
+                className={`pw-gdoc-tool ${activeCellStyle.numFmt === "percent" ? "active" : ""}`}
+                title="Format as percent (%)"
+                onClick={() =>
+                  updateCellStyle({
+                    numFmt: activeCellStyle.numFmt === "percent" ? undefined : "percent",
+                  })
+                }
+              >
+                <span style={{ fontWeight: 700, fontSize: 13 }}>%</span>
+              </button>
+              <button
+                type="button"
+                className="pw-gdoc-tool"
+                title="Decrease decimal places"
+                onClick={() =>
+                  updateCellStyle({
+                    decimals: Math.max(0, (activeCellStyle.decimals ?? 2) - 1),
+                  })
+                }
+              >
+                <span style={{ fontSize: 11, fontWeight: 700 }}>.0←</span>
+              </button>
+              <button
+                type="button"
+                className="pw-gdoc-tool"
+                title="Increase decimal places"
+                onClick={() =>
+                  updateCellStyle({
+                    decimals: Math.min(6, (activeCellStyle.decimals ?? 1) + 1),
+                  })
+                }
+              >
+                <span style={{ fontSize: 11, fontWeight: 700 }}>.00→</span>
               </button>
             </div>
 
@@ -676,7 +775,20 @@ export default function XlsxSheetsEditor({
               >
                 <AlignRight size={15} />
               </button>
-              <button type="button" className="pw-gdoc-tool" title="Clear cell formatting" onClick={clearCellFormatting}>
+              <button
+                type="button"
+                className={`pw-gdoc-tool ${activeCellStyle.border ? "active" : ""}`}
+                title="Toggle cell borders"
+                onClick={() => updateCellStyle({ border: !activeCellStyle.border })}
+              >
+                <Table size={14} />
+              </button>
+              <button
+                type="button"
+                className="pw-gdoc-tool"
+                title="Clear cell formatting"
+                onClick={clearCellFormatting}
+              >
                 <Eraser size={15} />
               </button>
             </div>
@@ -763,14 +875,22 @@ export default function XlsxSheetsEditor({
 
       {/* Grid */}
       <div className={`pw-spreadsheet-scroll pw-gsheet-grid ${freeze ? "freeze" : ""}`}>
-        <table className="pw-spreadsheet">
+        <table
+          className="pw-spreadsheet"
+          style={{
+            transform: zoom !== 100 ? `scale(${zoom / 100})` : undefined,
+            transformOrigin: "top left",
+          }}
+        >
           <thead>
             <tr>
               <th />
               {Array.from(
                 { length: Math.max(...rows.map((x) => x.length), 5) },
                 (_, i) => (
-                  <th key={i}>{String.fromCharCode(65 + i)}</th>
+                  <th key={i} style={{ minWidth: colWidth, width: colWidth }}>
+                    {String.fromCharCode(65 + i)}
+                  </th>
                 ),
               )}
             </tr>
@@ -795,13 +915,20 @@ export default function XlsxSheetsEditor({
                         key={j}
                         className={i === r && j === c ? "active" : ""}
                         style={{
+                          minWidth: colWidth,
+                          width: colWidth,
                           background: st.bg && st.bg !== "transparent" ? st.bg : undefined,
+                          boxShadow: st.border ? "inset 0 0 0 1.5px var(--ink)" : undefined,
                         }}
                       >
                         <input
                           aria-label={`Cell ${String.fromCharCode(65 + j)}${i + 1}`}
                           data-cell={`${i}-${j}`}
-                          value={i === r && j === c ? v : evaluateFormula(v, rows)}
+                          value={
+                            i === r && j === c
+                              ? v
+                              : formatCellDisplay(evaluateFormula(v, rows), st)
+                          }
                           style={{
                             fontWeight: st.bold ? 700 : undefined,
                             fontStyle: st.italic ? "italic" : undefined,

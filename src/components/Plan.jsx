@@ -16,6 +16,9 @@ import {
   CheckCircle2,
   RotateCcw,
   SlidersHorizontal,
+  Folder,
+  FolderOpen,
+  X,
 } from "lucide-react";
 import { useStore } from "./Store";
 import { TODAY, uid } from "../data/fixtures";
@@ -157,6 +160,8 @@ export function TaskDialog({ task, date, onClose }) {
   const [timerMinutes, setTimerMinutes] = useState(25);
   const [secondsLeft, setSecondsLeft] = useState(25 * 60);
   const [timerRunning, setTimerRunning] = useState(false);
+  const [driveFolder, setDriveFolder] = useState("");
+  const [driveSearch, setDriveSearch] = useState("");
   const set = (key, value) => setForm((v) => ({ ...v, [key]: value }));
   const preview = recurrencePreview(form);
   const projectOptions = Array.from(
@@ -481,21 +486,177 @@ export function TaskDialog({ task, date, onClose }) {
               value={form.linkedNote || ""}
               onChange={(e) => set("linkedNote", e.target.value)}
             />
-            <Field label="Attach reference files">
-              <input
-                type="file"
-                multiple
-                onChange={(e) =>
-                  set(
-                    "attachments",
-                    [...e.target.files].map((f) => f.name),
-                  )
-                }
-              />
-            </Field>
-            {form.attachments?.map((name) => (
-              <Badge key={name}>{name}</Badge>
-            ))}
+            <div className="pw-field">
+              <span>Attach reference files from App Drive</span>
+              <div className="pw-task-drive-picker">
+                <div className="pw-rag-crumbs">
+                  <button type="button" onClick={() => setDriveFolder("")}>
+                    <FolderOpen size={13} /> App Drive
+                  </button>
+                  {driveFolder
+                    .split("/")
+                    .filter(Boolean)
+                    .map((seg, idx, arr) => {
+                      const path = arr.slice(0, idx + 1).join("/");
+                      return (
+                        <span key={path}>
+                          {" / "}
+                          <button type="button" onClick={() => setDriveFolder(path)}>
+                            {seg}
+                          </button>
+                        </span>
+                      );
+                    })}
+                </div>
+                <input
+                  className="pw-rag-picker-search"
+                  placeholder="Search App Drive files…"
+                  value={driveSearch}
+                  onChange={(e) => setDriveSearch(e.target.value)}
+                />
+                <div className="pw-rag-picker-list">
+                  {(() => {
+                    const activeDriveFiles = (data.files || []).filter((f) => !f.deleted);
+                    const allDriveFolders = Array.from(
+                      new Set(
+                        [
+                          "Personal",
+                          "Projects",
+                          "Travel",
+                          ...(data.folders || []),
+                          ...activeDriveFiles.map((f) => f.folder).filter(Boolean),
+                        ].flatMap((fp) => {
+                          const parts = String(fp).split("/").filter(Boolean);
+                          return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+                        }),
+                      ),
+                    );
+                    const q = driveSearch.trim().toLowerCase();
+                    const childFolders = q
+                      ? []
+                      : allDriveFolders
+                          .filter((fp) => {
+                            if (!driveFolder) return !fp.includes("/");
+                            if (!fp.startsWith(driveFolder + "/")) return false;
+                            const rest = fp.slice(driveFolder.length + 1);
+                            return rest.length > 0 && !rest.includes("/");
+                          })
+                          .sort((a, b) => a.localeCompare(b));
+                    const folderFiles = activeDriveFiles.filter((f) => {
+                      if (q) {
+                        return `${f.name} ${f.type} ${f.folder || ""}`
+                          .toLowerCase()
+                          .includes(q);
+                      }
+                      if (!driveFolder) {
+                        return !f.folder || !allDriveFolders.includes(f.folder);
+                      }
+                      return f.folder === driveFolder;
+                    });
+                    const attachedList = form.attachments || [];
+                    const isAttached = (file) =>
+                      attachedList.some(
+                        (a) =>
+                          (typeof a === "string" && a === file.name) ||
+                          (typeof a === "object" && a?.id === file.id),
+                      );
+                    const toggleAttachment = (file) => {
+                      if (isAttached(file)) {
+                        set(
+                          "attachments",
+                          attachedList.filter(
+                            (a) =>
+                              !(
+                                (typeof a === "string" && a === file.name) ||
+                                (typeof a === "object" && a?.id === file.id)
+                              ),
+                          ),
+                        );
+                      } else {
+                        set("attachments", [
+                          ...attachedList,
+                          { id: file.id, name: file.name, type: file.type },
+                        ]);
+                      }
+                    };
+                    if (!childFolders.length && !folderFiles.length) {
+                      return (
+                        <p className="pw-rag-picker-empty">
+                          {q ? "No matching files." : "This folder is empty."}
+                        </p>
+                      );
+                    }
+                    return (
+                      <>
+                        {childFolders.map((fp) => (
+                          <button
+                            key={`folder-${fp}`}
+                            type="button"
+                            className="pw-rag-picker-item folder"
+                            onClick={() => setDriveFolder(fp)}
+                          >
+                            <Folder size={16} />
+                            <span className="pw-rag-item-copy">
+                              <strong>{fp.split("/").pop()}</strong>
+                              <small>Folder</small>
+                            </span>
+                          </button>
+                        ))}
+                        {folderFiles.map((f) => {
+                          const checked = isAttached(f);
+                          return (
+                            <button
+                              key={f.id}
+                              type="button"
+                              className={`pw-rag-picker-item ${checked ? "selected" : ""}`}
+                              onClick={() => toggleAttachment(f)}
+                            >
+                              <span className="pw-rag-check">
+                                {checked && <Check size={12} />}
+                              </span>
+                              <span className="pw-rag-item-copy">
+                                <strong>{f.name}</strong>
+                                <small>
+                                  {(f.type || "file").toUpperCase()} · {f.folder || "App Drive"}
+                                </small>
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </>
+                    );
+                  })()}
+                </div>
+                {form.attachments?.length > 0 && (
+                  <div className="pw-task-attachments-chips">
+                    {form.attachments.map((att, idx) => {
+                      const label = typeof att === "string" ? att : att.name;
+                      const key = typeof att === "string" ? `${att}-${idx}` : att.id || idx;
+                      return (
+                        <span className="pw-rag-pill" key={key}>
+                          <span className="pw-rag-pill-open">
+                            <span>{label}</span>
+                          </span>
+                          <button
+                            type="button"
+                            className="pw-rag-pill-remove"
+                            aria-label={`Remove ${label}`}
+                            onClick={() =>
+                              set(
+                                "attachments",
+                                form.attachments.filter((_, i) => i !== idx),
+                              )
+                            }
+                          >
+                            <X size={12} />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
           </Disclosure>
           <div className="pw-checklist">
             <h3>Little steps</h3>
@@ -1144,7 +1305,7 @@ function Calendar({ onTask, onNew }) {
 
 function Tasks({ onTask, onNew }) {
   const { data, add, setAssistant } = useStore();
-  const [segment, setSegment] = useState("Today");
+  const [segment, setSegment] = useState("All");
   const [search, setSearch] = useState("");
   const [priority, setPriority] = useState("All priorities");
   const [sort, setSort] = useState("Scheduled");
@@ -1162,11 +1323,11 @@ function Tasks({ onTask, onNew }) {
   tasks = tasks.filter((t) =>
     segment === "All"
       ? true
-      : segment === "Today"
+      : segment === "Overdue"
         ? t.status !== "Completed" &&
           t.status !== "Skipped" &&
           t.date &&
-          t.date <= TODAY
+          t.date < TODAY
         : segment === "Task Inbox"
           ? !t.date && t.status !== "Completed"
           : segment === "Upcoming"
@@ -1185,6 +1346,38 @@ function Tasks({ onTask, onNew }) {
       : (a.date || "9999-99-99").localeCompare(b.date || "9999-99-99") ||
         (a.time || "99").localeCompare(b.time || "99");
   });
+
+  const formatDateGroupLabel = (dateKey) => {
+    if (!dateKey || dateKey === "no-date") return "No date";
+    if (dateKey === TODAY) return "Today";
+    const tomorrowDate = new Date(TODAY + "T12:00");
+    tomorrowDate.setDate(tomorrowDate.getDate() + 1);
+    const tomorrowStr = `${tomorrowDate.getFullYear()}-${String(tomorrowDate.getMonth() + 1).padStart(2, "0")}-${String(tomorrowDate.getDate()).padStart(2, "0")}`;
+    if (dateKey === tomorrowStr) return "Tomorrow";
+    const formatted = new Date(dateKey + "T12:00").toLocaleDateString("en-US", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+    });
+    return dateKey < TODAY ? `Overdue · ${formatted}` : formatted;
+  };
+
+  const groupedByDate =
+    segment === "All"
+      ? Object.entries(
+          tasks.reduce((acc, t) => {
+            const key = t.date || "no-date";
+            if (!acc[key]) acc[key] = [];
+            acc[key].push(t);
+            return acc;
+          }, {}),
+        ).sort(([a], [b]) => {
+          if (a === "no-date") return 1;
+          if (b === "no-date") return -1;
+          return a.localeCompare(b);
+        })
+      : null;
+
   return (
     <>
       <PageTitle title="Tasks" description="Small steps, meaningful progress.">
@@ -1194,7 +1387,7 @@ function Tasks({ onTask, onNew }) {
       </PageTitle>
       <div className="pw-toolbar">
         <Segments
-          items={["All", "Today", "Task Inbox", "Upcoming", "Completed"]}
+          items={["All", "Overdue", "Task Inbox", "Upcoming", "Completed"]}
           value={segment}
           onChange={setSegment}
         />
@@ -1241,22 +1434,28 @@ function Tasks({ onTask, onNew }) {
         </div>
       </div>
       <div className="pw-section-label">
-        <span>
-          {segment === "Today"
-            ? new Date(TODAY + "T12:00")
-                .toLocaleDateString("en-US", {
-                  weekday: "long",
-                  month: "long",
-                  day: "numeric",
-                })
-                .toUpperCase()
-            : segment.toUpperCase()}
-        </span>
+        <span>{segment.toUpperCase()}</span>
         <span>{tasks.length} tasks</span>
       </div>
       <div className="pw-task-list">
         {tasks.length ? (
-          tasks.map((t) => <TaskRow key={t.id} task={t} onOpen={onTask} />)
+          groupedByDate ? (
+            groupedByDate.map(([dateKey, groupTasks]) => (
+              <div className="pw-task-date-group" key={dateKey}>
+                <div
+                  className={`pw-task-date-heading ${dateKey !== "no-date" && dateKey < TODAY ? "overdue" : ""}`}
+                >
+                  <span>{formatDateGroupLabel(dateKey)}</span>
+                  <span>{groupTasks.length}</span>
+                </div>
+                {groupTasks.map((t) => (
+                  <TaskRow key={t.id} task={t} onOpen={onTask} />
+                ))}
+              </div>
+            ))
+          ) : (
+            tasks.map((t) => <TaskRow key={t.id} task={t} onOpen={onTask} />)
+          )
         ) : (
           <Empty
             mascot="max/costumes/max_costume_tasks_01.png"
@@ -1276,7 +1475,7 @@ function Tasks({ onTask, onNew }) {
               "tasks",
               {
                 title,
-                date: segment === "Today" ? TODAY : "",
+                date: segment === "All" ? TODAY : "",
                 time: "",
                 priority: "None",
                 status: "To do",
@@ -1354,21 +1553,20 @@ function Projects() {
             />
             <div className="pw-chain">
               {project.steps.map((s, i) => {
-                const blocked = project.steps.slice(0, i).some((x) => !x.done);
+                const prevPending = project.steps.slice(0, i).some((x) => !x.done);
                 return (
                   <div
-                    className={`pw-chain-step ${blocked ? "blocked" : ""}`}
+                    className={`pw-chain-step ${!s.done && prevPending ? "pending-order" : ""}`}
                     key={i}
                   >
                     <button
                       aria-label={`${s.done ? "Reopen" : "Complete"} ${s.title}`}
                       className={`pw-chain-check ${s.done ? "checked" : ""}`}
-                      disabled={blocked}
                       onClick={() =>
                         commit(
                           s.done
-                            ? "Step reopened; dependent steps reset"
-                            : "Step completed; next eligible step activated",
+                            ? `Reopened “${s.title}”`
+                            : `Completed “${s.title}”`,
                           (d) => ({
                             ...d,
                             projects: d.projects.map((p) =>
@@ -1376,11 +1574,7 @@ function Projects() {
                                 ? {
                                     ...p,
                                     steps: p.steps.map((x, j) =>
-                                      j === i
-                                        ? { ...x, done: !s.done }
-                                        : j > i && s.done
-                                          ? { ...x, done: false }
-                                          : x,
+                                      j === i ? { ...x, done: !s.done } : x,
                                     ),
                                   }
                                 : p,
@@ -1397,13 +1591,13 @@ function Projects() {
                       <p>
                         {s.done
                           ? "Completed"
-                          : blocked
-                            ? "Blocked · waiting for previous step"
-                            : "Ready to start"}
+                          : prevPending
+                            ? "Ready (click to complete anytime)"
+                            : "Next up"}
                       </p>
                     </div>
-                    <Badge>
-                      {s.done ? "Done" : blocked ? "Blocked" : "Next up"}
+                    <Badge tone={s.done ? "teal" : ""}>
+                      {s.done ? "Done" : prevPending ? "Open" : "Next up"}
                     </Badge>
                   </div>
                 );

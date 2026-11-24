@@ -8778,12 +8778,18 @@ body {
 .pw-assistant {
   width: 400px;
   min-width: 380px;
+  height: 100%;
+  max-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--canvas);
   border-left: 1px solid var(--border);
 }
 .pw-assistant > header {
   background: var(--surface);
   padding: 14px 16px;
+  flex-shrink: 0;
 }
 .pw-assistant-identity img {
   width: 48px;
@@ -8828,8 +8834,12 @@ body {
   border-radius: 999px;
 }
 .pw-assistant-transcript {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--canvas);
-  padding: 18px 16px;
+  padding: 16px;
 }
 .pw-assistant-greeting {
   text-align: center;
@@ -8944,6 +8954,7 @@ body {
   font-weight: 700;
 }
 .pw-assistant-composer {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -8998,8 +9009,37 @@ body {
 }
 @media (max-width: 780px) {
   .pw-assistant {
-    width: 100%;
-    min-width: 0;
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    z-index: 90;
+    border-left: 0;
+  }
+  .pw-assistant-tabs.two-col {
+    flex-shrink: 0;
+    padding: 6px 12px;
+  }
+  .pw-assistant-meta {
+    flex-shrink: 0;
+    padding: 6px 12px 8px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .pw-assistant-meta > button {
+    font-size: 12px !important;
+    min-height: 32px;
+    padding: 4px 10px;
+  }
+  .pw-assistant-greeting {
+    padding: 8px 6px 10px;
+  }
+  .pw-assistant-hero-mascot {
+    width: 84px !important;
+    height: 84px !important;
   }
   .pw-chat-message {
     max-width: 92%;
@@ -11193,6 +11233,220 @@ body {
   flex: 1;
   outline: none;
   min-height: 600px;
+}
+.pw-gdoc-editable p,
+.pw-gdoc-editable div {
+  margin-bottom: var(--doc-para-after, 8px);
+}
+
+/* Spin animation for AI mode switcher & loaders */
+@keyframes pw-spin-anim {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+.pw-spin {
+  animation: pw-spin-anim 0.85s linear infinite;
+}
+
+/* Inline App Drive folder browser (Helper & Tasks) */
+.pw-rag-picker {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.pw-rag-crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.pw-rag-crumbs button {
+  border: 0;
+  background: transparent;
+  color: var(--brand);
+  font-weight: 600;
+  padding: 2px 4px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pw-rag-crumbs button:hover {
+  background: var(--brand-soft);
+}
+.pw-rag-picker-item.folder {
+  background: color-mix(in srgb, var(--brand) 6%, var(--surface));
+}
+
+/* Google Drive–style Workspace File Cards with Content Covers */
+.pw-file-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 14px;
+}
+.pw-file-row.tile {
+  display: flex !important;
+  flex-direction: column;
+  align-items: stretch !important;
+  gap: 0 !important;
+  padding: 10px !important;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  position: relative;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+.pw-file-row.tile:hover {
+  border-color: color-mix(in srgb, var(--brand) 40%, var(--border));
+  box-shadow: var(--shadow-soft);
+}
+.pw-file-tile-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  min-width: 0;
+}
+.pw-file-tile-head .pw-file-name {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+.pw-file-tile-head .pw-file-name strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pw-file-cover {
+  width: 100%;
+  height: 132px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--canvas);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  text-align: left;
+  cursor: pointer;
+  position: relative;
+}
+.pw-file-cover-text {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+.pw-file-cover-text strong {
+  display: block;
+  font-size: 12px;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+.pw-file-cover-img {
+  padding: 0;
+}
+.pw-file-cover-img img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.pw-file-cover-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10px;
+  color: var(--ink);
+}
+.pw-file-cover-table td {
+  border: 1px solid var(--border);
+  padding: 2px 4px;
+  max-width: 60px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pw-file-cover-table tr:first-child td {
+  background: var(--subtle);
+  font-weight: 700;
+}
+.pw-file-cover-media {
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--muted);
+  background: linear-gradient(135deg, var(--subtle), var(--canvas));
+}
+.pw-file-cover-media span {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+.pw-file-tile-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* Task Date Group Headers & Inline Drive Picker */
+.pw-task-date-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.pw-task-date-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 6px 4px 2px;
+  border-bottom: 1px solid var(--border);
+}
+.pw-task-date-heading.overdue {
+  color: var(--red);
+}
+.pw-task-drive-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--canvas);
+}
+.pw-task-attachments-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
 }
 .pw-gdoc-watermark {
   position: absolute;

@@ -317,7 +317,6 @@ export function Settings({ onLock, onReplay }) {
   const [clear, setClear] = useState(false);
   const [sync, setSync] = useState(false);
   const [connect, setConnect] = useState(null);
-  const [account, setAccount] = useState("");
   const [aiModal, setAiModal] = useState(false);
   const [aiForm, setAiForm] = useState({
     mode: providers.aiMode || "cloud",
@@ -759,143 +758,144 @@ export function Settings({ onLock, onReplay }) {
               )}
               <div className="pw-connected-app">
                 <div>
-                  <h3>Google Drive</h3>
-                  {data.driveAccounts?.length > 0 && (
-                    <p>{data.driveAccounts.length} connected {data.driveAccounts.length === 1 ? "account" : "accounts"}</p>
-                  )}
+                  <h3>Google Accounts (Drive &amp; Gmail)</h3>
+                  <p>
+                    {data.driveAccounts?.length > 0
+                      ? `${data.driveAccounts.length} connected ${data.driveAccounts.length === 1 ? "account" : "accounts"} · Automatically synced across Google Drive and Inbox`
+                      : "Connect one or more Google accounts here to access both Google Drive and Gmail Inbox."}
+                  </p>
                 </div>
-                {(data.driveAccounts?.length > 0 || providers.googleOAuthConfigured) && (
-                  <Button onClick={() => navigate("/workspace/google-drive")}>
-                    Manage Drive accounts
-                  </Button>
-                )}
-              </div>
-              {[
-                [
-                  "notion",
-                  "Notion",
-                  "Import selected pages as local copies",
-                  providers.notionOAuthConfigured,
-                ],
-                [
-                  "gmail1",
-                  "Gmail Account 1",
-                  "Read-only inbox access",
-                  providers.googleOAuthConfigured,
-                ],
-                [
-                  "gmail2",
-                  "Gmail Account 2",
-                  "Read-only inbox access",
-                  providers.googleOAuthConfigured,
-                ],
-                ...(settings.extraGmail || []).map((name, i) => [
-                  "gmail" + (i + 3),
-                  name,
-                  "Read-only inbox access",
-                  providers.googleOAuthConfigured,
-                ]),
-              ].map(([key, name, desc, isConfigured]) => (
-                <div className="pw-connected-app" key={key}>
-                  <div>
-                    <h3>{name}</h3>
-                    <p>{desc}</p>
-                    <Badge tone={data.connections[key] ? "teal" : ""}>
-                      {data.connections[key]
-                        ? "Connected"
-                        : isConfigured
-                          ? "Not connected"
-                          : "Unavailable"}
-                    </Badge>
-                  </div>
-                  {(data.connections[key] || isConfigured) && (
+                <div className="pw-row-wrap">
+                  {providers.googleOAuthConfigured && (
                     <Button
+                      kind="primary"
+                      icon={Plus}
                       disabled={!serverConnected || settings.offline}
                       onClick={async () => {
                         try {
-                          if (data.connections[key]) {
-                            await api.disconnectIntegration(key);
-                            commit("Connection removed", (d) => ({
-                              ...d,
-                              connections: { ...d.connections, [key]: false },
-                            }));
-                          } else if (key === "notion") {
-                            setConnect(key);
-                          } else {
-                            const res = await api.connectIntegration(key);
-                            if (!res?.data?.authUrl) {
-                              throw new Error("Google sign-in could not start. Try again.");
-                            }
-                            window.location.href = res.data.authUrl;
+                          const res = await api.connectIntegration("drive");
+                          if (!res?.data?.authUrl) {
+                            throw new Error("Google sign-in could not start. Try again.");
                           }
+                          window.location.href = res.data.authUrl;
                         } catch (err) {
                           notify(err.message);
                         }
                       }}
                     >
-                      {data.connections[key] ? "Disconnect" : "Connect"}
+                      {data.driveAccounts?.length ? "Add Google account" : "Connect Google account"}
                     </Button>
                   )}
-                  {key === "notion" && data.connections.notion && (
-                    <Button
-                      onClick={() => {
-                        const f = {
-                          id: uid(),
-                          name: "Imported Notion page",
-                          type: "note",
-                          folder: "Personal",
-                          source: "Notion import",
-                          content:
-                            "<h1>A little collection of ideas</h1><p>Imported from Notion into your personal workspace.</p>",
-                          modified: "2026-11-19",
-                        };
-                        commit(
-                          "Notion page imported",
-                          (d) => ({ ...d, files: [...d.files, f] }),
-                          "/workspace/editor/" + f.id,
-                        );
-                        navigate("/workspace/editor/" + f.id);
-                      }}
-                    >
-                      Import page
+                  {(data.driveAccounts?.length > 0 || providers.googleOAuthConfigured) && (
+                    <Button onClick={() => navigate("/workspace/google-drive")}>
+                      Open Drive
                     </Button>
                   )}
                 </div>
-              ))}
-              <form
-                className="pw-inline-add"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!account.trim()) return;
-                  const index = (settings.extraGmail || []).length + 3;
-                  commit("Mailbox slot added", (d) => ({
-                    ...d,
-                    settings: {
-                      ...d.settings,
-                      extraGmail: [
-                        ...(d.settings.extraGmail || []),
-                        account.trim(),
-                      ],
-                    },
-                    connections: {
-                      ...d.connections,
-                      ["gmail" + index]: false,
-                    },
-                  }));
-                  setAccount("");
-                }}
-              >
-                <Plus size={17} />
-                <input
-                  aria-label="Additional account label"
-                  placeholder="Add a mailbox label"
-                  value={account}
-                  onChange={(e) => setAccount(e.target.value)}
-                  required
-                  maxLength={50}
-                />
-                <Button type="submit">Add account</Button>
-              </form>
+              </div>
+              {(data.driveAccounts || []).map((acc, idx) => {
+                const displayName =
+                  acc.label && !acc.label.includes("@")
+                    ? acc.label
+                    : acc.email
+                      ? acc.email.split("@")[0]
+                      : `Google Account ${idx + 1}`;
+                return (
+                  <div className="pw-connected-app" key={acc.key || acc.email || idx}>
+                    <div>
+                      <h3>{displayName}</h3>
+                      <p>{acc.email || "Connected Google account"}</p>
+                      <Badge tone="teal">Drive &amp; Gmail connected</Badge>
+                    </div>
+                    <Button
+                      disabled={!serverConnected || settings.offline}
+                      onClick={async () => {
+                        try {
+                          await api.disconnectIntegration(acc.key);
+                          setData((current) => {
+                            const driveAccounts = (current.driveAccounts || []).filter(
+                              (a) => a.key !== acc.key,
+                            );
+                            return {
+                              ...current,
+                              driveAccounts,
+                              connections: {
+                                ...current.connections,
+                                [acc.key]: false,
+                                drive: driveAccounts.length > 0,
+                              },
+                            };
+                          });
+                          notify(`Disconnected ${displayName}`);
+                        } catch (err) {
+                          notify(err.message);
+                        }
+                      }}
+                    >
+                      Disconnect
+                    </Button>
+                  </div>
+                );
+              })}
+              <div className="pw-connected-app">
+                <div>
+                  <h3>Notion</h3>
+                  <p>Import selected pages as local copies</p>
+                  <Badge tone={data.connections.notion ? "teal" : ""}>
+                    {data.connections.notion
+                      ? "Connected"
+                      : providers.notionOAuthConfigured
+                        ? "Not connected"
+                        : "Unavailable"}
+                  </Badge>
+                </div>
+                {(data.connections.notion || providers.notionOAuthConfigured) && (
+                  <Button
+                    disabled={!serverConnected || settings.offline}
+                    onClick={async () => {
+                      try {
+                        if (data.connections.notion) {
+                          await api.disconnectIntegration("notion");
+                          commit("Connection removed", (d) => ({
+                            ...d,
+                            connections: { ...d.connections, notion: false },
+                          }));
+                        } else {
+                          setConnect("notion");
+                        }
+                      } catch (err) {
+                        notify(err.message);
+                      }
+                    }}
+                  >
+                    {data.connections.notion ? "Disconnect" : "Connect"}
+                  </Button>
+                )}
+                {data.connections.notion && (
+                  <Button
+                    onClick={() => {
+                      const f = {
+                        id: uid(),
+                        name: "Imported Notion page",
+                        type: "note",
+                        folder: "Personal",
+                        source: "Notion import",
+                        content:
+                          "<h1>A little collection of ideas</h1><p>Imported from Notion into your personal workspace.</p>",
+                        modified: "2026-11-19",
+                      };
+                      commit(
+                        "Notion page imported",
+                        (d) => ({ ...d, files: [...d.files, f] }),
+                        "/workspace/editor/" + f.id,
+                      );
+                      navigate("/workspace/editor/" + f.id);
+                    }}
+                  >
+                    Import page
+                  </Button>
+                )}
+              </div>
             </>
           ) : section === "Notifications & Vibration" ? (
             <>

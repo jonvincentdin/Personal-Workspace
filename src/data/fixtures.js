@@ -11,7 +11,6 @@ export const navigation = {
     "Achievements",
   ],
   workspace: [
-    "All Documents",
     "App Drive",
     "Google Drive",
     "Trash",
@@ -26,8 +25,6 @@ export const navigation = {
   ],
   inbox: [
     "All Inboxes",
-    "Gmail Account 1",
-    "Gmail Account 2",
     "Unread",
     "Attachments",
   ],

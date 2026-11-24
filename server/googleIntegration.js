@@ -19,11 +19,13 @@ export function reloadEnv() {
     ? dotenv.parse(fs.readFileSync(serverEnvPath, "utf8"))
     : {};
 
+  const prevAiMode = process.env.AI_MODE;
   const allKeys = new Set([
     ...Object.keys(rootParsed),
     ...Object.keys(serverParsed),
   ]);
   for (const key of allKeys) {
+    if (key === "AI_MODE" && prevAiMode) continue;
     const serverVal = (serverParsed[key] ?? "").trim();
     const rootVal = (rootParsed[key] ?? "").trim();
     const chosen = serverVal !== "" ? serverVal : rootVal;
@@ -756,19 +758,13 @@ export function createGoogleAuthUrl({ userId, accountKey, sessionId, reconnectAc
     throw new Error("Google sign-in is unavailable on this deployment.");
   }
   const isDrive = accountKey === "drive";
-  const scopes = isDrive
-    ? [
-        "openid",
-        "email",
-        "profile",
-        "https://www.googleapis.com/auth/drive.readonly",
-      ]
-    : [
-        "openid",
-        "email",
-        "profile",
-        "https://www.googleapis.com/auth/gmail.readonly",
-      ];
+  const scopes = [
+    "openid",
+    "email",
+    "profile",
+    "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/gmail.readonly",
+  ];
 
   const payload = Buffer.from(JSON.stringify({
     userId,
@@ -947,13 +943,18 @@ function extractBodyAndAttachments(payload) {
 
 export async function fetchGmailMessagesForUser(userId) {
   const connRes = await query(
-    "SELECT account_key, account_email FROM connected_accounts WHERE user_id = $1 AND provider = 'gmail' AND status = 'connected'",
+    "SELECT account_key, account_email, account_label FROM connected_accounts WHERE user_id = $1 AND provider IN ('google_drive', 'gmail') AND status = 'connected' ORDER BY updated_at ASC",
     [userId],
   );
   const messages = [];
+  const seenEmails = new Set();
 
-  for (const row of connRes.rows) {
-    const accountNum = Number(row.account_key.replace("gmail", "")) || 1;
+  for (let idx = 0; idx < connRes.rows.length; idx++) {
+    const row = connRes.rows[idx];
+    const emailKey = (row.account_email || row.account_key || "").toLowerCase();
+    if (emailKey && seenEmails.has(emailKey)) continue;
+    if (emailKey) seenEmails.add(emailKey);
+    const accountNum = Number(String(row.account_key).replace(/\D+/g, "")) || idx + 1;
     const auth = await getValidAccessToken(userId, row.account_key);
     if (!auth?.accessToken) continue;
 
@@ -1002,6 +1003,8 @@ export async function fetchGmailMessagesForUser(userId) {
         messages.push({
           id: `${row.account_key}-${d.id}`,
           account: accountNum,
+          accountKey: row.account_key,
+          accountLabel: row.account_label || (row.account_email ? row.account_email.split("@")[0] : `Account ${accountNum}`),
           accountEmail: row.account_email || auth.email,
           sender,
           initial: (sender[0] || "M").toUpperCase(),

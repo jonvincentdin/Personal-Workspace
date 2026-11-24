@@ -72,6 +72,9 @@ const HIGHLIGHT_COLORS = [
 const FONT_FAMILIES = [
   { label: "DM Sans", value: '"DM Sans", sans-serif' },
   { label: "Plus Jakarta", value: '"Plus Jakarta Sans", sans-serif' },
+  { label: "Inter", value: '"Inter", sans-serif' },
+  { label: "Manrope", value: '"Manrope", sans-serif' },
+  { label: "IBM Plex Sans", value: '"IBM Plex Sans", sans-serif' },
   { label: "Arial", value: "Arial, sans-serif" },
   { label: "Georgia", value: "Georgia, serif" },
   { label: "Times New Roman", value: '"Times New Roman", serif' },
@@ -185,6 +188,7 @@ export default function DocxDocsEditor({
   const [fontFamily, setFontFamily] = useState(annotations.fontFamily || FONT_FAMILIES[0].value);
   const [fontSize, setFontSize] = useState(annotations.fontSize || 11);
   const [lineSpacing, setLineSpacing] = useState(annotations.lineSpacing || "1.5");
+  const [paraAfter, setParaAfter] = useState(annotations.paraAfter ?? 8);
   const [orientation, setOrientation] = useState(annotations.orientation || "Portrait");
   const [pageSize, setPageSize] = useState(annotations.pageSize || "A4");
   const [margins, setMargins] = useState(annotations.margins || "Normal");
@@ -257,6 +261,7 @@ export default function DocxDocsEditor({
       fontFamily,
       fontSize,
       lineSpacing,
+      paraAfter,
       orientation,
       pageSize,
       margins,
@@ -857,6 +862,44 @@ export default function DocxDocsEditor({
               <button type="button" className="pw-gdoc-tool" title="Align right" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => execCmd("justifyRight")}>
                 <AlignRight size={15} />
               </button>
+              <select
+                className="pw-gdoc-select"
+                aria-label="Line height"
+                title="Line height"
+                disabled={readOnly}
+                value={lineSpacing}
+                onChange={(e) => {
+                  setLineSpacing(e.target.value);
+                  syncMeta({ lineSpacing: e.target.value });
+                }}
+              >
+                {[
+                  ["1.0", "1.0×"],
+                  ["1.15", "1.15×"],
+                  ["1.5", "1.5×"],
+                  ["1.75", "1.75×"],
+                  ["2.0", "2.0×"],
+                  ["2.5", "2.5×"],
+                ].map(([val, lbl]) => (
+                  <option key={val} value={val}>LH {lbl}</option>
+                ))}
+              </select>
+              <select
+                className="pw-gdoc-select"
+                aria-label="Space after paragraph"
+                title="Space after paragraph"
+                disabled={readOnly}
+                value={paraAfter}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setParaAfter(next);
+                  syncMeta({ paraAfter: next });
+                }}
+              >
+                {[0, 4, 8, 12, 16, 24].map((px) => (
+                  <option key={px} value={px}>After {px}px</option>
+                ))}
+              </select>
               <button type="button" className="pw-gdoc-tool" title="Decrease indent (Shift+Tab)" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => handleTabIndent(true)}>
                 <IndentDecrease size={15} />
               </button>
@@ -1056,6 +1099,7 @@ export default function DocxDocsEditor({
               style={{
                 padding: pageless ? "28px 32px" : marginPad,
                 lineHeight: lineSpacing,
+                "--doc-para-after": `${paraAfter}px`,
                 fontFamily,
                 fontSize: `${fontSize}pt`,
                 transform: zoom !== 100 ? `scale(${zoom / 100})` : undefined,
