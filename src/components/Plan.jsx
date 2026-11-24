@@ -1347,7 +1347,7 @@ function Tasks({ onTask, onNew }) {
         (a.time || "99").localeCompare(b.time || "99");
   });
 
-  const formatDateGroupLabel = (dateKey) => {
+  const formatDateGroupLabel = (dateKey, groupTasks = []) => {
     if (!dateKey || dateKey === "no-date") return "No date";
     if (dateKey === TODAY) return "Today";
     const tomorrowDate = new Date(TODAY + "T12:00");
@@ -1359,7 +1359,10 @@ function Tasks({ onTask, onNew }) {
       month: "short",
       day: "numeric",
     });
-    return dateKey < TODAY ? `Overdue · ${formatted}` : formatted;
+    const hasOpen = groupTasks.some(
+      (t) => t.status !== "Completed" && t.status !== "Skipped",
+    );
+    return dateKey < TODAY && hasOpen ? `Overdue · ${formatted}` : formatted;
   };
 
   const groupedByDate =
@@ -1372,8 +1375,15 @@ function Tasks({ onTask, onNew }) {
             return acc;
           }, {}),
         ).sort(([a], [b]) => {
-          if (a === "no-date") return 1;
-          if (b === "no-date") return -1;
+          const rank = (k) => {
+            if (k === "no-date") return 1;
+            if (k < TODAY) return 2; // Overdue / past dates below everything
+            return 0; // Today & upcoming first
+          };
+          const ra = rank(a);
+          const rb = rank(b);
+          if (ra !== rb) return ra - rb;
+          if (ra === 2) return b.localeCompare(a); // Most recent overdue first
           return a.localeCompare(b);
         })
       : null;
@@ -1440,19 +1450,27 @@ function Tasks({ onTask, onNew }) {
       <div className="pw-task-list">
         {tasks.length ? (
           groupedByDate ? (
-            groupedByDate.map(([dateKey, groupTasks]) => (
-              <div className="pw-task-date-group" key={dateKey}>
-                <div
-                  className={`pw-task-date-heading ${dateKey !== "no-date" && dateKey < TODAY ? "overdue" : ""}`}
-                >
-                  <span>{formatDateGroupLabel(dateKey)}</span>
-                  <span>{groupTasks.length}</span>
+            groupedByDate.map(([dateKey, groupTasks]) => {
+              const isOverdueGroup =
+                dateKey !== "no-date" &&
+                dateKey < TODAY &&
+                groupTasks.some(
+                  (t) => t.status !== "Completed" && t.status !== "Skipped",
+                );
+              return (
+                <div className="pw-task-date-group" key={dateKey}>
+                  <div
+                    className={`pw-task-date-heading ${isOverdueGroup ? "overdue" : ""}`}
+                  >
+                    <span>{formatDateGroupLabel(dateKey, groupTasks)}</span>
+                    <span>{groupTasks.length}</span>
+                  </div>
+                  {groupTasks.map((t) => (
+                    <TaskRow key={t.id} task={t} onOpen={onTask} />
+                  ))}
                 </div>
-                {groupTasks.map((t) => (
-                  <TaskRow key={t.id} task={t} onOpen={onTask} />
-                ))}
-              </div>
-            ))
+              );
+            })
           ) : (
             tasks.map((t) => <TaskRow key={t.id} task={t} onOpen={onTask} />)
           )
