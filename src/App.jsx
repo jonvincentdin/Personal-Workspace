@@ -98,6 +98,34 @@ class ErrorBoundary extends Component {
   }
 }
 
+const SESSION_KEY = "pw_pin_session_expires_at";
+const SESSION_DURATION_MS = 15 * 60 * 1000;
+
+function hasValidPinSession() {
+  try {
+    const expiresAt = Number(localStorage.getItem(SESSION_KEY) || 0);
+    return Number.isFinite(expiresAt) && expiresAt > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function startPinSession() {
+  try {
+    localStorage.setItem(SESSION_KEY, String(Date.now() + SESSION_DURATION_MS));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearPinSession() {
+  try {
+    localStorage.removeItem(SESSION_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function getPinResetTokenFromUrl() {
   const searchParams = new URLSearchParams(window.location.search);
   const fromSearch = searchParams.get("pin_reset_token");
@@ -140,9 +168,13 @@ function Application() {
   const [reminderQueue, setReminderQueue] = useState([]);
   const startupPrompted = useRef(false);
   const [resetToken, setResetToken] = useState(getPinResetTokenFromUrl);
-  const [stage, setStage] = useState(() =>
-    getPinResetTokenFromUrl() ? "pin-reset" : "splash",
-  );
+  const [stage, setStage] = useState(() => {
+    if (getPinResetTokenFromUrl()) return "pin-reset";
+    if (hasValidPinSession()) return "app";
+    clearPinSession();
+    return "splash";
+  });
+  const resumedSession = useRef(stage === "app");
   const pin = useRef(null);
   const [primaryCollapsed, setPrimaryCollapsed] = useState(
     () => data.settings?.collapseSidebarOnStart !== false,
@@ -270,6 +302,33 @@ function Application() {
     return () => window.removeEventListener("beforeunload", warn);
   }, [drafts]);
   useEffect(() => {
+    if (resumedSession.current) {
+      resumedSession.current = false;
+      fetchServerWorkspace();
+    }
+  }, [fetchServerWorkspace]);
+  useEffect(() => {
+    if (stage !== "app") return;
+    const checkSession = () => {
+      if (!hasValidPinSession()) {
+        clearPinSession();
+        setStage(pin.current || pinConfigured ? "pin-unlock" : "pin-setup");
+        setAssistant(null);
+        setVault(false);
+        setSearch(false);
+        setNotifications(false);
+      }
+    };
+    const interval = setInterval(checkSession, 15000);
+    window.addEventListener("focus", checkSession);
+    document.addEventListener("visibilitychange", checkSession);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", checkSession);
+      document.removeEventListener("visibilitychange", checkSession);
+    };
+  }, [stage, setAssistant, pinConfigured]);
+  useEffect(() => {
     if (
       stage !== "app" ||
       !data.settings.autoLock ||
@@ -281,6 +340,7 @@ function Application() {
     const reset = () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
+        clearPinSession();
         setStage(pin.current || pinConfigured ? "pin-unlock" : "pin-setup");
         setAssistant(null);
         setVault(false);
@@ -319,6 +379,7 @@ function Application() {
       const cleanUrl = `${window.location.pathname}#/plan/calendar`;
       window.history.replaceState({}, "", cleanUrl);
     }
+    startPinSession();
     setPrimaryCollapsed(data.settings?.collapseSidebarOnStart !== false);
     setContextCollapsed(false);
     setStage("app");
@@ -326,6 +387,7 @@ function Application() {
     fetchServerWorkspace();
   }
   function lock(which) {
+    clearPinSession();
     setAssistant(null);
     setVault(false);
     setSearch(false);
