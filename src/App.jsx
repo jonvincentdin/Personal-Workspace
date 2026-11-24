@@ -207,11 +207,23 @@ function Application() {
                 : acc.email
                   ? acc.email.split("@")[0]
                   : `Google Account ${idx + 1}`;
+            const initials = displayName
+              .split(/\s+/)
+              .filter(Boolean)
+              .map((w) => w[0])
+              .slice(0, 2)
+              .join("")
+              .toUpperCase() || "G";
             return {
               label: displayName,
               to: `/inbox/account-${encodeURIComponent(acc.key)}`,
               slugKey: `account-${acc.key}`,
               icon: "All Inboxes",
+              avatar: {
+                initials,
+                picture: acc.picture || "",
+                index: idx + 1,
+              },
             };
           }),
           { label: "Unread", to: route("inbox", "Unread"), slugKey: "unread", icon: "Unread" },
@@ -555,7 +567,20 @@ function Application() {
             <nav aria-label={`${active} views`}>
               {viewEntries.map((v) => (
                 <NavLink key={v.to} to={v.to}>
-                  <Icon name={v.icon} />
+                  {v.avatar ? (
+                    <span
+                      className={`pw-subtab-avatar account-${v.avatar.index}`}
+                      aria-hidden="true"
+                    >
+                      {v.avatar.picture ? (
+                        <img src={v.avatar.picture} alt="" referrerPolicy="no-referrer" />
+                      ) : (
+                        v.avatar.initials
+                      )}
+                    </span>
+                  ) : (
+                    <Icon name={v.icon} />
+                  )}
                   <span>{v.label}</span>
                   {v.label === "Tasks" && (
                     <small>
