@@ -208,6 +208,23 @@ describe("Google OAuth deployment configuration", () => {
   });
 });
 
+it("reports that Vercel manages AI credentials when a hosted save is attempted", async () => {
+  vi.stubEnv("VERCEL", "1");
+  try {
+    const handler = createApp().router.stack
+      .find(({ route }) => route?.path === "/api/v1/integrations/ai/config")
+      .route.stack.at(-1).handle;
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+    await handler({ body: { apiKey: "test-key" } }, res);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      error: expect.objectContaining({ code: "AI_HOST_CONFIGURATION_REQUIRED" }),
+    }));
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("copies nested and empty folders, preserves text and subtitles, and keeps large video linked", async () => {
   const root = { id: "rootFolder", name: "Reports", type: "folder" };
   const empty = { id: "empty", name: "Empty", type: "folder" };

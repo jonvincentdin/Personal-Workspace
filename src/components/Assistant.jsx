@@ -389,6 +389,17 @@ export default function Assistant() {
           : null
   );
   const aiAvailable = serverConnected && !data.settings.offline && aiEngine;
+  const aiLabel = data.settings.offline
+    ? "Offline helper"
+    : !serverConnected
+      ? "AI disconnected"
+      : !aiEngine
+        ? "AI not configured"
+        : aiEngine === "kosmos"
+          ? "Local AI"
+          : "Cloud AI";
+  const canSwitchAi =
+    aiAvailable && providers?.kosmosConfigured && providers?.cloudAiConfigured;
   const [messages, setMessages] = useState([]);
   const [proposal, setProposal] = useState(null);
   const [thinking, setThinking] = useState(false);
@@ -1487,12 +1498,12 @@ export default function Assistant() {
         </button>
         <button
           type="button"
-          disabled={!aiAvailable || thinking || !providers?.kosmosConfigured || !providers?.cloudAiConfigured}
-          title="Switch between Cloud AI and your local Kosmos AI"
+          disabled={!canSwitchAi || thinking}
+          title={canSwitchAi ? "Switch between Cloud AI and Kosmos" : undefined}
           onClick={() => setPreferredAiEngine(aiEngine === "kosmos" ? "cloud" : "kosmos")}
         >
-          {!aiAvailable ? "Built-in helper" : aiEngine === "kosmos" ? "Local AI" : "Cloud AI"}{" "}
-          <RefreshCw size={13} />
+          {aiLabel}
+          {canSwitchAi && <RefreshCw size={13} />}
         </button>
       </div>
       <div className="pw-assistant-transcript">

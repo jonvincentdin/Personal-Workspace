@@ -414,6 +414,16 @@ export function Settings({ onLock, onReplay }) {
     }
   }
 
+  async function changeAiMode(mode) {
+    try {
+      const { data: result } = await api.saveAiConfig({ mode });
+      setProviders(result.providers);
+      notify(mode === "cloud" ? "Cloud AI selected." : "Kosmos selected.");
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
   return (
     <>
       <PageTitle
@@ -1044,39 +1054,31 @@ export function Settings({ onLock, onReplay }) {
                 <div>
                   <strong>Active AI Engine (Max & Badi)</strong>
                   <p>
-                    {providers.aiMode === "kosmos"
+                    {providers.aiManagedByHost
+                      ? "Set the default engine in Vercel. You can switch between configured engines in the helper."
+                      : providers.aiMode === "kosmos" && providers.kosmosConfigured
                       ? `Kosmos (Local AI) active · ${providers.kosmosModel || "kosmos"} at ${providers.kosmosBaseUrl || "http://localhost:11434"}`
                       : providers.cloudAiConfigured
                         ? `Cloud AI active · ${(providers.aiCloudProvider || providers.aiProvider || "gemini").toUpperCase()} (${providers.aiCloudModel || providers.aiModel || "gemini-3.5-flash"})`
                         : "Select Cloud AI or your local Kosmos AI to power both Max and Badi"}
                   </p>
                 </div>
-                <div className="pw-row-wrap">
+                {!providers.aiManagedByHost && <div className="pw-row-wrap">
                   <Button
                     kind={providers.aiMode !== "kosmos" ? "primary" : ""}
-                    onClick={async () => {
-                      const res = await api
-                        .saveAiConfig({ mode: "cloud" })
-                        .catch(() => null);
-                      if (res?.data?.providers) setProviders(res.data.providers);
-                      notify("Switched Max & Badi to Cloud AI API.");
-                    }}
+                    disabled={!providers.cloudAiConfigured}
+                    onClick={() => changeAiMode("cloud")}
                   >
                     Use Cloud AI
                   </Button>
                   <Button
                     kind={providers.aiMode === "kosmos" ? "primary" : ""}
-                    onClick={async () => {
-                      const res = await api
-                        .saveAiConfig({ mode: "kosmos" })
-                        .catch(() => null);
-                      if (res?.data?.providers) setProviders(res.data.providers);
-                      notify("Switched Max & Badi to Kosmos (Local AI).");
-                    }}
+                    disabled={!providers.kosmosConfigured}
+                    onClick={() => changeAiMode("kosmos")}
                   >
                     Use Kosmos (Local AI)
                   </Button>
-                </div>
+                </div>}
               </div>
               <div className="pw-setting-row">
                 <div>
@@ -1086,11 +1088,13 @@ export function Settings({ onLock, onReplay }) {
                     {providers.cloudAiConfigured
                       ? `${providers.aiCloudProvider || "gemini"} (${providers.aiCloudModel || "gemini-3.5-flash"})`
                       : "Not configured"}{" "}
-                    · Local Kosmos: <code>{providers.kosmosBaseUrl || "http://localhost:11434"}</code> (
-                    <code>{providers.kosmosModel || "kosmos"}</code>)
+                    · Kosmos: {providers.kosmosConfigured ? providers.kosmosModel : "Not configured"}
                   </p>
+                  {providers.aiManagedByHost && (
+                    <p>Set the AI environment variables in Vercel and redeploy. Kosmos needs an endpoint the deployed app can reach.</p>
+                  )}
                 </div>
-                <Button
+                {!providers.aiManagedByHost && <Button
                   onClick={() => {
                     setAiForm((prev) => ({
                       ...prev,
@@ -1119,7 +1123,7 @@ export function Settings({ onLock, onReplay }) {
                   }}
                 >
                   Configure Cloud AI & Kosmos
-                </Button>
+                </Button>}
               </div>
               <Toggle
                 label="Quiet mode"
@@ -1127,9 +1131,9 @@ export function Settings({ onLock, onReplay }) {
                 onChange={(v) => profile("quiet", v)}
               />
               <div className="pw-notice">
-                {providers.aiConfigured
-                  ? `Shared AI API active (${providers.aiProvider} · ${providers.aiModel}) · Every proposed action still requires your review and confirmation before writing to Neon.`
-                  : "Deterministic fallback active · Add your shared AI_API_KEY to enable live AI reasoning for both Max and Badi."}
+                {providers.cloudAiConfigured || providers.kosmosConfigured
+                  ? "AI is configured. Review and confirm each proposed workspace change before saving."
+                  : "The built-in helper is available until this server has a configured AI provider."}
               </div>
               <Field label="Companion display name">
                 <input
@@ -1407,8 +1411,8 @@ export function Settings({ onLock, onReplay }) {
                 if (res?.data?.providers) setProviders(res.data.providers);
                 notify(
                   aiForm.mode === "kosmos"
-                    ? "Kosmos (Local AI) configuration saved and activated for Max & Badi!"
-                    : "Cloud AI & Kosmos configuration saved for Max & Badi!",
+                    ? "Kosmos configuration saved."
+                    : "Cloud AI configuration saved.",
                 );
                 setAiModal(false);
               } catch (err) {

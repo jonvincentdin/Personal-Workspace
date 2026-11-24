@@ -216,6 +216,7 @@ export function getProviderConfigStatus() {
     smtpConfigured: resend.configured,
     resendConfigured: resend.configured,
     aiConfigured: ai.configured,
+    aiManagedByHost: Boolean(process.env.VERCEL),
     aiMode: ai.mode,
     aiProvider: ai.provider,
     aiCloudProvider: ai.cloudProvider,

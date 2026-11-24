@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { generateCompanionResponse } from "../server/googleIntegration.js";
+import { generateCompanionResponse, getAiConfig } from "../server/googleIntegration.js";
 
 vi.mock("node:fs", () => ({
   default: { existsSync: () => false },
@@ -14,6 +14,7 @@ const request = {
 
 describe("Helper AI engine selection", () => {
   beforeEach(() => {
+    vi.stubEnv("VERCEL", "");
     vi.stubEnv("AI_MODE", "kosmos");
     vi.stubEnv("AI_PROVIDER", "gemini");
     vi.stubEnv("AI_MODEL", "gemini-3.1-flash-lite");
@@ -70,5 +71,13 @@ describe("Helper AI engine selection", () => {
     await expect(generateCompanionResponse({ ...request, engine: "kosmos" }))
       .resolves.toMatchObject({ provider: "kosmos", model: "test-kosmos", reply: "Hello locally" });
     expect(fetch.mock.calls[0][0]).toBe("http://localhost:11434/v1/chat/completions");
+  });
+
+  it("keeps cloud AI available when Vercel cannot reach the local Kosmos URL", () => {
+    vi.stubEnv("VERCEL", "1");
+    expect(getAiConfig()).toMatchObject({ cloudConfigured: true, kosmosConfigured: false });
+
+    vi.stubEnv("KOSMOS_BASE_URL", "https://kosmos.example.test");
+    expect(getAiConfig()).toMatchObject({ cloudConfigured: true, kosmosConfigured: true });
   });
 });

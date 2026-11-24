@@ -102,6 +102,12 @@ local API. `AI_MODE` sets the default. When both engines are configured, use
 the switch in the helper to select the engine for your messages.
 [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing)
 
+On Vercel, configure these variables in the project's Production environment
+and redeploy. Keep the AI key in a server-only Secret variable. A Kosmos URL
+on localhost works with a local backend. The hosted backend needs a Kosmos
+endpoint that it can reach.
+[Vercel environment variables](https://vercel.com/docs/environment-variables)
+
 The video editor reads embedded text subtitles in MKV and WebM files and plays
 DTS, AC-3, and E-AC-3 audio in the browser. The source must allow HTTP byte range
 requests for streamed media. The **Subtitles** menu above the player lets you

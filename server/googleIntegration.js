@@ -133,9 +133,18 @@ export function getAiConfig() {
     "gemini-3.5-flash"
   ).trim();
   const cloudConfigured = Boolean(apiKey && !apiKey.includes("<"));
+  const kosmosUrl = URL.canParse(kosmosBaseUrl) ? new URL(kosmosBaseUrl) : null;
+  const kosmosOnVercelLoopback = Boolean(
+    process.env.VERCEL &&
+    kosmosUrl &&
+    (["localhost", "[::1]", "0.0.0.0"].includes(kosmosUrl.hostname) ||
+      kosmosUrl.hostname.startsWith("127.")),
+  );
   const kosmosConfigured = Boolean(
     (configuredKosmosUrl || mode === "kosmos" || localProvider) &&
-      !kosmosBaseUrl.includes("<"),
+      kosmosUrl &&
+      ["https:", "http:"].includes(kosmosUrl.protocol) &&
+      !kosmosOnVercelLoopback,
   );
   const configured = mode === "kosmos" ? kosmosConfigured : cloudConfigured;
 
@@ -167,8 +176,9 @@ export function saveAiCredentialsToEnv({
   kosmosApiKey,
 }) {
   const upsertEnvFile = (filePath) => {
-    if (!fs.existsSync(filePath)) return;
-    let content = fs.readFileSync(filePath, "utf8");
+    let content = fs.existsSync(filePath)
+      ? fs.readFileSync(filePath, "utf8")
+      : "";
     const setKey = (key, val) => {
       if (val === undefined) return;
       const regex = new RegExp(`^${key}=.*$`, "m");

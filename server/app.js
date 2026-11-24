@@ -2580,6 +2580,14 @@ export function createApp() {
 
   // Save shared AI API configuration (Cloud AI + Local Kosmos AI) for both Max & Badi
   app.post("/api/v1/integrations/ai/config", requireAuth, async (req, res) => {
+    if (process.env.VERCEL) {
+      return sendError(
+        res,
+        409,
+        "AI_HOST_CONFIGURATION_REQUIRED",
+        "Set AI credentials in the Vercel project environment and redeploy to apply them.",
+      );
+    }
     try {
       const {
         mode,
@@ -2604,7 +2612,6 @@ export function createApp() {
       });
       return res.json({
         data: {
-          configured: true,
           providers: getProviderConfigStatus(),
         },
       });
