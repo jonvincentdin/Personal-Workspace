@@ -3719,13 +3719,22 @@ function buildWorkspaceTableQuery(text, ctx) {
               resultEntityId = p.taskId;
               await evaluateAchievements(client, req.userId);
             }
-          } else if (p.type === "task_update" && p.taskId) {
-            const prev = await client.query(
-              "SELECT * FROM tasks WHERE id = $1 AND user_id = $2",
-              [p.taskId, req.userId],
-            );
+          } else if (p.type === "task_update") {
+            let prev = p.taskId
+              ? await client.query(
+                  "SELECT * FROM tasks WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+                  [p.taskId, req.userId],
+                )
+              : { rowCount: 0, rows: [] };
+            if (!prev.rowCount && (p.originalTitle || p.title)) {
+              prev = await client.query(
+                "SELECT * FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND LOWER(title) LIKE LOWER($2) ORDER BY updated_at DESC LIMIT 1",
+                [req.userId, `%${String(p.originalTitle || p.title).trim()}%`],
+              );
+            }
             if (prev.rowCount) {
               const existing = prev.rows[0];
+              const targetTaskId = existing.id;
               previousState = {
                 title: existing.title,
                 scheduled_date: existing.scheduled_date,
@@ -3765,7 +3774,7 @@ function buildWorkspaceTableQuery(text, ctx) {
                      updated_at = NOW()
                  WHERE id = $1 AND user_id = $2`,
                 [
-                  p.taskId,
+                  targetTaskId,
                   req.userId,
                   (p.title || existing.title).trim(),
                   p.date !== undefined ? p.date : existing.scheduled_date,
@@ -3788,7 +3797,7 @@ function buildWorkspaceTableQuery(text, ctx) {
                 ],
               );
               resultEntityType = "task.update";
-              resultEntityId = p.taskId;
+              resultEntityId = targetTaskId;
               if (nextStatus === "Completed") {
                 await evaluateAchievements(client, req.userId);
               }

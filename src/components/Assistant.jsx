@@ -1136,7 +1136,20 @@ export default function Assistant() {
     if (p.id && serverConnected && !data.settings.offline) {
       setConfirming(true);
       try {
-        const res = await api.confirmAssistantAction(p.id, p);
+        const confirmPayload = { ...p };
+        delete confirmPayload._sourceImages;
+        delete confirmPayload._sourceDocs;
+        if (confirmPayload.type === "task_update" && !confirmPayload.taskId) {
+          const fallbackTask =
+            data.tasks.find(
+              (t) =>
+                !t.archived &&
+                t.title.toLowerCase() ===
+                  String(confirmPayload.originalTitle || confirmPayload.title || "").toLowerCase(),
+            ) || data.tasks.find((t) => !t.archived);
+          if (fallbackTask) confirmPayload.taskId = fallbackTask.id;
+        }
+        const res = await api.confirmAssistantAction(p.id, confirmPayload);
         if (res.data?.workspace) {
           if (savedImageFiles.length > 0) {
             commit(
