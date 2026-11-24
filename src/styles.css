@@ -8058,13 +8058,10 @@ body {
 
   /* Assistant composer mobile fix */
   .pw-assistant-composer {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    align-items: end;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
     gap: 8px;
-  }
-  .pw-assistant-composer > small {
-    grid-column: 1 / -1;
   }
   .pw-assistant-composer > .pw-icon-btn {
     position: static;
@@ -9049,6 +9046,17 @@ body {
   }
   .pw-root .pw-assistant-composer textarea {
     font-size: 16px !important;
+  }
+  .pw-assistant-composer {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    width: 100%;
+    padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
+  }
+  .pw-composer-box {
+    width: 100%;
+    box-sizing: border-box;
   }
   .pw-composer-actions .pw-icon-btn {
     width: 44px;

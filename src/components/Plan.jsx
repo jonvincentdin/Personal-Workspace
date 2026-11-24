@@ -1655,6 +1655,26 @@ function Projects() {
               >
                 Duplicate chain
               </Button>
+              <Button
+                kind="danger"
+                icon={Trash2}
+                onClick={() => {
+                  const remaining = data.projects.filter(
+                    (p) => p.id !== project.id,
+                  );
+                  commit(
+                    `Deleted project “${project.title}”`,
+                    (d) => ({
+                      ...d,
+                      projects: d.projects.filter((p) => p.id !== project.id),
+                    }),
+                    "/plan/projects",
+                  );
+                  setSelected(remaining[0]?.id || "");
+                }}
+              >
+                Delete project
+              </Button>
             </div>
             <Disclosure title="Dependency rules">
               <p>
