@@ -215,7 +215,9 @@ async function callKosmosLocalAi({
   systemPrompt,
   text,
   image,
+  images = [],
 }) {
+  const allImages = images?.length ? images : image ? [image] : [];
   const cleanBase = (baseUrl || "http://localhost:11434").replace(/\/+$/, "");
   const headers = { "Content-Type": "application/json" };
   if (apiKey) {
@@ -223,10 +225,12 @@ async function callKosmosLocalAi({
     headers["x-api-key"] = apiKey;
   }
 
-  const userContentOpenAi = image?.dataUrl
+  const userContentOpenAi = allImages.some((i) => i?.dataUrl)
     ? [
         { type: "text", text },
-        { type: "image_url", image_url: { url: image.dataUrl } },
+        ...allImages
+          .filter((i) => i?.dataUrl)
+          .map((i) => ({ type: "image_url", image_url: { url: i.dataUrl } })),
       ]
     : text;
 
@@ -235,12 +239,13 @@ async function callKosmosLocalAi({
     { role: "user", content: userContentOpenAi },
   ];
 
+  const base64List = allImages.map((i) => i?.base64).filter(Boolean);
   const ollamaMessages = [
     { role: "system", content: systemPrompt },
     {
       role: "user",
       content: text,
-      ...(image?.base64 ? { images: [image.base64] } : {}),
+      ...(base64List.length ? { images: base64List } : {}),
     },
   ];
 
@@ -374,7 +379,9 @@ export async function generateCompanionResponse({
   ragContext = "",
   engine,
   image = null,
+  images = [],
 }) {
+  const allImages = images?.length ? images : image ? [image] : [];
   const cfg = getAiConfig();
   const activeMode =
     engine === "kosmos" || engine === "local"
@@ -469,6 +476,7 @@ export async function generateCompanionResponse({
       systemPrompt,
       text,
       image,
+      images: allImages,
     });
     cfg.provider = "kosmos";
     cfg.model = cfg.kosmosModel || "kosmos";
@@ -484,13 +492,15 @@ export async function generateCompanionResponse({
       ]),
     );
     const userParts = [{ text }];
-    if (image?.base64 && image?.mimeType) {
-      userParts.push({
-        inlineData: {
-          mimeType: image.mimeType,
-          data: image.base64,
-        },
-      });
+    for (const imgItem of allImages) {
+      if (imgItem?.base64 && imgItem?.mimeType) {
+        userParts.push({
+          inlineData: {
+            mimeType: imgItem.mimeType,
+            data: imgItem.base64,
+          },
+        });
+      }
     }
     let lastError = null;
     for (const candidateModel of candidateModels) {
@@ -536,20 +546,19 @@ export async function generateCompanionResponse({
     }
   } else if (cfg.provider === "anthropic") {
     const endpoint = cfg.baseUrl || "https://api.anthropic.com/v1/messages";
-    const anthropicContent =
-      image?.base64 && image?.mimeType
-        ? [
-            {
-              type: "image",
-              source: {
-                type: "base64",
-                media_type: image.mimeType,
-                data: image.base64,
-              },
-            },
-            { type: "text", text },
-          ]
-        : text;
+    const anthropicImages = allImages
+      .filter((i) => i?.base64 && i?.mimeType)
+      .map((i) => ({
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: i.mimeType,
+          data: i.base64,
+        },
+      }));
+    const anthropicContent = anthropicImages.length
+      ? [...anthropicImages, { type: "text", text }]
+      : text;
     const res = await fetch(endpoint, {
       method: "POST",
       headers: {
@@ -604,10 +613,12 @@ export async function generateCompanionResponse({
     const endpoint = base.endsWith("/chat/completions")
       ? base
       : `${base}/chat/completions`;
-    const openAiUserContent = image?.dataUrl
+    const openAiUserContent = allImages.some((i) => i?.dataUrl)
       ? [
           { type: "text", text },
-          { type: "image_url", image_url: { url: image.dataUrl } },
+          ...allImages
+            .filter((i) => i?.dataUrl)
+            .map((i) => ({ type: "image_url", image_url: { url: i.dataUrl } })),
         ]
       : text;
     const res = await fetch(endpoint, {
@@ -763,6 +774,7 @@ export function createGoogleAuthUrl({ userId, accountKey, sessionId, reconnectAc
     "email",
     "profile",
     "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/drive.file",
     "https://www.googleapis.com/auth/gmail.readonly",
   ];
 
@@ -939,6 +951,35 @@ function extractBodyAndAttachments(payload) {
   };
   walk(payload.parts || []);
   return { body, attachment };
+}
+
+export async function fetchAndCacheGooglePicture(userId, accountKey) {
+  try {
+    const auth = await getValidAccessToken(userId, accountKey);
+    if (!auth?.accessToken) return "";
+    const res = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+      headers: { Authorization: `Bearer ${auth.accessToken}` },
+    });
+    if (!res.ok) return "";
+    const profile = await res.json();
+    const picture = typeof profile?.picture === "string" ? profile.picture : "";
+    if (!picture) return "";
+    const rowRes = await query(
+      "SELECT token_encrypted FROM connected_accounts WHERE user_id = $1 AND account_key = $2 AND status = 'connected'",
+      [userId, accountKey],
+    );
+    if (rowRes.rowCount && rowRes.rows[0].token_encrypted) {
+      const payload = JSON.parse(decryptVaultValue(rowRes.rows[0].token_encrypted));
+      const updated = { ...payload, picture };
+      await query(
+        "UPDATE connected_accounts SET token_encrypted = $3, updated_at = NOW() WHERE user_id = $1 AND account_key = $2",
+        [userId, accountKey, encryptVaultValue(JSON.stringify(updated))],
+      );
+    }
+    return picture;
+  } catch {
+    return "";
+  }
 }
 
 export async function fetchGmailMessagesForUser(userId) {
@@ -1138,6 +1179,99 @@ export async function openGoogleDrive(userId, accountKey) {
       return res;
     },
   };
+}
+
+export async function exportFileToGoogleDrive(userId, accountKey, file) {
+  const auth = await getDriveAccessToken(userId, accountKey);
+  if (!auth?.accessToken) {
+    const err = new Error("Google Drive is not connected.");
+    err.code = "DRIVE_NOT_CONNECTED";
+    err.status = 403;
+    throw err;
+  }
+
+  const rawName = String(file?.name || "Untitled").trim() || "Untitled";
+  const fileType = String(file?.type || "txt").toLowerCase();
+  let uploadName = rawName;
+  let sourceMime = "text/plain; charset=UTF-8";
+  let driveMime = undefined;
+  let bodyContent = String(file?.content || "");
+
+  if (fileType === "docx" || fileType === "note") {
+    sourceMime = "text/html; charset=UTF-8";
+    driveMime = "application/vnd.google-apps.document";
+    bodyContent = `<!doctype html><html><head><meta charset="utf-8"><title>${rawName.replace(/[<>&]/g, "")}</title></head><body>${bodyContent}</body></html>`;
+  } else if (fileType === "xlsx") {
+    sourceMime = "text/csv; charset=UTF-8";
+    driveMime = "application/vnd.google-apps.spreadsheet";
+    try {
+      const parsed = JSON.parse(bodyContent);
+      const rows = Array.isArray(parsed)
+        ? parsed
+        : parsed?.sheets?.[parsed.activeSheet || Object.keys(parsed.sheets || {})[0]] || [];
+      bodyContent = rows
+        .map((r) =>
+          (Array.isArray(r) ? r : [r])
+            .map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`)
+            .join(","),
+        )
+        .join("\n");
+    } catch {
+      // keep raw
+    }
+  } else if (fileType === "csv") {
+    sourceMime = "text/csv; charset=UTF-8";
+    driveMime = "application/vnd.google-apps.spreadsheet";
+  } else if (fileType === "json") {
+    uploadName = rawName.endsWith(".json") ? rawName : `${rawName}.json`;
+    sourceMime = "application/json; charset=UTF-8";
+  } else if (fileType === "md") {
+    uploadName = rawName.endsWith(".md") ? rawName : `${rawName}.md`;
+    sourceMime = "text/markdown; charset=UTF-8";
+  } else {
+    uploadName = rawName.includes(".") ? rawName : `${rawName}.${fileType}`;
+  }
+
+  const metadata = driveMime
+    ? { name: uploadName, mimeType: driveMime }
+    : { name: uploadName };
+  const boundary = `pw_export_${crypto.randomBytes(12).toString("hex")}`;
+  const multipartBody =
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: ${sourceMime}\r\n\r\n` +
+    `${bodyContent}\r\n` +
+    `--${boundary}--`;
+
+  const uploadRes = await fetch(
+    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${auth.accessToken}`,
+        "Content-Type": `multipart/related; boundary=${boundary}`,
+      },
+      body: multipartBody,
+    },
+  );
+
+  if (uploadRes.status === 401 || uploadRes.status === 403) {
+    const err = new Error(
+      "Reconnect your Google account in Settings → Connected Apps to grant Google Drive export permission.",
+    );
+    err.code = "DRIVE_WRITE_SCOPE_REQUIRED";
+    err.status = 403;
+    throw err;
+  }
+  if (!uploadRes.ok) {
+    const err = new Error("Google Drive export failed. Try again.");
+    err.code = "DRIVE_EXPORT_FAILED";
+    err.status = 502;
+    throw err;
+  }
+  return uploadRes.json();
 }
 
 export async function fetchGoogleDriveFilesForUser(userId, accountKey, { folder = "root", pageToken } = {}) {

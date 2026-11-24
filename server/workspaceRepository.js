@@ -1,10 +1,12 @@
 import crypto from "node:crypto";
 import { query, withTransaction } from "../db/pool.js";
 import { TODAY } from "../src/data/fixtures.js";
+import { decryptVaultValue } from "./crypto.js";
 import {
   getGoogleConfig,
   getResendConfig,
   getAiConfig,
+  fetchAndCacheGooglePicture,
 } from "./googleIntegration.js";
 
 export function mapTaskRow(r) {
@@ -383,14 +385,39 @@ export async function getWorkspaceState(userId) {
       connections[row.account_key] = true;
     }
   }
-  const driveAccounts = connRes.rows
-    .filter((row) => row.provider === "google_drive" && row.status === "connected")
-    .map((row) => ({
-      key: row.account_key,
-      label: row.account_label,
-      email: row.account_email,
-    }))
-    .sort((a, b) => (a.email || "").localeCompare(b.email || "") || a.key.localeCompare(b.key));
+  const driveRows = connRes.rows.filter(
+    (row) => row.provider === "google_drive" && row.status === "connected",
+  );
+  const driveAccounts = (
+    await Promise.all(
+      driveRows.map(async (row) => {
+        let picture = "";
+        if (row.token_encrypted) {
+          try {
+            const payload = JSON.parse(decryptVaultValue(row.token_encrypted));
+            picture = typeof payload?.picture === "string" ? payload.picture : "";
+          } catch {
+            picture = "";
+          }
+        }
+        if (!picture && row.token_encrypted) {
+          picture = await fetchAndCacheGooglePicture(userId, row.account_key).catch(
+            () => "",
+          );
+        }
+        return {
+          key: row.account_key,
+          label: row.account_label,
+          email: row.account_email,
+          picture,
+        };
+      }),
+    )
+  ).sort(
+    (a, b) =>
+      (a.email || "").localeCompare(b.email || "") ||
+      a.key.localeCompare(b.key),
+  );
   connections.drive = driveAccounts.length > 0;
 
   return {

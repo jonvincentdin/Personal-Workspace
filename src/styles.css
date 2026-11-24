@@ -11510,6 +11510,29 @@ body {
   object-fit: cover;
   display: block;
 }
+.pw-drive-crumb.drag-over {
+  background: var(--brand-soft);
+  color: var(--brand);
+  outline: 1.5px dashed var(--brand);
+}
+.pw-attach-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 112px;
+  overflow-y: auto;
+}
+.pw-chat-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.pw-chat-images .pw-chat-image {
+  max-width: calc(50% - 3px);
+  max-height: 140px;
+  object-fit: cover;
+}
 .pw-gdoc-watermark {
   position: absolute;
   inset: 0;

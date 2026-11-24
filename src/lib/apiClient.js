@@ -109,6 +109,7 @@ export const api = {
     return apiRequest(`/drive/files?${params}`);
   },
   copyDriveItem: (body) => apiRequest("/drive/import", { method: "POST", body }),
+  exportToDrive: (body) => apiRequest("/drive/export", { method: "POST", body }),
   uploadFile: (payload) =>
     apiRequest("/files", { method: "POST", body: payload }),
   uploadFileStream: (file, meta = {}, onProgress) =>

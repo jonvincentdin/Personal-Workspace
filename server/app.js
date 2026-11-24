@@ -42,6 +42,7 @@ import {
   sendPinResetEmail,
   fetchGmailMessagesForUser,
   fetchGoogleDriveFilesForUser,
+  exportFileToGoogleDrive,
   streamGoogleDriveFile,
 } from "./googleIntegration.js";
 import { copyGoogleDriveItem } from "./driveImport.js";
@@ -2903,36 +2904,45 @@ function buildWorkspaceTableQuery(text, ctx) {
           documentDrafts[k] = v.slice(0, 40000);
         }
       }
-      let image = null;
-      if (rawImage && typeof rawImage === "object") {
-        const dataUrl = String(rawImage.dataUrl || "");
-        const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(
-          dataUrl,
-        );
-        if (match) {
-          image = {
+      const parseRawImage = (rawImg) => {
+        if (!rawImg || typeof rawImg !== "object") return null;
+        const dataUrl = String(rawImg.dataUrl || "");
+        const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(dataUrl);
+        if (match && match[2].length < 12_000_000) {
+          return {
             mimeType: match[1],
             base64: match[2],
             dataUrl,
-            name: String(rawImage.name || "image"),
-          };
-        } else if (rawImage.base64 && rawImage.mimeType) {
-          image = {
-            mimeType: String(rawImage.mimeType),
-            base64: String(rawImage.base64),
-            dataUrl: `data:${rawImage.mimeType};base64,${rawImage.base64}`,
-            name: String(rawImage.name || "image"),
+            name: String(rawImg.name || "image"),
           };
         }
-      }
+        if (rawImg.base64 && rawImg.mimeType && String(rawImg.base64).length < 12_000_000) {
+          return {
+            mimeType: String(rawImg.mimeType),
+            base64: String(rawImg.base64),
+            dataUrl: `data:${rawImg.mimeType};base64,${rawImg.base64}`,
+            name: String(rawImg.name || "image"),
+          };
+        }
+        return null;
+      };
+      const rawImagesList = Array.isArray(req.body?.images)
+        ? req.body.images.slice(0, 6)
+        : rawImage
+          ? [rawImage]
+          : [];
+      const images = rawImagesList.map(parseRawImage).filter(Boolean);
+      const image = images[0] || null;
 
       const text =
         rawText ||
-        (image
-          ? "Please analyze this image and describe what you see."
-          : documentIds.length
-            ? "Summarize and explain the key points in the attached documents."
-            : "");
+        (images.length > 1
+          ? `Please analyze these ${images.length} images and describe what you see.`
+          : image
+            ? "Please analyze this image and describe what you see."
+            : documentIds.length
+              ? "Summarize and explain the key points in the attached documents."
+              : "");
       const companion = req.body?.companion === "badi" ? "badi" : "max";
       const requestedEngine = req.body?.engine;
       if (!text && !image) {
@@ -3038,6 +3048,7 @@ function buildWorkspaceTableQuery(text, ctx) {
             ragContext: ragResult.contextBlock,
             engine: requestedEngine,
             image,
+            images,
           });
 
           if (aiResult) {
@@ -4076,7 +4087,12 @@ function buildWorkspaceTableQuery(text, ctx) {
           profile.name || stateData.accountKey,
           profile.email || "",
           stateData.scopes,
-          encryptVaultValue(JSON.stringify(drive?.tokens || tokens)),
+          encryptVaultValue(
+            JSON.stringify({
+              ...(drive?.tokens || tokens),
+              picture: profile.picture || "",
+            }),
+          ),
           expiresAt,
         ],
       );
@@ -4141,6 +4157,28 @@ function buildWorkspaceTableQuery(text, ctx) {
         res, err.status || (err.code === "DRIVE_NOT_CONNECTED" ? 403 : 502),
         err.code?.startsWith("DRIVE_") ? err.code : "DRIVE_IMPORT_FAILED",
         err.code?.startsWith("DRIVE_") ? err.message : "The Drive item could not be copied. Try again.",
+      );
+    }
+  });
+
+  app.post("/api/v1/drive/export", requireAuth, async (req, res) => {
+    const { account, files } = req.body || {};
+    if (!isDriveAccountKey(account) || !Array.isArray(files) || !files.length || files.length > 25) {
+      return sendError(res, 400, "INVALID_DRIVE_EXPORT", "Select a Google account and at least one file to export.");
+    }
+    try {
+      const exported = [];
+      for (const file of files) {
+        const result = await exportFileToGoogleDrive(req.userId, account, file);
+        exported.push(result);
+      }
+      return res.json({ data: { exported } });
+    } catch (err) {
+      return sendError(
+        res,
+        err.status || (err.code === "DRIVE_NOT_CONNECTED" ? 403 : 502),
+        err.code?.startsWith("DRIVE_") ? err.code : "DRIVE_EXPORT_FAILED",
+        err.code?.startsWith("DRIVE_") ? err.message : "Could not export to Google Drive. Try again.",
       );
     }
   });

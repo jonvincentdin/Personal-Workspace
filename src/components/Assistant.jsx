@@ -375,7 +375,7 @@ export default function Assistant() {
   const navigate = useNavigate();
   const location = useLocation();
   const [text, setText] = useState("");
-  const [attachedImage, setAttachedImage] = useState(null);
+  const [attachedImages, setAttachedImages] = useState([]);
   const [docPickerOpen, setDocPickerOpen] = useState(false);
   const [docQuery, setDocQuery] = useState("");
   const [pickerFolder, setPickerFolder] = useState("");
@@ -453,28 +453,42 @@ export default function Assistant() {
     headerMascotPath = routeCostume;
   }
 
-  function handleImageFile(file) {
-    if (!file || !file.type.startsWith("image/")) {
-      notify("Please select an image file (PNG, JPG, WebP, or GIF).");
-      return;
+  function handleImageFiles(fileList) {
+    const incoming = [...(fileList || [])].filter(Boolean);
+    if (!incoming.length) return;
+    for (const file of incoming) {
+      if (!file.type.startsWith("image/")) {
+        notify(`${file.name || "File"}: please select an image file (PNG, JPG, WebP, or GIF).`);
+        continue;
+      }
+      if (file.size > 8 * 1024 * 1024) {
+        notify(`${file.name || "Image"}: must be under 8 MB.`);
+        continue;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result || "");
+        const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(dataUrl);
+        if (!match) return;
+        setAttachedImages((prev) => {
+          if (prev.length >= 6) {
+            notify("You can attach up to 6 images per message.");
+            return prev;
+          }
+          return [
+            ...prev,
+            {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              name: file.name || "attached-image.png",
+              mimeType: match[1],
+              base64: match[2],
+              dataUrl,
+            },
+          ];
+        });
+      };
+      reader.readAsDataURL(file);
     }
-    if (file.size > 8 * 1024 * 1024) {
-      notify("Image must be under 8 MB.");
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || "");
-      const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(dataUrl);
-      if (!match) return;
-      setAttachedImage({
-        name: file.name || "attached-image.png",
-        mimeType: match[1],
-        base64: match[2],
-        dataUrl,
-      });
-    };
-    reader.readAsDataURL(file);
   }
 
   function spectateProposal(nextProposal) {
@@ -502,14 +516,21 @@ export default function Assistant() {
   }
 
   async function request(value, imageOverride = null) {
-    const img = imageOverride || attachedImage;
+    const imgs = imageOverride
+      ? Array.isArray(imageOverride)
+        ? imageOverride
+        : [imageOverride]
+      : attachedImages;
+    const img = imgs[0] || null;
     const activeDocs = attachedDocs;
     const promptText = String(value || "").trim();
-    if ((!promptText && !img && activeDocs.length === 0) || thinking) return;
+    if ((!promptText && imgs.length === 0 && activeDocs.length === 0) || thinking) return;
     const effectivePrompt =
       promptText ||
-      (img
-        ? "Analyze this image."
+      (imgs.length > 0
+        ? imgs.length === 1
+          ? "Analyze this image."
+          : `Analyze these ${imgs.length} images.`
         : `Summarize and explain the key points in ${activeDocs.map((d) => `"${d.name}"`).join(", ")}.`);
     clearTimeout(spectateClearTimer.current);
     setDocPickerOpen(false);
@@ -520,6 +541,7 @@ export default function Assistant() {
         text: effectivePrompt,
         image: img?.dataUrl || null,
         imageName: img?.name || null,
+        images: imgs.map((i) => ({ dataUrl: i.dataUrl, name: i.name })),
         attachedDocs: activeDocs.map((d) => ({
           id: d.id,
           name: d.name,
@@ -529,7 +551,7 @@ export default function Assistant() {
       },
     ]);
     setText("");
-    setAttachedImage(null);
+    setAttachedImages([]);
     setProposal(null);
     setResult(null);
     setHasError(false);
@@ -542,8 +564,8 @@ export default function Assistant() {
     setCompanionActivity({
       dog,
       phase: "analyzing",
-      actionLabel: img
-        ? `${name} is analyzing your attached image…`
+      actionLabel: imgs.length > 0
+        ? `${name} is analyzing ${imgs.length === 1 ? "your attached image" : `${imgs.length} attached images`}…`
         : activeDocs.length > 0
           ? `${name} is reading ${activeDocs.length} attached ${activeDocs.length === 1 ? "document" : "documents"}…`
           : guessed
@@ -554,8 +576,10 @@ export default function Assistant() {
       mascotPath: `${dog}/poses/${dog}_pose_thinking_01.png`,
       steps: [
         {
-          label: img
-            ? "Reading image"
+          label: imgs.length > 0
+            ? imgs.length === 1
+              ? "Reading image"
+              : `Reading ${imgs.length} images`
             : activeDocs.length > 0
               ? `Reading ${activeDocs.length} doc${activeDocs.length === 1 ? "" : "s"}`
               : "Analyzing prompt",
@@ -580,6 +604,7 @@ export default function Assistant() {
           text: effectivePrompt,
           companion: dog,
           ...(img ? { image: img } : {}),
+          ...(imgs.length ? { images: imgs } : {}),
           ...(documentIds.length ? { documentIds } : {}),
           ...(Object.keys(documentDrafts).length ? { documentDrafts } : {}),
         });
@@ -1337,7 +1362,7 @@ export default function Assistant() {
     setProposal(null);
     setResult(null);
     setText("");
-    setAttachedImage(null);
+    setAttachedImages([]);
     setCompanionActivity(null);
     setHubTab("chat");
     notify("Conversation restarted");
@@ -1390,7 +1415,7 @@ export default function Assistant() {
             label="Restart conversation"
             onClick={restartConversation}
             disabled={
-              !messages.length && !proposal && !result && !text && !attachedImage
+              !messages.length && !proposal && !result && !text && !attachedImages.length
             }
           >
             <RotateCcw size={17} />
@@ -1591,13 +1616,24 @@ export default function Assistant() {
                     ))}
                   </div>
                 )}
-                {m.image && (
+                {m.images?.length > 0 ? (
+                  <div className="pw-chat-images">
+                    {m.images.map((im, idx) => (
+                      <img
+                        key={idx}
+                        src={im.dataUrl}
+                        alt={im.name || `Attached image ${idx + 1}`}
+                        className="pw-chat-image"
+                      />
+                    ))}
+                  </div>
+                ) : m.image ? (
                   <img
                     src={m.image}
                     alt={m.imageName || "Attached image"}
                     className="pw-chat-image"
                   />
-                )}
+                ) : null}
                 <p>{m.text}</p>
                 {m.sources?.length > 0 && (
                   <div className="pw-msg-sources">
@@ -2499,32 +2535,35 @@ export default function Assistant() {
             </div>
           </div>
         )}
-        {attachedImage && (
-          <div className="pw-attach-preview">
-            <img
-              src={attachedImage.dataUrl}
-              alt={attachedImage.name}
-            />
-            <span>{attachedImage.name}</span>
-            <IconButton
-              label="Remove attached image"
-              type="button"
-              onClick={() => setAttachedImage(null)}
-            >
-              <X size={14} />
-            </IconButton>
+        {attachedImages.length > 0 && (
+          <div className="pw-attach-list">
+            {attachedImages.map((im) => (
+              <div className="pw-attach-preview" key={im.id}>
+                <img src={im.dataUrl} alt={im.name} />
+                <span>{im.name}</span>
+                <IconButton
+                  label={`Remove ${im.name}`}
+                  type="button"
+                  onClick={() =>
+                    setAttachedImages((prev) => prev.filter((x) => x.id !== im.id))
+                  }
+                >
+                  <X size={14} />
+                </IconButton>
+              </div>
+            ))}
           </div>
         )}
         <input
           ref={fileInputRef}
           type="file"
           accept="image/*"
+          multiple
           style={{ display: "none" }}
           onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) {
+            if (e.target.files?.length) {
               setHubTab("chat");
-              handleImageFile(file);
+              handleImageFiles(e.target.files);
             }
             e.target.value = "";
           }}
@@ -2545,16 +2584,17 @@ export default function Assistant() {
             rows="2"
             onPaste={(e) => {
               const items = e.clipboardData?.items || [];
+              const pastedImages = [];
               for (const item of items) {
                 if (item.type.startsWith("image/")) {
                   const file = item.getAsFile();
-                  if (file) {
-                    e.preventDefault();
-                    setHubTab("chat");
-                    handleImageFile(file);
-                    break;
-                  }
+                  if (file) pastedImages.push(file);
                 }
+              }
+              if (pastedImages.length) {
+                e.preventDefault();
+                setHubTab("chat");
+                handleImageFiles(pastedImages);
               }
             }}
             onKeyDown={(e) => {
@@ -2590,7 +2630,7 @@ export default function Assistant() {
               label="Send message"
               type="submit"
               className="pw-send-btn"
-              disabled={(!text.trim() && !attachedImage && attachedDocs.length === 0) || thinking}
+              disabled={(!text.trim() && attachedImages.length === 0 && attachedDocs.length === 0) || thinking}
             >
               <Send size={18} />
             </IconButton>

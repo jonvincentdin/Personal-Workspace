@@ -230,17 +230,71 @@ export function NewDocument({ onClose, defaultFolder = "Personal" }) {
   );
 }
 
-function DriveFolderPath({ rootLabel, path, onOpen, children }) {
+function DriveFolderPath({ rootLabel, path, onOpen, onDropFiles, onDropFolder, children }) {
+  const [dragOverCrumb, setDragOverCrumb] = useState(null);
+  const canDrop = Boolean(onDropFiles || onDropFolder);
+  const handleDrop = (e, targetId) => {
+    if (!canDrop) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOverCrumb(null);
+    const draggedFolder = e.dataTransfer.getData("text/pw-folder-path");
+    if (draggedFolder && onDropFolder) {
+      onDropFolder(draggedFolder, targetId);
+      return;
+    }
+    const rawIds = e.dataTransfer.getData("text/pw-file-ids");
+    const singleId = e.dataTransfer.getData("text/pw-file-id");
+    let ids = [];
+    if (rawIds) {
+      try {
+        ids = JSON.parse(rawIds);
+      } catch {
+        ids = [];
+      }
+    } else if (singleId) {
+      ids = [singleId];
+    }
+    if (ids.length && onDropFiles) onDropFiles(ids, targetId);
+  };
   return (
     <nav className="pw-drive-path" aria-label="Folder path">
-      <button type="button" className="pw-drive-crumb" aria-current={!path.length ? "location" : undefined} onClick={() => onOpen("")}>
+      <button
+        type="button"
+        className={`pw-drive-crumb ${dragOverCrumb === "" ? "drag-over" : ""}`}
+        aria-current={!path.length ? "location" : undefined}
+        onClick={() => onOpen("")}
+        onDragOver={(e) => {
+          if (!canDrop) return;
+          e.preventDefault();
+          if (dragOverCrumb !== "") setDragOverCrumb("");
+        }}
+        onDragLeave={() => {
+          if (dragOverCrumb === "") setDragOverCrumb(null);
+        }}
+        onDrop={(e) => handleDrop(e, "")}
+      >
         <FolderOpen size={15} aria-hidden="true" />
         {rootLabel}
       </button>
       {path.map(({ id, name }, index) => (
         <span key={id} className="pw-drive-crumb-seg">
           <ChevronRight size={14} aria-hidden="true" />
-          <button type="button" className="pw-drive-crumb" aria-current={index === path.length - 1 ? "location" : undefined} onClick={() => onOpen(id)}>
+          <button
+            type="button"
+            className={`pw-drive-crumb ${dragOverCrumb === id ? "drag-over" : ""}`}
+            aria-current={index === path.length - 1 ? "location" : undefined}
+            onClick={() => onOpen(id)}
+            onDragOver={(e) => {
+              if (!canDrop) return;
+              e.preventDefault();
+              if (dragOverCrumb !== id) setDragOverCrumb(id);
+            }}
+            onDragLeave={() => {
+              if (dragOverCrumb === id) setDragOverCrumb(null);
+            }}
+            onDrop={(e) => handleDrop(e, id)}
+          >
             {name}
           </button>
         </span>
@@ -718,6 +772,12 @@ export default function Workspace() {
   const [cloudVideoError, setCloudVideoError] = useState("");
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [moveModal, setMoveModal] = useState(false);
+  const [moveTarget, setMoveTarget] = useState("");
+  const [exportDriveFiles, setExportDriveFiles] = useState(null);
+  const [exportAccount, setExportAccount] = useState("");
+  const [exportingDrive, setExportingDrive] = useState(false);
+  const [exportDriveError, setExportDriveError] = useState("");
   const input = useRef(null);
   const activeFilterCount =
     (type !== "All types" ? 1 : 0) +
@@ -989,15 +1049,106 @@ export default function Workspace() {
     }
   }
 
-  function moveFileToFolder(fileId, targetFolderPath) {
-    const file = data.files.find((f) => f.id === fileId);
-    if (!file || file.folder === targetFolderPath) return;
-    update(
-      "files",
-      fileId,
-      { folder: targetFolderPath },
-      `Moved “${file.name}” to ${targetFolderPath.split("/").pop()}`,
+  function moveFilesToFolder(fileIds, targetFolderPath) {
+    const idSet = new Set(Array.isArray(fileIds) ? fileIds : [fileIds]);
+    const movable = data.files.filter(
+      (f) => idSet.has(f.id) && (f.folder || "") !== (targetFolderPath || ""),
     );
+    if (!movable.length) return;
+    const destLabel = targetFolderPath ? targetFolderPath.split("/").pop() : "App Drive";
+    commit(
+      movable.length === 1
+        ? `Moved “${movable[0].name}” to ${destLabel}`
+        : `Moved ${movable.length} files to ${destLabel}`,
+      (d) => ({
+        ...d,
+        files: d.files.map((f) =>
+          idSet.has(f.id) ? { ...f, folder: targetFolderPath } : f,
+        ),
+      }),
+    );
+    setSelected((prev) => prev.filter((id) => !idSet.has(id)));
+  }
+
+  function moveFolderToFolder(sourceFolder, targetFolder) {
+    if (!sourceFolder) return;
+    const dest = targetFolder || "";
+    if (sourceFolder === dest || dest.startsWith(sourceFolder + "/")) {
+      notify("Cannot move a folder into itself.");
+      return;
+    }
+    const leaf = sourceFolder.split("/").pop() || sourceFolder;
+    const nextPath = dest ? `${dest}/${leaf}` : leaf;
+    if (nextPath === sourceFolder) return;
+    if (allFolders.some((fp) => fp.toLowerCase() === nextPath.toLowerCase())) {
+      notify(`A folder named “${leaf}” already exists there.`);
+      return;
+    }
+    const destLabel = dest ? dest.split("/").pop() : "App Drive";
+    commit(`Moved folder “${leaf}” to ${destLabel}`, (d) => {
+      const existingFolders = Array.from(
+        new Set([...(d.folders || []), sourceFolder]),
+      );
+      return {
+        ...d,
+        folders: existingFolders.map((fp) =>
+          fp === sourceFolder
+            ? nextPath
+            : fp.startsWith(sourceFolder + "/")
+              ? nextPath + fp.slice(sourceFolder.length)
+              : fp,
+        ),
+        files: (d.files || []).map((f) =>
+          f.folder === sourceFolder
+            ? { ...f, folder: nextPath }
+            : f.folder?.startsWith(sourceFolder + "/")
+              ? { ...f, folder: nextPath + f.folder.slice(sourceFolder.length) }
+              : f,
+        ),
+      };
+    });
+    if (currentFolder === sourceFolder) {
+      setCurrentFolder(nextPath);
+    } else if (currentFolder.startsWith(sourceFolder + "/")) {
+      setCurrentFolder(nextPath + currentFolder.slice(sourceFolder.length));
+    }
+  }
+
+  function openExportToDrive(fileList) {
+    const accounts = data.driveAccounts || [];
+    setExportAccount(accounts[0]?.key || "");
+    setExportDriveError("");
+    setExportDriveFiles(fileList);
+  }
+
+  async function runExportToDrive(e) {
+    e.preventDefault();
+    if (!exportDriveFiles?.length || !exportAccount) return;
+    setExportingDrive(true);
+    setExportDriveError("");
+    try {
+      const payloadFiles = exportDriveFiles.map((f) => ({
+        name: f.name,
+        type: f.type,
+        content: drafts[f.id] ?? f.content ?? "",
+      }));
+      const res = await api.exportToDrive({
+        account: exportAccount,
+        files: payloadFiles,
+      });
+      const count = res?.data?.exported?.length || payloadFiles.length;
+      notify(
+        count === 1
+          ? `Exported “${payloadFiles[0].name}” to Google Drive`
+          : `Exported ${count} files to Google Drive`,
+      );
+      setExportDriveFiles(null);
+      setSelected([]);
+    } catch (err) {
+      setExportDriveError(err.message || "Could not export to Google Drive.");
+    } finally {
+      setExportingDrive(false);
+    }
   }
 
   async function importFiles(list) {
@@ -1402,6 +1553,8 @@ export default function Workspace() {
           rootLabel={title}
           path={breadcrumbParts.map((name, index) => ({ name, id: breadcrumbParts.slice(0, index + 1).join("/") }))}
           onOpen={setCurrentFolder}
+          onDropFiles={moveFilesToFolder}
+          onDropFolder={moveFolderToFolder}
         >
           {currentFolder && (
             <Button
@@ -1483,6 +1636,29 @@ export default function Workspace() {
               }}
             >
               Bring to Max ({selected.length})
+            </Button>
+          )}
+          {!trash && (
+            <Button
+              icon={Folder}
+              onClick={() => {
+                setMoveTarget(currentFolder || "");
+                setMoveModal(true);
+              }}
+            >
+              Move
+            </Button>
+          )}
+          {!trash && (
+            <Button
+              icon={Cloud}
+              onClick={() =>
+                openExportToDrive(
+                  data.files.filter((f) => selected.includes(f.id)),
+                )
+              }
+            >
+              Export to Drive
             </Button>
           )}
           <Button icon={Download} onClick={downloadSelection}>
@@ -1579,6 +1755,10 @@ export default function Workspace() {
                   <div
                     key={folderPath}
                     className={`pw-drive-folder-item ${grid ? "tile" : ""} ${dragOverFolder === folderPath ? "drag-over" : ""}`}
+                    draggable={!trash}
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData("text/pw-folder-path", folderPath);
+                    }}
                     onDragOver={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -1593,9 +1773,26 @@ export default function Workspace() {
                       e.preventDefault();
                       e.stopPropagation();
                       setDragOverFolder(null);
+                      const draggedFolder = e.dataTransfer.getData("text/pw-folder-path");
+                      if (draggedFolder) {
+                        moveFolderToFolder(draggedFolder, folderPath);
+                        return;
+                      }
+                      const rawIds = e.dataTransfer.getData("text/pw-file-ids");
                       const draggedId = e.dataTransfer.getData("text/pw-file-id");
+                      if (rawIds) {
+                        try {
+                          const ids = JSON.parse(rawIds);
+                          if (Array.isArray(ids) && ids.length) {
+                            moveFilesToFolder(ids, folderPath);
+                            return;
+                          }
+                        } catch {
+                          // fallback
+                        }
+                      }
                       if (draggedId) {
-                        moveFileToFolder(draggedId, folderPath);
+                        moveFilesToFolder([draggedId], folderPath);
                       }
                     }}
                   >
@@ -1665,7 +1862,9 @@ export default function Workspace() {
                       key={f.id}
                       draggable={!trash}
                       onDragStart={(e) => {
+                        const dragIds = selected.includes(f.id) ? selected : [f.id];
                         e.dataTransfer.setData("text/pw-file-id", f.id);
+                        e.dataTransfer.setData("text/pw-file-ids", JSON.stringify(dragIds));
                       }}
                     >
                       <div className="pw-file-tile-head">
@@ -1757,7 +1956,9 @@ export default function Workspace() {
                       key={f.id}
                       draggable={!trash}
                       onDragStart={(e) => {
+                        const dragIds = selected.includes(f.id) ? selected : [f.id];
                         e.dataTransfer.setData("text/pw-file-id", f.id);
+                        e.dataTransfer.setData("text/pw-file-ids", JSON.stringify(dragIds));
                       }}
                     >
                       <input
@@ -1924,6 +2125,124 @@ export default function Workspace() {
           onClose={() => setChooser(false)}
         />
       )}
+      {moveModal && (
+        <Modal
+          title={`Move ${selected.length} ${selected.length === 1 ? "file" : "files"}`}
+          onClose={() => setMoveModal(false)}
+        >
+          <form
+            className="pw-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              moveFilesToFolder(selected, moveTarget);
+              setMoveModal(false);
+            }}
+          >
+            <Select
+              label="Destination folder"
+              options={[{ value: "", label: "App Drive (Root)" }, ...allFolders]}
+              value={moveTarget}
+              onChange={(e) => setMoveTarget(e.target.value)}
+            />
+            <div className="pw-form-actions">
+              <Button type="button" onClick={() => setMoveModal(false)}>
+                Cancel
+              </Button>
+              <Button kind="primary" type="submit">
+                Move here
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {exportDriveFiles && (
+        <Modal
+          title="Export to Google Drive"
+          onClose={() => {
+            if (!exportingDrive) setExportDriveFiles(null);
+          }}
+        >
+          {!(data.driveAccounts || []).length ? (
+            <div className="pw-form">
+              <p className="pw-muted">
+                Connect a Google account in Settings → Connected Apps first to export files to Google Drive.
+              </p>
+              <div className="pw-form-actions">
+                <Button type="button" onClick={() => setExportDriveFiles(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  kind="primary"
+                  type="button"
+                  onClick={() => {
+                    setExportDriveFiles(null);
+                    navigate("/settings?section=connected-apps");
+                  }}
+                >
+                  Open Connected Apps
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <form className="pw-form" onSubmit={runExportToDrive}>
+              <p className="pw-muted">
+                Export{" "}
+                <strong>
+                  {exportDriveFiles.length === 1
+                    ? exportDriveFiles[0].name
+                    : `${exportDriveFiles.length} selected files`}
+                </strong>{" "}
+                directly to your Google Drive. Notes/DOCX export as Google Docs; spreadsheets export as Google Sheets.
+              </p>
+              <Select
+                label="Google account"
+                options={(data.driveAccounts || []).map((acc, idx) => ({
+                  value: acc.key,
+                  label:
+                    acc.label && !acc.label.includes("@")
+                      ? `${acc.label} (${acc.email || ""})`
+                      : acc.email || `Google Account ${idx + 1}`,
+                }))}
+                value={exportAccount}
+                onChange={(e) => setExportAccount(e.target.value)}
+              />
+              {exportDriveError && (
+                <div className="pw-error-banner" role="alert">
+                  {exportDriveError}
+                </div>
+              )}
+              <div className="pw-form-actions">
+                <Button
+                  type="button"
+                  disabled={exportingDrive}
+                  onClick={() => setExportDriveFiles(null)}
+                >
+                  Cancel
+                </Button>
+                {exportDriveError.includes("Settings") && (
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      setExportDriveFiles(null);
+                      navigate("/settings?section=connected-apps");
+                    }}
+                  >
+                    Reconnect in Settings
+                  </Button>
+                )}
+                <Button
+                  kind="primary"
+                  type="submit"
+                  icon={Cloud}
+                  disabled={exportingDrive || !serverConnected || data.settings.offline}
+                >
+                  {exportingDrive ? "Exporting…" : "Export to Drive"}
+                </Button>
+              </div>
+            </form>
+          )}
+        </Modal>
+      )}
       {folderAction && (
         <Modal title="Folder options" onClose={() => setFolderAction(null)}>
           <form className="pw-form" onSubmit={handleRenameFolder}>
@@ -1946,6 +2265,25 @@ export default function Workspace() {
                 }}
               >
                 Open folder
+              </Button>
+              <Button
+                type="button"
+                icon={Cloud}
+                onClick={() => {
+                  const folderItems = activeFiles.filter(
+                    (f) =>
+                      f.folder === folderAction ||
+                      f.folder?.startsWith(folderAction + "/"),
+                  );
+                  setFolderAction(null);
+                  if (!folderItems.length) {
+                    notify("This folder has no files to export.");
+                    return;
+                  }
+                  openExportToDrive(folderItems);
+                }}
+              >
+                Export folder to Drive
               </Button>
               <Button
                 type="button"
@@ -2077,6 +2415,17 @@ export default function Workspace() {
                 }}
               >
                 Copy
+              </Button>
+              <Button
+                type="button"
+                icon={Cloud}
+                onClick={() => {
+                  const target = action;
+                  setAction(null);
+                  openExportToDrive([target]);
+                }}
+              >
+                Export to Drive
               </Button>
               <Button
                 type="button"
