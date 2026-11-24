@@ -3028,12 +3028,15 @@ function buildWorkspaceTableQuery(text, ctx) {
         measurements: measurementsRes.rows,
       };
 
-      const ragResult = retrieveDocumentContext({
-        query: text,
-        files: filesRes.rows,
-        pinnedDocIds: documentIds,
-        documentDrafts,
-      });
+      const ragResult =
+        images.length > 0 && !documentIds.length
+          ? { contextBlock: "", sources: [], matches: [] }
+          : retrieveDocumentContext({
+              query: text,
+              files: filesRes.rows,
+              pinnedDocIds: documentIds,
+              documentDrafts,
+            });
 
       const directTableQuery = buildWorkspaceTableQuery(text, wsContext);
 
@@ -3170,6 +3173,61 @@ function buildWorkspaceTableQuery(text, ctx) {
               intent = "task.complete";
               payload = {
                 type: "task_complete",
+                taskId: matchedTask?.id || p.taskId || "",
+                title: matchedTask?.title || p.title || "Selected task",
+              };
+            } else if (p.type === "task_update") {
+              const matchedTask =
+                tasksRes.rows.find((t) => t.id === p.taskId) ||
+                tasksRes.rows.find(
+                  (t) =>
+                    (p.matchTitle || p.title) &&
+                    t.title
+                      .toLowerCase()
+                      .includes(String(p.matchTitle || p.title).toLowerCase()),
+                ) ||
+                tasksRes.rows[0];
+              intent = "task.update";
+              payload = {
+                type: "task_update",
+                taskId: matchedTask?.id || p.taskId || "",
+                originalTitle: matchedTask?.title || p.matchTitle || p.title || "",
+                title: p.title || matchedTask?.title || "Updated task",
+                date: p.date !== undefined ? p.date : matchedTask?.scheduled_date || TODAY,
+                time: p.time !== undefined ? p.time : matchedTask?.scheduled_time || "",
+                duration: Number(p.duration || matchedTask?.duration_minutes || 30),
+                repeat: p.repeat || matchedTask?.repeat_rule || "Never",
+                reminder: p.reminder || matchedTask?.reminder || "None",
+                priority: ["None", "Low", "Medium", "High", "Urgent"].includes(p.priority)
+                  ? p.priority
+                  : matchedTask?.priority || "Medium",
+                status: ["To do", "In progress", "Blocked", "Completed", "Skipped"].includes(p.status)
+                  ? p.status
+                  : matchedTask?.status || "To do",
+                project: p.project || "Personal",
+                notes: p.notes !== undefined ? p.notes : "",
+                checklist: Array.isArray(p.checklist)
+                  ? p.checklist
+                      .filter(Boolean)
+                      .map((item) =>
+                        typeof item === "string"
+                          ? { title: item, done: false }
+                          : { title: String(item.title || "Step"), done: Boolean(item.done) },
+                      )
+                  : undefined,
+              };
+            } else if (p.type === "task_delete") {
+              const matchedTask =
+                tasksRes.rows.find((t) => t.id === p.taskId) ||
+                tasksRes.rows.find(
+                  (t) =>
+                    p.title &&
+                    t.title.toLowerCase().includes(p.title.toLowerCase()),
+                ) ||
+                tasksRes.rows[0];
+              intent = "task.delete";
+              payload = {
+                type: "task_delete",
                 taskId: matchedTask?.id || p.taskId || "",
                 title: matchedTask?.title || p.title || "Selected task",
               };
@@ -3582,8 +3640,8 @@ function buildWorkspaceTableQuery(text, ctx) {
               await client.query(
                 `INSERT INTO tasks (
                   id, user_id, project_name, title, notes, status, priority,
-                  scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder
-                ) VALUES ($1,$2,$3,$4,$5,'To do',$6,$7,$8,$9,$10,$11)
+                  scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder, checklist, attachments
+                ) VALUES ($1,$2,$3,$4,$5,'To do',$6,$7,$8,$9,$10,$11,$12,$13)
                 ON CONFLICT (id) DO NOTHING`,
                 [
                   taskId,
@@ -3597,6 +3655,16 @@ function buildWorkspaceTableQuery(text, ctx) {
                   Number(p.duration || 45),
                   p.repeat || "Weekdays",
                   p.reminder || "10 minutes before",
+                  JSON.stringify(
+                    Array.isArray(p.checklist)
+                      ? p.checklist.map((s) =>
+                          typeof s === "string"
+                            ? { title: s, done: false }
+                            : { title: String(s?.title || "Step"), done: Boolean(s?.done) },
+                        )
+                      : [],
+                  ),
+                  JSON.stringify(Array.isArray(p.attachments) ? p.attachments : []),
                 ],
               );
               resultEntityType = "task.create";
@@ -3610,8 +3678,8 @@ function buildWorkspaceTableQuery(text, ctx) {
               await client.query(
                 `INSERT INTO tasks (
                   id, user_id, project_name, title, notes, status, priority,
-                  scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder
-                ) VALUES ($1,$2,$3,$4,'Created from companion batch proposal.','To do',$5,$6,$7,$8,'Never','10 minutes before')`,
+                  scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder, attachments
+                ) VALUES ($1,$2,$3,$4,'Created from companion batch proposal.','To do',$5,$6,$7,$8,'Never','10 minutes before',$9)`,
                 [
                   taskId,
                   req.userId,
@@ -3621,6 +3689,13 @@ function buildWorkspaceTableQuery(text, ctx) {
                   item.date || TODAY,
                   item.time || "19:00",
                   Number(item.duration || 45),
+                  JSON.stringify(
+                    Array.isArray(item.attachments)
+                      ? item.attachments
+                      : Array.isArray(p.attachments)
+                        ? p.attachments
+                        : [],
+                  ),
                 ],
               );
               createdIds.push(taskId);
@@ -3643,6 +3718,95 @@ function buildWorkspaceTableQuery(text, ctx) {
               resultEntityType = "task.complete";
               resultEntityId = p.taskId;
               await evaluateAchievements(client, req.userId);
+            }
+          } else if (p.type === "task_update" && p.taskId) {
+            const prev = await client.query(
+              "SELECT * FROM tasks WHERE id = $1 AND user_id = $2",
+              [p.taskId, req.userId],
+            );
+            if (prev.rowCount) {
+              const existing = prev.rows[0];
+              previousState = {
+                title: existing.title,
+                scheduled_date: existing.scheduled_date,
+                scheduled_time: existing.scheduled_time,
+                duration_minutes: existing.duration_minutes,
+                repeat_rule: existing.repeat_rule,
+                reminder: existing.reminder,
+                priority: existing.priority,
+                status: existing.status,
+                project_name: existing.project_name,
+                notes: existing.notes,
+              };
+              const nextStatus = p.status || existing.status;
+              const mergedAttachments = Array.isArray(p.attachments) && p.attachments.length
+                ? [
+                    ...(Array.isArray(existing.attachments) ? existing.attachments : []),
+                    ...p.attachments,
+                  ]
+                : Array.isArray(existing.attachments)
+                  ? existing.attachments
+                  : [];
+              await client.query(
+                `UPDATE tasks
+                 SET title = $3,
+                     scheduled_date = $4,
+                     scheduled_time = $5,
+                     duration_minutes = $6,
+                     priority = $7,
+                     status = $8,
+                     project_name = $9,
+                     notes = $10,
+                     repeat_rule = $11,
+                     reminder = $12,
+                     checklist = $13,
+                     attachments = $14,
+                     completed_at = CASE WHEN $8 = 'Completed' THEN COALESCE(completed_at, NOW()) ELSE completed_at END,
+                     updated_at = NOW()
+                 WHERE id = $1 AND user_id = $2`,
+                [
+                  p.taskId,
+                  req.userId,
+                  (p.title || existing.title).trim(),
+                  p.date !== undefined ? p.date : existing.scheduled_date,
+                  p.time !== undefined ? p.time : existing.scheduled_time,
+                  Number(p.duration || existing.duration_minutes || 30),
+                  p.priority || existing.priority || "Medium",
+                  nextStatus,
+                  p.project || existing.project_name || "Personal",
+                  p.notes !== undefined ? p.notes : existing.notes || "",
+                  p.repeat || existing.repeat_rule || "Never",
+                  p.reminder || existing.reminder || "None",
+                  JSON.stringify(
+                    Array.isArray(p.checklist)
+                      ? p.checklist
+                      : Array.isArray(existing.checklist)
+                        ? existing.checklist
+                        : [],
+                  ),
+                  JSON.stringify(mergedAttachments),
+                ],
+              );
+              resultEntityType = "task.update";
+              resultEntityId = p.taskId;
+              if (nextStatus === "Completed") {
+                await evaluateAchievements(client, req.userId);
+              }
+            }
+          } else if (p.type === "task_delete" && p.taskId) {
+            const prev = await client.query(
+              "SELECT id, title FROM tasks WHERE id = $1 AND user_id = $2",
+              [p.taskId, req.userId],
+            );
+            if (prev.rowCount) {
+              previousState = { deleted: false };
+              await client.query(
+                `UPDATE tasks SET deleted_at = NOW(), updated_at = NOW()
+                 WHERE id = $1 AND user_id = $2`,
+                [p.taskId, req.userId],
+              );
+              resultEntityType = "task.delete";
+              resultEntityId = p.taskId;
             }
           } else if (p.type === "project") {
             const projectId = crypto.randomUUID();
@@ -3869,6 +4033,11 @@ function buildWorkspaceTableQuery(text, ctx) {
           if (prop.result_entity_type === "task.create") {
             await client.query(
               "DELETE FROM tasks WHERE id = $1 AND user_id = $2",
+              [prop.result_entity_id, req.userId],
+            );
+          } else if (prop.result_entity_type === "task.delete") {
+            await client.query(
+              "UPDATE tasks SET deleted_at = NULL, updated_at = NOW() WHERE id = $1 AND user_id = $2",
               [prop.result_entity_id, req.userId],
             );
           } else if (

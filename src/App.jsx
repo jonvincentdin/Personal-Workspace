@@ -617,7 +617,9 @@ function Application() {
               </p>
             </div>
           </aside>
-          <div className="pw-work-area">
+          <div
+            className={`pw-work-area ${companionActivity ? `spectating phase-${companionActivity.phase}` : ""}`}
+          >
             <header className="pw-global-header">
               <div className="pw-breadcrumb">
                 {contextCollapsed && (
@@ -769,10 +771,7 @@ function Application() {
               </nav>
             )}
             <div className="pw-body-and-assistant">
-              <main
-                className={`pw-main ${companionActivity ? `spectating phase-${companionActivity.phase}` : ""}`}
-                id="pw-main"
-              >
+              <main className="pw-main" id="pw-main">
                 <a className="pw-skip" href="#pw-content">
                   Skip to content
                 </a>
@@ -782,42 +781,19 @@ function Application() {
                     role="status"
                     aria-live="polite"
                   >
-                    <div className="pw-spectator-left">
-                      <Mascot
-                        path={companionActivity.mascotPath}
-                        alt={companionActivity.dog === "badi" ? "Badi" : "Max"}
-                        className="pw-spectator-avatar"
-                      />
-                      <div className="pw-spectator-meta">
-                        <div className="pw-spectator-badge-row">
-                          <span className="pw-spectator-live-dot" />
-                          <strong>
-                            {companionActivity.phase === "done"
-                              ? `${companionActivity.dog === "badi" ? "Badi" : "Max"} finished`
-                              : `Spectating ${companionActivity.dog === "badi" ? "Badi" : "Max"}`}
-                          </strong>
-                          {companionActivity.targetArea && (
-                            <span className="pw-spectator-area">
-                              {companionActivity.targetArea}
-                            </span>
-                          )}
-                        </div>
-                        <p>{companionActivity.actionLabel}</p>
-                        {companionActivity.steps?.length > 0 && (
-                          <div className="pw-spectator-steps">
-                            {companionActivity.steps.map((s, idx) => (
-                              <span
-                                key={idx}
-                                className={`pw-spectator-step ${s.status}`}
-                              >
-                                {s.status === "done" ? "✓ " : ""}
-                                {s.label}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
+                    <span className="pw-spectator-live-dot" />
+                    <Mascot
+                      path={companionActivity.mascotPath}
+                      alt={companionActivity.dog === "badi" ? "Badi" : "Max"}
+                      className="pw-spectator-avatar"
+                    />
+                    <span className="pw-spectator-text">
+                      <strong>
+                        {companionActivity.dog === "badi" ? "Badi" : "Max"}
+                      </strong>
+                      {" · "}
+                      {companionActivity.actionLabel}
+                    </span>
                     <div className="pw-spectator-actions">
                       {companionActivity.targetPath &&
                         location.pathname !== companionActivity.targetPath && (
@@ -828,9 +804,8 @@ function Application() {
                               navigate(companionActivity.targetPath)
                             }
                           >
-                            Follow to{" "}
-                            {companionActivity.targetArea || "workspace"}
-                            <ArrowUpRight size={13} />
+                            View
+                            <ArrowUpRight size={12} />
                           </button>
                         )}
                       <button
@@ -843,22 +818,16 @@ function Application() {
                         }
                         onClick={() => setFollowCompanion((v) => !v)}
                       >
-                        {followCompanion ? (
-                          <>
-                            <Eye size={13} /> Following
-                          </>
-                        ) : (
-                          <>
-                            <EyeOff size={13} /> Paused
-                          </>
-                        )}
+                        {followCompanion ? <Eye size={13} /> : <EyeOff size={13} />}
                       </button>
-                      <IconButton
-                        label="Dismiss spectator overlay"
+                      <button
+                        type="button"
+                        className="pw-spectator-btn"
+                        aria-label="Dismiss status"
                         onClick={() => setCompanionActivity(null)}
                       >
-                        <X size={15} />
-                      </IconButton>
+                        <X size={13} />
+                      </button>
                     </div>
                   </div>
                 )}

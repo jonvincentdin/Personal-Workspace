@@ -55,6 +55,8 @@ function getProposalCostume(dog, proposal) {
     case "task":
     case "tasks_batch":
     case "task_complete":
+    case "task_update":
+    case "task_delete":
       return `${dog}/costumes/${dog}_costume_tasks_01.png`;
     case "goal":
       return `${dog}/costumes/${dog}_costume_bucket-list_01.png`;
@@ -116,6 +118,10 @@ function getProposalHeading(proposal) {
       return `Add ${(proposal.items || []).length} tasks`;
     case "task_complete":
       return "Complete workspace task";
+    case "task_update":
+      return "Edit workspace task";
+    case "task_delete":
+      return "Delete workspace task";
     case "goal":
       return "Add a bucket-list goal";
     case "project":
@@ -142,13 +148,19 @@ function getResultDestination(type, entityId) {
     case "task":
     case "tasks_batch":
     case "task_complete":
+    case "task_update":
+    case "task_delete":
       return {
         title:
           type === "tasks_batch"
             ? "Tasks saved to Neon workspace"
             : type === "task_complete"
               ? "Task marked completed"
-              : "Task saved to Neon workspace",
+              : type === "task_update"
+                ? "Task updated in Neon workspace"
+                : type === "task_delete"
+                  ? "Task deleted from Neon workspace"
+                  : "Task saved to Neon workspace",
         path: "/plan/tasks",
       };
     case "project":
@@ -640,8 +652,24 @@ export default function Assistant() {
           },
         ]);
         if (res.data.proposal) {
-          setProposal(res.data.proposal);
-          spectateProposal(res.data.proposal);
+          const nextProp =
+            imgs.length > 0 &&
+            (res.data.proposal.type === "task" ||
+              res.data.proposal.type === "tasks_batch" ||
+              res.data.proposal.type === "task_update")
+              ? {
+                  ...res.data.proposal,
+                  _sourceImages: imgs,
+                  _sourceDocs: activeDocs.map((d) => ({
+                    id: d.id,
+                    name: d.name,
+                    type: d.type || "note",
+                  })),
+                  attachSourceRefs: true,
+                }
+              : res.data.proposal;
+          setProposal(nextProp);
+          spectateProposal(nextProp);
         } else {
           setCompanionActivity(null);
         }
@@ -1081,6 +1109,41 @@ export default function Assistant() {
       p = { ...p, items: dedupedItems };
     }
 
+    // If user chose Yes to attach source images/files from the message as task references
+    if (
+      (p.type === "task" || p.type === "tasks_batch" || p.type === "task_update") &&
+      p._sourceImages?.length > 0 &&
+      p.attachSourceRefs !== false
+    ) {
+      const savedImageFiles = p._sourceImages.map((im, idx) => ({
+        id: uid(),
+        name: im.name || `Task reference ${idx + 1}.png`,
+        type: "image",
+        folder: "conversation_assets",
+        source: "Assistant attachment",
+        content: im.dataUrl,
+        mediaUrl: im.dataUrl,
+        modified: TODAY,
+      }));
+      commit(
+        `Saved ${savedImageFiles.length} reference ${savedImageFiles.length === 1 ? "image" : "images"} to conversation_assets`,
+        (d) => ({
+          ...d,
+          folders: (d.folders || []).includes("conversation_assets")
+            ? d.folders
+            : [...(d.folders || []), "conversation_assets"],
+          files: [...d.files, ...savedImageFiles],
+        }),
+        null,
+        { undo: false },
+      );
+      const refAttachments = [
+        ...savedImageFiles.map((f) => ({ id: f.id, name: f.name, type: "image" })),
+        ...(p._sourceDocs || []),
+      ];
+      p = { ...p, attachments: refAttachments };
+    }
+
     if (p.id && serverConnected && !data.settings.offline) {
       setConfirming(true);
       try {
@@ -1218,6 +1281,38 @@ export default function Assistant() {
           tasks: d.tasks.map((t) =>
             t.id === p.taskId ? { ...t, status: "Completed" } : t,
           ),
+        }),
+        "/plan/tasks",
+      );
+    } else if (p.type === "task_update" && p.taskId) {
+      commit(
+        `${name} updated a task`,
+        (d) => ({
+          ...d,
+          tasks: d.tasks.map((t) =>
+            t.id === p.taskId
+              ? {
+                  ...t,
+                  title: (p.title || t.title).trim(),
+                  date: p.date !== undefined ? p.date : t.date,
+                  time: p.time !== undefined ? p.time : t.time,
+                  duration: Number(p.duration || t.duration || 30),
+                  priority: p.priority || t.priority,
+                  status: p.status || t.status,
+                  project: p.project || t.project,
+                  notes: p.notes !== undefined ? p.notes : t.notes,
+                }
+              : t,
+          ),
+        }),
+        "/plan/tasks",
+      );
+    } else if (p.type === "task_delete" && p.taskId) {
+      commit(
+        `${name} deleted a task`,
+        (d) => ({
+          ...d,
+          tasks: d.tasks.filter((t) => t.id !== p.taskId),
         }),
         "/plan/tasks",
       );
@@ -1895,6 +1990,44 @@ export default function Assistant() {
               </div>
             )}
 
+            {(proposal.type === "task" ||
+              proposal.type === "tasks_batch" ||
+              proposal.type === "task_update") &&
+              proposal._sourceImages?.length > 0 && (
+                <div className="pw-notice">
+                  <strong>Attach message files as task references?</strong>
+                  <p>
+                    Save {proposal._sourceImages.length}{" "}
+                    {proposal._sourceImages.length === 1 ? "image" : "images"} to{" "}
+                    <code>conversation_assets</code>
+                    {proposal._sourceDocs?.length
+                      ? ` and link ${proposal._sourceDocs.length} attached ${proposal._sourceDocs.length === 1 ? "file" : "files"}`
+                      : ""}{" "}
+                    as reference attachments on this task.
+                  </p>
+                  <div className="pw-row-wrap" style={{ marginTop: 8 }}>
+                    <Button
+                      type="button"
+                      kind={proposal.attachSourceRefs !== false ? "primary" : ""}
+                      onClick={() =>
+                        setProposal({ ...proposal, attachSourceRefs: true })
+                      }
+                    >
+                      Yes
+                    </Button>
+                    <Button
+                      type="button"
+                      kind={proposal.attachSourceRefs === false ? "primary" : ""}
+                      onClick={() =>
+                        setProposal({ ...proposal, attachSourceRefs: false })
+                      }
+                    >
+                      No
+                    </Button>
+                  </div>
+                </div>
+              )}
+
             {proposal.type === "task_complete" && (
               <Select
                 label="Task to mark completed"
@@ -1920,6 +2053,169 @@ export default function Assistant() {
                 }}
               />
             )}
+
+            {proposal.type === "task_update" && (
+              <>
+                <Select
+                  label="Task to edit"
+                  options={
+                    data.tasks.filter((t) => !t.archived).length
+                      ? data.tasks
+                          .filter((t) => !t.archived)
+                          .map((t) => ({ value: t.id, label: t.title }))
+                      : [{ value: proposal.taskId || "", label: proposal.originalTitle || proposal.title }]
+                  }
+                  value={proposal.taskId || ""}
+                  onChange={(e) => {
+                    const chosen = data.tasks.find((t) => t.id === e.target.value);
+                    setProposal({
+                      ...proposal,
+                      taskId: e.target.value,
+                      originalTitle: chosen?.title || proposal.originalTitle,
+                      title: chosen?.title || proposal.title,
+                      date: chosen?.date || proposal.date,
+                      time: chosen?.time || proposal.time,
+                      duration: chosen?.duration || proposal.duration || 45,
+                      repeat: chosen?.repeat || proposal.repeat || "Never",
+                      priority: chosen?.priority || proposal.priority || "Medium",
+                      reminder: chosen?.reminder || proposal.reminder || "None",
+                      status: chosen?.status || proposal.status || "To do",
+                      notes: chosen?.notes || proposal.notes || "",
+                    });
+                  }}
+                />
+                <Field
+                  label="Title"
+                  value={proposal.title || ""}
+                  onChange={(e) =>
+                    setProposal({ ...proposal, title: e.target.value })
+                  }
+                />
+                <div className="pw-form-grid">
+                  <Field
+                    label="Date"
+                    type="date"
+                    value={proposal.date || ""}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, date: e.target.value })
+                    }
+                  />
+                  <Field
+                    label="Time"
+                    type="time"
+                    value={proposal.time || ""}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, time: e.target.value })
+                    }
+                  />
+                  <Field
+                    label="Minutes"
+                    type="number"
+                    min="1"
+                    max="1440"
+                    value={proposal.duration || 45}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, duration: Number(e.target.value) || 30 })
+                    }
+                  />
+                  <Select
+                    label="Repeat"
+                    options={["Never", "Daily", "Weekdays", "Weekly", "Monthly"]}
+                    value={proposal.repeat || "Never"}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, repeat: e.target.value })
+                    }
+                  />
+                  <Select
+                    label="Priority"
+                    options={["None", "Low", "Medium", "High", "Urgent"]}
+                    value={proposal.priority || "Medium"}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, priority: e.target.value })
+                    }
+                  />
+                  <Select
+                    label="Reminder"
+                    options={[
+                      "None",
+                      "At scheduled start",
+                      "10 minutes before",
+                      "30 minutes before",
+                      "1 day before",
+                    ]}
+                    value={proposal.reminder || "None"}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, reminder: e.target.value })
+                    }
+                  />
+                  <Select
+                    label="Status"
+                    options={["To do", "In progress", "Blocked", "Completed", "Skipped"]}
+                    value={proposal.status || "To do"}
+                    onChange={(e) =>
+                      setProposal({ ...proposal, status: e.target.value })
+                    }
+                  />
+                </div>
+                <Field
+                  label="Notes"
+                  value={proposal.notes || ""}
+                  onChange={(e) =>
+                    setProposal({ ...proposal, notes: e.target.value })
+                  }
+                />
+                {Array.isArray(proposal.checklist) && proposal.checklist.length > 0 && (
+                  <div className="pw-notice">
+                    <strong>Steps to add ({proposal.checklist.length})</strong>
+                    <ul style={{ margin: "6px 0 0 18px", padding: 0 }}>
+                      {proposal.checklist.map((step, idx) => (
+                        <li key={idx}>
+                          {typeof step === "string" ? step : step.title}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </>
+            )}
+
+            {proposal.type === "task_delete" && (() => {
+              const targetTask = data.tasks.find((t) => t.id === proposal.taskId);
+              return (
+                <>
+                  <Select
+                    label="Task to delete"
+                    options={
+                      data.tasks.filter((t) => !t.archived).length
+                        ? data.tasks
+                            .filter((t) => !t.archived)
+                            .map((t) => ({ value: t.id, label: t.title }))
+                        : [{ value: proposal.taskId || "", label: proposal.title }]
+                    }
+                    value={proposal.taskId || ""}
+                    onChange={(e) => {
+                      const chosen = data.tasks.find((t) => t.id === e.target.value);
+                      setProposal({
+                        ...proposal,
+                        taskId: e.target.value,
+                        title: chosen?.title || proposal.title,
+                      });
+                    }}
+                  />
+                  {targetTask && (
+                    <div className="pw-notice">
+                      <strong>{targetTask.title}</strong>
+                      <p>
+                        {targetTask.date || "Unscheduled"}
+                        {targetTask.time ? ` · ${targetTask.time}` : ""}
+                        {targetTask.priority ? ` · ${targetTask.priority} priority` : ""}
+                        {targetTask.status ? ` · ${targetTask.status}` : ""}
+                      </p>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
 
             {proposal.type === "goal" && (
               <>

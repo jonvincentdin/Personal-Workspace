@@ -711,6 +711,15 @@ export async function syncWorkspaceSnapshot(userId, snapshot, knownLibrary) {
     }
 
     if (Array.isArray(snapshot.projects)) {
+      const keepProjectIds = snapshot.projects.map((p) => p?.id).filter(Boolean);
+      if (keepProjectIds.length > 0) {
+        await client.query(
+          "DELETE FROM projects WHERE user_id = $1 AND NOT (id = ANY($2::text[]))",
+          [userId, keepProjectIds],
+        );
+      } else {
+        await client.query("DELETE FROM projects WHERE user_id = $1", [userId]);
+      }
       for (const p of snapshot.projects) {
         await client.query(
           `INSERT INTO projects (id, user_id, title, description, steps, updated_at)
