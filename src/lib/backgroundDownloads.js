@@ -184,6 +184,12 @@ export async function downloadFileInBackground({
     notifyListeners();
     releaseWakeLock();
     controllers.delete(taskId);
+    setTimeout(() => {
+      if (tasks.get(taskId)?.status === "completed") {
+        tasks.delete(taskId);
+        notifyListeners();
+      }
+    }, 6000);
     return saved;
   } catch (err) {
     if (ctrl.signal.aborted) {
@@ -290,6 +296,12 @@ export async function downloadFolderInBackground({
       task.progress = 100;
       task.currentName = "All files & subtitles downloaded";
       notifyListeners();
+      setTimeout(() => {
+        if (tasks.get(taskId)?.status === "completed") {
+          tasks.delete(taskId);
+          notifyListeners();
+        }
+      }, 6000);
     }
     releaseWakeLock();
     controllers.delete(taskId);

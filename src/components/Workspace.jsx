@@ -32,6 +32,9 @@ import {
   saveLocalFileHandle,
   rememberSessionMediaUrl,
   deleteLocalFileHandle,
+  removeOpfsVideo,
+  removeOfflineSubtitle,
+  getTotalOpfsStorageBytes,
   formatFileSize,
   supportsOpfs,
   isVideoSavedOffline,
@@ -544,6 +547,7 @@ export default function Workspace() {
   const [grid, setGrid] = useState(false);
   const [chooser, setChooser] = useState(false);
   const [selected, setSelected] = useState([]);
+  const [selectMode, setSelectMode] = useState(false);
   const [action, setAction] = useState(null);
   const [folderAction, setFolderAction] = useState(null);
   const [renameFolderVal, setRenameFolderVal] = useState("");
@@ -551,6 +555,8 @@ export default function Workspace() {
   const [name, setName] = useState("");
   const [destination, setDestination] = useState("Personal");
   const [confirm, setConfirm] = useState(null);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [offlineVersion, setOfflineVersion] = useState(0);
   const [upload, setUpload] = useState(null);
   const [favorites, setFavorites] = useState(false);
   const [folderNew, setFolderNew] = useState(false);
@@ -596,21 +602,22 @@ export default function Workspace() {
   const activeFiles = data.files.filter((f) => !f.deleted);
   const defaultFolders = ["Personal", "Projects", "Travel"];
 
-  // Compute direct child folders inside currentFolder (Google Drive style)
-  const visibleFolders = trash
-    ? []
-    : allFolders
-        .filter((fp) => {
-          if (query.trim()) {
-            const leaf = fp.split("/").pop() || fp;
-            return leaf.toLowerCase().includes(query.trim().toLowerCase());
-          }
-          if (!currentFolder) return !fp.includes("/");
-          if (!fp.startsWith(currentFolder + "/")) return false;
-          const rest = fp.slice(currentFolder.length + 1);
-          return rest.length > 0 && !rest.includes("/");
-        })
-        .sort((a, b) => a.localeCompare(b));
+  // Compute direct child folders inside currentFolder (App Drive folder explorer)
+  const visibleFolders =
+    trash || (!isAppDrive && !currentFolder)
+      ? []
+      : allFolders
+          .filter((fp) => {
+            if (query.trim()) {
+              const leaf = fp.split("/").pop() || fp;
+              return leaf.toLowerCase().includes(query.trim().toLowerCase());
+            }
+            if (!currentFolder) return !fp.includes("/");
+            if (!fp.startsWith(currentFolder + "/")) return false;
+            const rest = fp.slice(currentFolder.length + 1);
+            return rest.length > 0 && !rest.includes("/");
+          })
+          .sort((a, b) => a.localeCompare(b));
 
   let files = data.files.filter((f) => {
     if (!!f.deleted !== trash) return false;
@@ -646,13 +653,43 @@ export default function Workspace() {
     : [];
 
   function countItemsInFolder(folderPath) {
-    const fileCount = activeFiles.filter(
+    const inside = activeFiles.filter(
       (f) => f.folder === folderPath || f.folder?.startsWith(folderPath + "/"),
-    ).length;
+    );
+    const videos = inside.filter((f) => f.type === "video");
+    const offlineVideos = videos.filter((f) => isVideoSavedOffline(f.id));
     const subCount = allFolders.filter((fp) =>
       fp.startsWith(folderPath + "/"),
     ).length;
-    return { fileCount, subCount };
+    return {
+      fileCount: inside.length,
+      subCount,
+      videoCount: videos.length,
+      offlineVideoCount: offlineVideos.length,
+    };
+  }
+
+  async function removeFolderOffline(folderPath) {
+    if (!folderPath) return;
+    const leaf = folderPath.split("/").pop() || folderPath;
+    const folderFiles = activeFiles.filter(
+      (f) => f.folder === folderPath || f.folder?.startsWith(folderPath + "/"),
+    );
+    let removed = 0;
+    for (const f of folderFiles) {
+      if (f.type === "video" && isVideoSavedOffline(f.id)) {
+        await removeOpfsVideo(f.id);
+        removed++;
+      } else if (isSubtitleFile(f)) {
+        removeOfflineSubtitle(f.id);
+      }
+    }
+    setOfflineVersion((v) => v + 1);
+    notify(
+      removed > 0
+        ? `Removed ${removed} offline ${removed === 1 ? "video" : "videos"} from “${leaf}”.`
+        : `No offline video copies found in “${leaf}”.`,
+    );
   }
 
   function openNewFolderModal() {
@@ -830,7 +867,7 @@ export default function Workspace() {
             ? "video"
             : ext === "tsv"
               ? "csv"
-              : ["txt", "md", "json", "csv", "docx", "xlsx", "pdf"].includes(ext)
+              : ["txt", "md", "json", "csv", "docx", "xlsx", "pdf", "srt", "vtt", "sub", "ass", "ssa"].includes(ext)
                 ? ext
                 : null;
       if (!fileType) {
@@ -842,7 +879,7 @@ export default function Workspace() {
         continue;
       }
       let content = "";
-      if (["txt", "md", "json", "csv"].includes(fileType))
+      if (["txt", "md", "json", "csv", "srt", "vtt", "sub", "ass", "ssa"].includes(fileType))
         content = await f.text();
       if (fileType === "docx")
         content =
@@ -1080,9 +1117,19 @@ export default function Workspace() {
               : "Thoughts, plans and ideas. A place to keep them."
         }
       >
-        <Button kind="primary" icon={Plus} onClick={() => setChooser(true)}>
-          New document
-        </Button>
+        {trash && files.length > 0 ? (
+          <Button
+            kind="danger"
+            icon={Trash2}
+            onClick={() => setConfirmEmptyTrash(true)}
+          >
+            Empty Trash
+          </Button>
+        ) : (
+          <Button kind="primary" icon={Plus} onClick={() => setChooser(true)}>
+            New document
+          </Button>
+        )}
       </PageTitle>
       <div className={isAppDrive ? "pw-explorer-toolbar pw-docs-toolbar" : "pw-toolbar pw-docs-toolbar"}>
         <SearchField
@@ -1152,6 +1199,18 @@ export default function Workspace() {
             onClick={() => setFavorites(!favorites)}
           >
             Favorites
+          </Button>
+          <Button
+            type="button"
+            className={`pw-mobile-only ${selectMode ? "selected" : ""}`}
+            onClick={() => {
+              setSelectMode((v) => {
+                if (v) setSelected([]);
+                return !v;
+              });
+            }}
+          >
+            {selectMode ? "Done selecting" : "Select"}
           </Button>
           <Button
             type="button"
@@ -1267,13 +1326,36 @@ export default function Workspace() {
           >
             {trash ? "Restore" : "Move to Trash"}
           </Button>
+          {trash && (
+            <Button
+              kind="danger"
+              icon={Trash2}
+              onClick={() => {
+                selected.forEach((id) => {
+                  deleteLocalFileHandle(id);
+                  removeOfflineSubtitle(id);
+                });
+                const doomed = new Set(selected);
+                commit(
+                  `${selected.length} ${selected.length === 1 ? "file" : "files"} permanently removed`,
+                  (d) => ({
+                    ...d,
+                    files: d.files.filter((f) => !doomed.has(f.id)),
+                  }),
+                );
+                setSelected([]);
+              }}
+            >
+              Delete permanently
+            </Button>
+          )}
           <Button kind="text" onClick={() => setSelected([])}>
             Clear
           </Button>
         </div>
       )}
       <div
-        className="pw-drive-explorer"
+        className={`pw-drive-explorer ${selectMode ? "pw-selecting" : ""}`}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
@@ -1303,11 +1385,19 @@ export default function Workspace() {
             >
               {visibleFolders.map((folderPath) => {
                 const leaf = folderPath.split("/").pop() || folderPath;
-                const { fileCount, subCount } = countItemsInFolder(folderPath);
+                const { fileCount, subCount, videoCount, offlineVideoCount } =
+                  countItemsInFolder(folderPath);
                 const metaParts = [];
                 if (subCount > 0)
                   metaParts.push(`${subCount} ${subCount === 1 ? "folder" : "folders"}`);
                 metaParts.push(`${fileCount} ${fileCount === 1 ? "item" : "items"}`);
+                if (videoCount > 0 && offlineVideoCount > 0) {
+                  metaParts.push(
+                    offlineVideoCount === videoCount
+                      ? "Offline ✓"
+                      : `${offlineVideoCount}/${videoCount} offline`,
+                  );
+                }
                 return (
                   <div
                     key={folderPath}
@@ -1423,7 +1513,8 @@ export default function Workspace() {
                         {f.folder || "App Drive"}
                         {f.annotations?.driveFileId ? " · Google Drive link" : ""}
                         {f.sizeBytes ? ` · ${formatFileSize(f.sizeBytes)}` : ""}
-                        {f.type === "video" && isVideoSavedOffline(f.id)
+                        {(f.type === "video" && isVideoSavedOffline(f.id)) ||
+                        (isSubtitleFile(f) && (f.content?.trim() || getOfflineSubtitle(f.id)))
                           ? " · Offline ✓"
                           : f.pending
                             ? " · Pending sync"
@@ -1460,6 +1551,20 @@ export default function Workspace() {
                       </div>
                     ) : (
                       <div className="pw-row-wrap pw-file-row-actions">
+                        <IconButton
+                          label={f.favorite ? `Unfavorite ${f.name}` : `Favorite ${f.name}`}
+                          className={f.favorite ? "pw-star-active" : ""}
+                          onClick={() =>
+                            update(
+                              "files",
+                              f.id,
+                              { favorite: !f.favorite },
+                              f.favorite ? "Favorite removed" : "Document favorited",
+                            )
+                          }
+                        >
+                          <Star size={16} fill={f.favorite ? "currentColor" : "none"} />
+                        </IconButton>
                         <IconButton
                           label={`Bring ${f.name} to Max`}
                           className={
@@ -1533,15 +1638,16 @@ export default function Workspace() {
           </section>
         )}
       </div>
-      <div className="pw-bottom-note">
+      <div className="pw-bottom-note" data-offline-rev={offlineVersion}>
         <Folder size={16} />
         <span>
           {files.length} documents ·{" "}
-          {view === "open-documents"
-            ? "Drafts are kept while switching tabs."
-            : serverConnected && !data.settings.offline
-              ? "Synced with Neon workspace."
-              : "Saved on this device."}
+          {serverConnected && !data.settings.offline
+            ? "Synced with Neon workspace."
+            : "Saved on this device."}
+          {getTotalOpfsStorageBytes() > 0
+            ? ` · Offline media: ${formatFileSize(getTotalOpfsStorageBytes())}`
+            : ""}
         </span>
         {view === "app-drive" && (
           <span>Drop local files here to import copies.</span>
@@ -1595,6 +1701,19 @@ export default function Workspace() {
               >
                 Save folder offline
               </Button>
+              {countItemsInFolder(folderAction).offlineVideoCount > 0 && (
+                <Button
+                  type="button"
+                  icon={Trash2}
+                  onClick={() => {
+                    const target = folderAction;
+                    setFolderAction(null);
+                    removeFolderOffline(target);
+                  }}
+                >
+                  Remove offline copies
+                </Button>
+              )}
               {!defaultFolders.includes(folderAction) && (
                 <Button
                   type="button"
@@ -1749,11 +1868,32 @@ export default function Workspace() {
           onClose={() => setConfirm(null)}
           onConfirm={() => {
             deleteLocalFileHandle(confirm.id);
+            removeOfflineSubtitle(confirm.id);
             commit("File permanently removed", (d) => ({
               ...d,
               files: d.files.filter((f) => f.id !== confirm.id),
             }));
             setSelected((s) => s.filter((id) => id !== confirm.id));
+          }}
+        />
+      )}
+      {confirmEmptyTrash && (
+        <Confirm
+          title="Empty Trash permanently?"
+          text={`All ${files.length} trashed ${files.length === 1 ? "file" : "files"} will be permanently removed from your workspace and offline cache.`}
+          danger
+          onClose={() => setConfirmEmptyTrash(false)}
+          onConfirm={() => {
+            files.forEach((f) => {
+              deleteLocalFileHandle(f.id);
+              removeOfflineSubtitle(f.id);
+            });
+            commit("Trash emptied", (d) => ({
+              ...d,
+              files: d.files.filter((f) => !f.deleted),
+            }));
+            setSelected([]);
+            setConfirmEmptyTrash(false);
           }}
         />
       )}

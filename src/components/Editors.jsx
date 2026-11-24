@@ -18,6 +18,9 @@ import {
   AlignLeft,
   AlignCenter,
   AlignRight,
+  IndentIncrease,
+  IndentDecrease,
+  ArrowRightToLine,
   Quote,
   ZoomIn,
   ZoomOut,
@@ -25,6 +28,7 @@ import {
   Copy,
   Plus,
   Maximize2,
+  Minimize2,
   Search,
   Highlighter,
   Crop,
@@ -37,7 +41,6 @@ import {
   Lock,
   Unlock,
   PenTool,
-  ShieldAlert,
   Stamp,
   Calculator,
   Trash2,
@@ -52,6 +55,8 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useStore } from "./Store";
+import DocxDocsEditor from "./DocxDocsEditor";
+import XlsxSheetsEditor from "./XlsxSheetsEditor";
 import { TODAY, uid } from "../data/fixtures";
 import {
   supportsFileSystemAccess,
@@ -105,6 +110,8 @@ function RichTools({ onCommand, onImage, onInsertTable, onInsertChecklist, onIns
         [AlignLeft, "Align left", "justifyLeft"],
         [AlignCenter, "Align center", "justifyCenter"],
         [AlignRight, "Align right", "justifyRight"],
+        [IndentDecrease, "Decrease indent (Shift+Tab)", "outdent"],
+        [IndentIncrease, "Increase indent (Tab)", "indent"],
         [Quote, "Quote", "formatBlock", "blockquote"],
         [Minus, "Horizontal line", "insertHorizontalRule"],
         [Eraser, "Clear formatting", "removeFormat"],
@@ -540,6 +547,19 @@ function RichCanvas({ file, value, onChange, annotations = {}, onAnnotate, paged
               }
               aria-readonly={protectedDoc}
               aria-multiline="true"
+              onKeyDown={(e) => {
+                if (e.key === "Tab" && !protectedDoc) {
+                  e.preventDefault();
+                  const sel = window.getSelection();
+                  const anchor = sel?.anchorNode;
+                  const inList =
+                    anchor &&
+                    (anchor.nodeType === 1 ? anchor : anchor.parentElement)?.closest("li");
+                  if (e.shiftKey) command("outdent");
+                  else if (inList) command("indent");
+                  else command("insertHTML", "&nbsp;&nbsp;&nbsp;&nbsp;");
+                }
+              }}
             />
             {paged && (footerText || showPageNumbers) && (
               <footer>
@@ -672,102 +692,198 @@ function Source({
   lines = true,
   label = "Source code",
 }) {
+  const taRef = useRef(null);
+
+  function applyTab(outdent = false) {
+    const el = taRef.current;
+    if (!el) return;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    if (!outdent) {
+      onChange(value.slice(0, start) + "  " + value.slice(end));
+      requestAnimationFrame(() => {
+        el.focus();
+        el.selectionStart = el.selectionEnd = start + 2;
+      });
+      return;
+    }
+    const lineStart = value.lastIndexOf("\n", start - 1) + 1;
+    const linePrefix = value.slice(lineStart, lineStart + 2);
+    if (linePrefix === "  ") {
+      onChange(value.slice(0, lineStart) + value.slice(lineStart + 2));
+      requestAnimationFrame(() => {
+        el.focus();
+        const nextPos = Math.max(lineStart, start - 2);
+        el.selectionStart = el.selectionEnd = nextPos;
+      });
+    } else if (value[lineStart] === "\t" || value[lineStart] === " ") {
+      onChange(value.slice(0, lineStart) + value.slice(lineStart + 1));
+      requestAnimationFrame(() => {
+        el.focus();
+        const nextPos = Math.max(lineStart, start - 1);
+        el.selectionStart = el.selectionEnd = nextPos;
+      });
+    }
+  }
+
   return (
-    <div className={`pw-source ${wrap ? "wrap" : ""}`}>
-      {lines && (
-        <pre aria-hidden="true">
-          {value
-            .split("\n")
-            .map((_, i) => i + 1)
-            .join("\n")}
-        </pre>
-      )}
-      <textarea
-        aria-label={label}
-        spellCheck={false}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        wrap={wrap ? "soft" : "off"}
-        onKeyDown={(e) => {
-          if (e.key === "Tab") {
-            e.preventDefault();
-            const a = e.target.selectionStart;
-            onChange(
-              value.slice(0, a) + "  " + value.slice(e.target.selectionEnd),
-            );
-            requestAnimationFrame(() => {
-              e.target.selectionStart = e.target.selectionEnd = a + 2;
-            });
-          }
-        }}
-      />
+    <div className="pw-source-wrap">
+      <div className="pw-source-tabbar" role="toolbar" aria-label="Indentation controls">
+        <button
+          type="button"
+          className="pw-gdoc-mode-btn"
+          title="Indent (Tab)"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => applyTab(false)}
+        >
+          <IndentIncrease size={14} /> Tab
+        </button>
+        <button
+          type="button"
+          className="pw-gdoc-mode-btn"
+          title="Outdent (Shift+Tab)"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => applyTab(true)}
+        >
+          <IndentDecrease size={14} /> Outdent
+        </button>
+      </div>
+      <div className={`pw-source ${wrap ? "wrap" : ""}`}>
+        {lines && (
+          <pre aria-hidden="true">
+            {value
+              .split("\n")
+              .map((_, i) => i + 1)
+              .join("\n")}
+          </pre>
+        )}
+        <textarea
+          ref={taRef}
+          aria-label={label}
+          spellCheck={false}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          wrap={wrap ? "soft" : "off"}
+          onKeyDown={(e) => {
+            if (e.key === "Tab") {
+              e.preventDefault();
+              applyTab(e.shiftKey);
+            }
+          }}
+        />
+      </div>
     </div>
   );
 }
 
-function MarkdownPreview({ value }) {
-  const lines = String(value || "").split("\n");
-  return (
-    <div className="pw-markdown-preview">
-      {lines.map((line, i) => {
-        if (line.startsWith("# ")) return <h1 key={i}>{line.slice(2)}</h1>;
-        if (line.startsWith("## ")) return <h2 key={i}>{line.slice(3)}</h2>;
-        if (line.startsWith("### ")) return <h3 key={i}>{line.slice(4)}</h3>;
-        if (line.startsWith("> "))
-          return <blockquote key={i}>{line.slice(2)}</blockquote>;
-        if (/^- \[[ xX]\] /.test(line)) {
-          const checked = /^- \[[xX]\] /.test(line);
-          return (
-            <div className="pw-md-bullet" key={i}>
-              <input type="checkbox" checked={checked} readOnly />{" "}
-              {line.slice(6)}
-            </div>
-          );
-        }
-        if (line.startsWith("- "))
-          return (
-            <div className="pw-md-bullet" key={i}>
-              • {line.slice(2)}
-            </div>
-          );
-        if (line.startsWith("|") && line.endsWith("|")) {
-          const cells = line
-            .slice(1, -1)
-            .split("|")
-            .map((c) => c.trim());
-          if (cells.every((c) => /^[-:]+$/.test(c))) return null;
-          return (
-            <div
-              key={i}
-              style={{
-                display: "grid",
-                gridTemplateColumns: `repeat(${cells.length}, 1fr)`,
-                borderBottom: "1px solid var(--pw-border, #e2e8f0)",
-                padding: "4px 0",
-              }}
-            >
-              {cells.map((c, j) => (
-                <span key={j}>{c}</span>
-              ))}
-            </div>
-          );
-        }
-        return (
-          <p key={i}>
-            {line.split(/(\*\*.*?\*\*|`.*?`)/).map((part, j) =>
-              part.startsWith("**") && part.endsWith("**") ? (
-                <strong key={j}>{part.slice(2, -2)}</strong>
-              ) : part.startsWith("`") && part.endsWith("`") ? (
-                <code key={j}>{part.slice(1, -1)}</code>
-              ) : (
-                part
-              ),
-            )}
-          </p>
-        );
-      })}
-    </div>
+function renderInlineMarkdown(text) {
+  const tokens = String(text || "").split(
+    /(\*\*.*?\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)]+\))/g,
   );
+  return tokens.map((part, j) => {
+    if (part.startsWith("**") && part.endsWith("**")) {
+      return <strong key={j}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
+      return <em key={j}>{part.slice(1, -1)}</em>;
+    }
+    if (part.startsWith("`") && part.endsWith("`")) {
+      return <code key={j}>{part.slice(1, -1)}</code>;
+    }
+    const linkMatch = /^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/.exec(part);
+    if (linkMatch) {
+      return (
+        <a key={j} href={linkMatch[2]} target="_blank" rel="noreferrer">
+          {linkMatch[1]}
+        </a>
+      );
+    }
+    return part;
+  });
+}
+
+function MarkdownPreview({ value }) {
+  const rawLines = String(value || "").split("\n");
+  const blocks = [];
+  let inCode = false;
+  let codeLines = [];
+
+  rawLines.forEach((line, i) => {
+    if (line.trim().startsWith("```")) {
+      if (inCode) {
+        blocks.push(
+          <pre key={`code-${i}`} className="pw-md-code">
+            <code>{codeLines.join("\n")}</code>
+          </pre>,
+        );
+        codeLines = [];
+        inCode = false;
+      } else {
+        inCode = true;
+      }
+      return;
+    }
+    if (inCode) {
+      codeLines.push(line);
+      return;
+    }
+    if (line.startsWith("# ")) {
+      blocks.push(<h1 key={i}>{renderInlineMarkdown(line.slice(2))}</h1>);
+    } else if (line.startsWith("## ")) {
+      blocks.push(<h2 key={i}>{renderInlineMarkdown(line.slice(3))}</h2>);
+    } else if (line.startsWith("### ")) {
+      blocks.push(<h3 key={i}>{renderInlineMarkdown(line.slice(4))}</h3>);
+    } else if (line.startsWith("> ")) {
+      blocks.push(<blockquote key={i}>{renderInlineMarkdown(line.slice(2))}</blockquote>);
+    } else if (/^- \[[ xX]\] /.test(line)) {
+      const checked = /^- \[[xX]\] /.test(line);
+      blocks.push(
+        <div className="pw-md-bullet" key={i}>
+          <input type="checkbox" checked={checked} readOnly />{" "}
+          {renderInlineMarkdown(line.slice(6))}
+        </div>,
+      );
+    } else if (line.startsWith("- ")) {
+      blocks.push(
+        <div className="pw-md-bullet" key={i}>
+          • {renderInlineMarkdown(line.slice(2))}
+        </div>,
+      );
+    } else if (line.startsWith("|") && line.endsWith("|")) {
+      const cells = line
+        .slice(1, -1)
+        .split("|")
+        .map((c) => c.trim());
+      if (cells.every((c) => /^[-:]+$/.test(c))) return;
+      blocks.push(
+        <div
+          key={i}
+          style={{
+            display: "grid",
+            gridTemplateColumns: `repeat(${cells.length}, 1fr)`,
+            borderBottom: "1px solid var(--border, #e2e8f0)",
+            padding: "4px 0",
+          }}
+        >
+          {cells.map((c, j) => (
+            <span key={j}>{renderInlineMarkdown(c)}</span>
+          ))}
+        </div>,
+      );
+    } else {
+      blocks.push(<p key={i}>{renderInlineMarkdown(line)}</p>);
+    }
+  });
+
+  if (inCode && codeLines.length) {
+    blocks.push(
+      <pre key="code-unclosed" className="pw-md-code">
+        <code>{codeLines.join("\n")}</code>
+      </pre>,
+    );
+  }
+
+  return <div className="pw-markdown-preview">{blocks}</div>;
 }
 
 function MarkdownEditor({ value, onChange }) {
@@ -1320,6 +1436,27 @@ function SpreadsheetEditor({ value, onChange, csv = false }) {
           value={cell}
           onChange={(e) => setCell(r, c, e.target.value)}
         />
+        <button
+          type="button"
+          className="pw-gdoc-tool"
+          title="Next cell (Tab)"
+          aria-label="Next cell"
+          onClick={() => {
+            const colCount = rows[0]?.length || 1;
+            let nextRow = r;
+            let nextCol = c + 1;
+            if (nextCol >= colCount) {
+              nextCol = 0;
+              nextRow = Math.min(rows.length - 1, r + 1);
+            }
+            setActive([nextRow, nextCol]);
+            document
+              .querySelector(`.pw-spreadsheet input[data-cell="${nextRow}-${nextCol}"]`)
+              ?.focus();
+          }}
+        >
+          <ArrowRightToLine size={15} />
+        </button>
       </div>
       <div className={`pw-spreadsheet-scroll ${freeze ? "freeze" : ""}`}>
         <table className="pw-spreadsheet">
@@ -1350,6 +1487,7 @@ function SpreadsheetEditor({ value, onChange, csv = false }) {
                     <td key={j} className={i === r && j === c ? "active" : ""}>
                       <input
                         aria-label={`Cell ${String.fromCharCode(65 + j)}${i + 1}`}
+                        data-cell={`${i}-${j}`}
                         value={
                           i === r && j === c
                             ? v
@@ -1359,6 +1497,40 @@ function SpreadsheetEditor({ value, onChange, csv = false }) {
                         }
                         onFocus={() => setActive([i, j])}
                         onChange={(e) => setCell(i, j, e.target.value)}
+                        onKeyDown={(e) => {
+                          let nextRow = i;
+                          let nextCol = j;
+                          const colCount = rows[0]?.length || 1;
+                          if (e.key === "Tab") {
+                            e.preventDefault();
+                            if (e.shiftKey) {
+                              nextCol = j - 1;
+                              if (nextCol < 0) {
+                                nextCol = colCount - 1;
+                                nextRow = Math.max(0, i - 1);
+                              }
+                            } else {
+                              nextCol = j + 1;
+                              if (nextCol >= colCount) {
+                                nextCol = 0;
+                                nextRow = Math.min(rows.length - 1, i + 1);
+                              }
+                            }
+                          } else if (e.key === "Enter" || e.key === "ArrowDown") {
+                            e.preventDefault();
+                            nextRow = Math.min(rows.length - 1, i + 1);
+                          } else if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            nextRow = Math.max(0, i - 1);
+                          } else {
+                            return;
+                          }
+                          setActive([nextRow, nextCol]);
+                          const target = e.currentTarget
+                            .closest("table")
+                            ?.querySelector(`input[data-cell="${nextRow}-${nextCol}"]`);
+                          target?.focus();
+                        }}
                       />
                     </td>
                   ))}
@@ -1430,7 +1602,7 @@ function SpreadsheetEditor({ value, onChange, csv = false }) {
   );
 }
 
-function PDFEditor({ file, annotations = {}, onAnnotate }) {
+function PDFEditor({ file, annotations = {}, onAnnotate, serverConnected = true }) {
   const [zoom, setZoom] = useState(annotations.zoom || 100);
   const [comment, setComment] = useState("");
   const [comments, setComments] = useState(annotations.comments || []);
@@ -1439,10 +1611,12 @@ function PDFEditor({ file, annotations = {}, onAnnotate }) {
   const [signature, setSignature] = useState(annotations.signature || "");
   const [signing, setSigning] = useState(false);
   const [sigInput, setSigInput] = useState("");
-  const [redactMode, setRedactMode] = useState(Boolean(annotations.redactMode));
+  const [notesSheetOpen, setNotesSheetOpen] = useState(false);
   const [checkedItems, setCheckedItems] = useState(
     annotations.checkedItems || {},
   );
+  const resolvedPdfUrl =
+    file.url || (file.storageKey && serverConnected ? `/api/v1/files/${file.id}/stream` : "");
 
   function syncPdfAnnotations(patch) {
     onAnnotate?.({
@@ -1452,7 +1626,6 @@ function PDFEditor({ file, annotations = {}, onAnnotate }) {
       highlight,
       stamp,
       signature,
-      redactMode,
       checkedItems,
       ...patch,
     });
@@ -1462,65 +1635,67 @@ function PDFEditor({ file, annotations = {}, onAnnotate }) {
     <>
       <div className="pw-editor-tools">
         <Badge>PDF viewer & annotations</Badge>
-        <IconButton
-          label="Zoom out"
-          onClick={() => {
-            const z = Math.max(50, zoom - 25);
-            setZoom(z);
-            syncPdfAnnotations({ zoom: z });
-          }}
-        >
-          <ZoomOut size={18} />
-        </IconButton>
-        <span>{zoom}%</span>
-        <IconButton
-          label="Zoom in"
-          onClick={() => {
-            const z = Math.min(200, zoom + 25);
-            setZoom(z);
-            syncPdfAnnotations({ zoom: z });
-          }}
-        >
-          <ZoomIn size={18} />
-        </IconButton>
+        {!resolvedPdfUrl && (
+          <>
+            <IconButton
+              label="Zoom out"
+              onClick={() => {
+                const z = Math.max(50, zoom - 25);
+                setZoom(z);
+                syncPdfAnnotations({ zoom: z });
+              }}
+            >
+              <ZoomOut size={18} />
+            </IconButton>
+            <span>{zoom}%</span>
+            <IconButton
+              label="Zoom in"
+              onClick={() => {
+                const z = Math.min(200, zoom + 25);
+                setZoom(z);
+                syncPdfAnnotations({ zoom: z });
+              }}
+            >
+              <ZoomIn size={18} />
+            </IconButton>
+            <Button
+              icon={Highlighter}
+              onClick={() => {
+                const next = !highlight;
+                setHighlight(next);
+                syncPdfAnnotations({ highlight: next });
+              }}
+            >
+              {highlight ? "Remove highlight" : "Highlight page"}
+            </Button>
+            <select
+              aria-label="PDF Stamp"
+              value={stamp}
+              onChange={(e) => {
+                setStamp(e.target.value);
+                syncPdfAnnotations({ stamp: e.target.value });
+              }}
+            >
+              {["None", "APPROVED", "DRAFT", "CONFIDENTIAL", "REVIEWED", "FINAL"].map(
+                (s) => (
+                  <option key={s} value={s}>
+                    Stamp: {s}
+                  </option>
+                ),
+              )}
+            </select>
+            <Button icon={PenTool} onClick={() => setSigning(true)}>
+              {signature ? "Update signature" : "Sign PDF"}
+            </Button>
+          </>
+        )}
         <Button
-          icon={Highlighter}
-          onClick={() => {
-            const next = !highlight;
-            setHighlight(next);
-            syncPdfAnnotations({ highlight: next });
-          }}
+          type="button"
+          className="pw-mobile-only"
+          icon={MessageSquare}
+          onClick={() => setNotesSheetOpen(true)}
         >
-          {highlight ? "Remove highlight" : "Highlight page"}
-        </Button>
-        <select
-          aria-label="PDF Stamp"
-          value={stamp}
-          onChange={(e) => {
-            setStamp(e.target.value);
-            syncPdfAnnotations({ stamp: e.target.value });
-          }}
-        >
-          {["None", "APPROVED", "DRAFT", "CONFIDENTIAL", "REVIEWED", "FINAL"].map(
-            (s) => (
-              <option key={s} value={s}>
-                Stamp: {s}
-              </option>
-            ),
-          )}
-        </select>
-        <Button icon={PenTool} onClick={() => setSigning(true)}>
-          {signature ? "Update signature" : "Sign PDF"}
-        </Button>
-        <Button
-          icon={ShieldAlert}
-          onClick={() => {
-            const next = !redactMode;
-            setRedactMode(next);
-            syncPdfAnnotations({ redactMode: next });
-          }}
-        >
-          {redactMode ? "Show redacted" : "Redact preview"}
+          Notes ({comments.length})
         </Button>
         <Button
           icon={Download}
@@ -1533,7 +1708,6 @@ function PDFEditor({ file, annotations = {}, onAnnotate }) {
                   highlight,
                   stamp,
                   signature,
-                  redactMode,
                   checkedItems,
                 },
                 null,
@@ -1547,24 +1721,26 @@ function PDFEditor({ file, annotations = {}, onAnnotate }) {
         </Button>
       </div>
       <div className="pw-compatibility">
-        {file.url
-          ? "Original PDF viewer. Annotation notes, stamps, and signatures are saved separately; the original PDF bytes remain unchanged."
+        {resolvedPdfUrl
+          ? "Original PDF viewer. Annotation notes are saved separately; the original PDF bytes remain unchanged."
           : "PDF reader, form & checklist studio. Annotations, stamps, and signatures are saved with your workspace document."}
       </div>
       <div className="pw-pdf-layout">
-        <aside className="pw-pdf-thumbs">
-          <div>1</div>
-          <span>Page 1</span>
-        </aside>
+        {!resolvedPdfUrl && (
+          <aside className="pw-pdf-thumbs">
+            <div>1</div>
+            <span>Page 1</span>
+          </aside>
+        )}
         <div className="pw-page-ground">
-          {file.url ? (
+          {resolvedPdfUrl ? (
             <object
-              data={file.url}
+              data={resolvedPdfUrl}
               type="application/pdf"
               className="pw-pdf-object"
             >
               <p>PDF preview isn’t supported in this browser.</p>
-              <a href={file.url} download={file.name}>
+              <a href={resolvedPdfUrl} download={file.name}>
                 Download original PDF
               </a>
             </object>
@@ -1611,21 +1787,7 @@ function PDFEditor({ file, annotations = {}, onAnnotate }) {
                         syncPdfAnnotations({ checkedItems: next });
                       }}
                     />{" "}
-                    <span
-                      style={
-                        redactMode && i % 2 === 1
-                          ? {
-                              background: "#172033",
-                              color: "transparent",
-                              borderRadius: "3px",
-                              padding: "0 4px",
-                              userSelect: "none",
-                            }
-                          : undefined
-                      }
-                    >
-                      {s}
-                    </span>
+                    <span>{s}</span>
                   </p>
                 ))}
               {signature && (
@@ -1675,6 +1837,44 @@ function PDFEditor({ file, annotations = {}, onAnnotate }) {
           </form>
         </aside>
       </div>
+      {notesSheetOpen && (
+        <Modal title={`Notes & annotations (${comments.length})`} onClose={() => setNotesSheetOpen(false)}>
+          <div className="pw-form">
+            {comments.length ? (
+              comments.map((c, i) => (
+                <div key={i} className="pw-pdf-comment">
+                  <span>Page 1</span>
+                  <p>{c}</p>
+                </div>
+              ))
+            ) : (
+              <p className="pw-muted">No notes added yet.</p>
+            )}
+            <form
+              className="pw-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (comment.trim()) {
+                  const next = [...comments, comment.trim()];
+                  setComments(next);
+                  setComment("");
+                  syncPdfAnnotations({ comments: next });
+                }
+              }}
+            >
+              <Field label="Add a page note">
+                <textarea
+                  value={comment}
+                  onChange={(e) => setComment(e.target.value)}
+                  rows="3"
+                  required
+                />
+              </Field>
+              <Button kind="primary" icon={MessageSquare} type="submit">Add note</Button>
+            </form>
+          </div>
+        </Modal>
+      )}
       {signing && (
         <Modal title="Electronic signature" onClose={() => setSigning(false)}>
           <form
@@ -1708,7 +1908,7 @@ function PDFEditor({ file, annotations = {}, onAnnotate }) {
   );
 }
 
-function ImageEditor({ file, annotations = {}, onAnnotate }) {
+function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = true }) {
   const [rotation, setRotation] = useState(annotations.rotation || 0);
   const [zoom, setZoom] = useState(annotations.zoom || 100);
   const [original, setOriginal] = useState(false);
@@ -1717,6 +1917,10 @@ function ImageEditor({ file, annotations = {}, onAnnotate }) {
   const [brightness, setBrightness] = useState(annotations.brightness || 100);
   const [annotation, setAnnotation] = useState(annotations.annotation || "");
   const img = new URL("../assets/duo/duo_welcome_01.png", import.meta.url).href;
+  const resolvedImageUrl =
+    file.url ||
+    (file.storageKey && serverConnected ? `/api/v1/files/${file.id}/stream` : "") ||
+    img;
 
   function syncImg(patch) {
     onAnnotate?.({
@@ -1833,7 +2037,7 @@ function ImageEditor({ file, annotations = {}, onAnnotate }) {
           className={`pw-image-preview ${crop && !original ? "crop-guide" : ""}`}
         >
           <img
-            src={file.url || img}
+            src={resolvedImageUrl}
             alt={file.name}
             style={{
               transform: original
@@ -1883,8 +2087,8 @@ function ImageEditor({ file, annotations = {}, onAnnotate }) {
         </Button>
         <a
           className="pw-btn"
-          href={file.url || img}
-          download={file.name + ".png"}
+          href={resolvedImageUrl}
+          download={file.originalName || file.name + ".png"}
         >
           Download original image
         </a>
@@ -1893,13 +2097,39 @@ function ImageEditor({ file, annotations = {}, onAnnotate }) {
   );
 }
 
+function assTimeToVtt(t) {
+  const m = /^(\d+):(\d{2}):(\d{2})\.(\d{2,3})$/.exec(String(t || "").trim());
+  if (!m) return null;
+  const hrs = String(m[1]).padStart(2, "0");
+  const ms = m[4].length === 2 ? `${m[4]}0` : m[4];
+  return `${hrs}:${m[2]}:${m[3]}.${ms}`;
+}
+
 function srtToVtt(rawText) {
   if (!rawText) return "";
   if (/^\s*WEBVTT/i.test(rawText)) return rawText;
-  const normalized = rawText
-    .replace(/\r\n|\r/g, "\n")
-    .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
-  return `WEBVTT\n\n${normalized}`;
+  const normalized = String(rawText).replace(/\r\n|\r/g, "\n");
+  if (/^Dialogue:/m.test(normalized)) {
+    const cues = [];
+    for (const line of normalized.split("\n")) {
+      if (!line.startsWith("Dialogue:")) continue;
+      const parts = line.slice(9).split(",");
+      if (parts.length < 10) continue;
+      const start = assTimeToVtt(parts[1]);
+      const end = assTimeToVtt(parts[2]);
+      if (!start || !end) continue;
+      const text = parts
+        .slice(9)
+        .join(",")
+        .replace(/\{[^}]*\}/g, "")
+        .replace(/\\[Nn]/g, "\n")
+        .trim();
+      if (text) cues.push(`${start} --> ${end}\n${text}`);
+    }
+    return `WEBVTT\n\n${cues.join("\n\n")}`;
+  }
+  const converted = normalized.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
+  return `WEBVTT\n\n${converted}`;
 }
 
 function VideoPlayer({
@@ -1915,9 +2145,11 @@ function VideoPlayer({
   startBackgroundFileDownload,
   cancelBackgroundDownload,
   onSubtitleSaved,
+  onNavigateVideo,
 }) {
   const videoRef = useRef(null);
   const filePickerRef = useRef(null);
+  const subtitlePickerRef = useRef(null);
   const [videoUrl, setVideoUrl] = useState(file.url || "");
   const [playbackMode, setPlaybackMode] = useState("native"); // native | iframe
   const [sourceKind, setSourceKind] = useState("loading"); // loading | opfs | local | server | drive | direct | iframe | needs-permission | missing
@@ -1932,10 +2164,23 @@ function VideoPlayer({
   const [bookmarkNote, setBookmarkNote] = useState("");
   const [embeddedTracks, setEmbeddedTracks] = useState(null);
   const [nativePlaybackError, setNativePlaybackError] = useState(null);
+  const [manualSubtitles, setManualSubtitles] = useState([]);
+  const [selectedExternalSub, setSelectedExternalSub] = useState("");
   const restoredRef = useRef(false);
 
+  const folderVideos = useMemo(() => {
+    const list = [file, ...(siblingFiles || []).filter((f) => f.type === "video")];
+    return list.sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), undefined, { numeric: true }));
+  }, [file, siblingFiles]);
+  const currentVideoIdx = folderVideos.findIndex((v) => v.id === file.id);
+  const prevVideo = currentVideoIdx > 0 ? folderVideos[currentVideoIdx - 1] : null;
+  const nextVideo =
+    currentVideoIdx >= 0 && currentVideoIdx < folderVideos.length - 1
+      ? folderVideos[currentVideoIdx + 1]
+      : null;
+
   const externalSubtitles = useMemo(() => {
-    return (siblingFiles || [])
+    const fromFolder = (siblingFiles || [])
       .filter((f) => isSubtitleFile(f))
       .map((f) => {
         try {
@@ -1950,7 +2195,8 @@ function VideoPlayer({
         }
       })
       .filter(Boolean);
-  }, [siblingFiles]);
+    return [...fromFolder, ...manualSubtitles];
+  }, [siblingFiles, manualSubtitles]);
 
   useEffect(() => {
     return () => {
@@ -2228,8 +2474,81 @@ function VideoPlayer({
     return () => controller.abort();
   }, [playbackMode, ready, videoUrl]);
 
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !ready || playbackMode !== "native") return;
+    function onKeyDown(e) {
+      const tag = e.target?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        if (video.paused) video.play().catch(() => {});
+        else video.pause();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        video.currentTime = Math.max(0, (video.currentTime || 0) - 10);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        video.currentTime = Math.min(video.duration || Infinity, (video.currentTime || 0) + 10);
+      } else if (e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        if (audioControls) audioControls.toggleMute();
+        else video.muted = !video.muted;
+      } else if (e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+        else video.requestFullscreen?.().catch(() => {});
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [ready, playbackMode, audioControls]);
+
+  function applyExternalSubtitleSelection(nextExtId) {
+    setSelectedExternalSub(nextExtId);
+    const video = videoRef.current;
+    if (!video?.textTracks) return;
+    const extTrackMap = new Map(externalSubtitles.map((s) => [s.name, s.id]));
+    for (let i = 0; i < video.textTracks.length; i++) {
+      const tr = video.textTracks[i];
+      const matchedId = extTrackMap.get(tr.label);
+      if (matchedId) {
+        tr.mode = matchedId === nextExtId ? "showing" : "disabled";
+      }
+    }
+  }
+
+  async function handleLoadLocalSubtitle(e) {
+    const picked = e.target.files?.[0];
+    e.target.value = "";
+    if (!picked) return;
+    try {
+      const raw = await picked.text();
+      const vtt = srtToVtt(raw);
+      const blob = new Blob([vtt], { type: "text/vtt" });
+      const url = URL.createObjectURL(blob);
+      const sub = { id: `manual-${uid()}`, name: picked.name, url };
+      setManualSubtitles((prev) => [...prev, sub]);
+      videoTracks?.subtitles?.select(-1);
+      setEmbeddedTracks((cur) => (cur ? { ...cur, subtitleIndex: -1 } : cur));
+      setSelectedExternalSub(sub.id);
+      requestAnimationFrame(() => applyExternalSubtitleSelection(sub.id));
+      notify(`Loaded subtitle “${picked.name}”`);
+    } catch {
+      notify("Could not read subtitle file.");
+    }
+  }
+
   return (
     <div className="pw-video-workspace">
+      <input
+        ref={subtitlePickerRef}
+        type="file"
+        accept=".srt,.vtt,.ass,.ssa,.sub,text/vtt"
+        hidden
+        onChange={handleLoadLocalSubtitle}
+      />
       <input
         ref={filePickerRef}
         type="file"
@@ -2350,8 +2669,18 @@ function VideoPlayer({
         {ready && playbackMode === "native" && (
           <div className="pw-video-controls">
             <div className="pw-video-skip" role="group" aria-label="Skip through video">
+              {prevVideo && onNavigateVideo && (
+                <Button type="button" onClick={() => onNavigateVideo(prevVideo.id)} title={prevVideo.name}>
+                  Prev
+                </Button>
+              )}
               <Button type="button" aria-label="Back 10 seconds" onClick={() => skip(-10)}>-10s</Button>
               <Button type="button" aria-label="Forward 10 seconds" onClick={() => skip(10)}>+10s</Button>
+              {nextVideo && onNavigateVideo && (
+                <Button type="button" onClick={() => onNavigateVideo(nextVideo.id)} title={nextVideo.name}>
+                  Next
+                </Button>
+              )}
             </div>
             <Select
               label="Speed"
@@ -2359,22 +2688,47 @@ function VideoPlayer({
               options={[0.75, 1, 1.25, 1.5, 2].map((rate) => ({ value: String(rate), label: `${rate}×` }))}
               onChange={(event) => applySpeed(Number(event.target.value))}
             />
-            {videoTracks?.subtitles?.options.some((track) => track.supported) && (
+            {(videoTracks?.subtitles?.options.some((track) => track.supported) || externalSubtitles.length > 0) && (
               <Select
                 label="Subtitles"
-                value={String(videoTracks.subtitleIndex)}
+                value={
+                  selectedExternalSub
+                    ? `ext:${selectedExternalSub}`
+                    : String(videoTracks?.subtitleIndex ?? -1)
+                }
                 options={[
                   { value: "-1", label: "Off" },
-                  ...videoTracks.subtitles.options.filter((track) => track.supported)
+                  ...(videoTracks?.subtitles?.options || [])
+                    .filter((track) => track.supported)
                     .map((track) => ({ value: String(track.index), label: track.label })),
+                  ...externalSubtitles.map((sub) => ({
+                    value: `ext:${sub.id}`,
+                    label: `${sub.name} (file)`,
+                  })),
                 ]}
                 onChange={(event) => {
-                  const subtitleIndex = Number(event.target.value);
-                  setEmbeddedTracks((current) => ({ ...current, subtitleIndex, subtitlesLoading: false, subtitleError: "" }));
-                  videoTracks.subtitles.select(subtitleIndex);
+                  const raw = event.target.value;
+                  if (raw.startsWith("ext:")) {
+                    const extId = raw.slice(4);
+                    videoTracks?.subtitles?.select(-1);
+                    setEmbeddedTracks((current) =>
+                      current ? { ...current, subtitleIndex: -1, subtitlesLoading: false, subtitleError: "" } : current,
+                    );
+                    applyExternalSubtitleSelection(extId);
+                  } else {
+                    const subtitleIndex = Number(raw);
+                    applyExternalSubtitleSelection("");
+                    setEmbeddedTracks((current) =>
+                      current ? { ...current, subtitleIndex, subtitlesLoading: false, subtitleError: "" } : current,
+                    );
+                    videoTracks?.subtitles?.select(subtitleIndex);
+                  }
                 }}
               />
             )}
+            <Button type="button" onClick={() => subtitlePickerRef.current?.click()}>
+              Load subtitle
+            </Button>
             {audioControls && audioVolume && (
               <div className="pw-video-volume" role="group" aria-label="Audio controls">
                 <IconButton
@@ -2531,7 +2885,7 @@ function VideoPlayer({
   );
 }
 
-export default function Editors() {
+export default function Editors({ fullscreen = false }) {
   const { id } = useParams();
   const {
     data,
@@ -2553,7 +2907,6 @@ export default function Editors() {
   const [closing, setClosing] = useState(null);
   const [conflict, setConflict] = useState(false);
   const [history, setHistory] = useState(false);
-  const [focus, setFocus] = useState(false);
   const [annotationDrafts, setAnnotationDrafts] = useState({});
 
   useEffect(() => {
@@ -2562,6 +2915,22 @@ export default function Editors() {
         prev.includes(file.id) ? prev : [...prev, file.id],
       );
   }, [file, setOpenDocs]);
+
+  useEffect(() => {
+    if (!file) return;
+    function onKeyDown(e) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        const isDirty =
+          (drafts[file.id] !== undefined && drafts[file.id] !== file.content) ||
+          annotationDrafts[file.id] !== undefined;
+        if (isDirty) save(file);
+        else notify("Already saved");
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
 
   if (!file)
     return (
@@ -2712,6 +3081,43 @@ export default function Editors() {
   }
 
   const isVideo = file.type === "video";
+  const isDocsStudio = file.type === "docx" || file.type === "xlsx";
+  const syncLabel =
+    serverConnected && !data.settings.offline
+      ? "Saved to Neon"
+      : "Saved on this device";
+
+  function toggleFullscreen() {
+    navigate(
+      fullscreen
+        ? `/workspace/editor/${file.id}`
+        : `/workspace/fullscreen/${file.id}`,
+    );
+  }
+
+  function handleDuplicate() {
+    const copy = {
+      ...file,
+      id: uid(),
+      name: file.name + " copy",
+      content: value,
+      annotations: activeAnnotations,
+      source: "App copy",
+      url: undefined,
+    };
+    commit(
+      "Document copied",
+      (d) => ({ ...d, files: [...d.files, copy] }),
+      "/workspace/editor/" + copy.id,
+    );
+    navigate((fullscreen ? "/workspace/fullscreen/" : "/workspace/editor/") + copy.id);
+  }
+
+  function handleBack() {
+    if (dirty) setClosing(file.id);
+    else navigate("/workspace/all-documents");
+  }
+
   const fileActions = (
     <>
         <Button kind="text" onClick={() => setHistory(true)}>
@@ -2728,136 +3134,120 @@ export default function Editors() {
         >
           Export copy
         </Button>
-        <Button
-          kind="text"
-          icon={Copy}
-          onClick={() => {
-            const copy = {
-              ...file,
-              id: uid(),
-              name: file.name + " copy",
-              content: value,
-              annotations: activeAnnotations,
-              source: "App copy",
-              url: undefined,
-            };
-            commit(
-              "Document copied",
-              (d) => ({ ...d, files: [...d.files, copy] }),
-              "/workspace/editor/" + copy.id,
-            );
-            navigate("/workspace/editor/" + copy.id);
-          }}
-        >
+        <Button kind="text" icon={Copy} onClick={handleDuplicate}>
           Save a copy
         </Button>
     </>
   );
 
   return (
-    <div className={`pw-editor${isVideo ? " pw-editor-video" : ""}${focus ? " focus" : ""}`}>
-      <div className="pw-doc-tabs" role="group" aria-label="Open documents">
-        {openDocs.map((docId) => {
-          const doc = data.files.find((f) => f.id === docId);
-          if (!doc) return null;
-          const isDirty =
-            (drafts[docId] !== undefined && drafts[docId] !== doc.content) ||
-            annotationDrafts[docId] !== undefined;
-          return (
-            <div className={docId === id ? "active" : ""} key={docId}>
-              <button
-                type="button"
-                className="pw-doc-tab-open"
-                aria-current={docId === id ? "page" : undefined}
-                title={doc.name}
-                onClick={() => navigate("/workspace/editor/" + docId)}
-              >
-                <span className="pw-doc-tab-name">{doc.name}</span>
-                <small>{doc.type.toUpperCase()}</small>
-                {isDirty && <span className="pw-doc-tab-dirty" role="img" aria-label="Unsaved changes" />}
-              </button>
-              <IconButton
-                type="button"
-                className="pw-doc-tab-close"
-                label={`Close ${doc.name}`}
-                onClick={() => closeDoc(docId)}
-              >
-                <X size={14} />
-              </IconButton>
+    <div className={`pw-editor${isVideo ? " pw-editor-video" : ""}${isDocsStudio ? " pw-editor-studio" : ""}${fullscreen ? " focus" : ""}`}>
+      {!fullscreen && openDocs.length > 1 && (
+        <div className="pw-doc-tabs" role="group" aria-label="Open documents">
+          {openDocs.map((docId) => {
+            const doc = data.files.find((f) => f.id === docId);
+            if (!doc) return null;
+            const isDirty =
+              (drafts[docId] !== undefined && drafts[docId] !== doc.content) ||
+              annotationDrafts[docId] !== undefined;
+            return (
+              <div className={docId === id ? "active" : ""} key={docId}>
+                <button
+                  type="button"
+                  className="pw-doc-tab-open"
+                  aria-current={docId === id ? "page" : undefined}
+                  title={doc.name}
+                  onClick={() => navigate("/workspace/editor/" + docId)}
+                >
+                  <span className="pw-doc-tab-name">{doc.name}</span>
+                  <small>{doc.type.toUpperCase()}</small>
+                  {isDirty && <span className="pw-doc-tab-dirty" role="img" aria-label="Unsaved changes" />}
+                </button>
+                <IconButton
+                  type="button"
+                  className="pw-doc-tab-close"
+                  label={`Close ${doc.name}`}
+                  onClick={() => closeDoc(docId)}
+                >
+                  <X size={14} />
+                </IconButton>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {!isDocsStudio && (
+        <div className="pw-editor-heading">
+          <div className="pw-row-wrap">
+            <IconButton label="Back to All Documents" onClick={handleBack}>
+              <ArrowLeft size={19} />
+            </IconButton>
+            <div>
+              <h1 title={isVideo ? file.name : undefined}>{file.name}</h1>
+              <p>
+                {isVideo ? "Video" : `${file.type.toUpperCase()} · ${file.source}`} ·{" "}
+                {dirty ? "Unsaved changes" : syncLabel}
+                {data.settings.offline ? " · Offline draft" : ""}
+              </p>
             </div>
-          );
-        })}
-      </div>
-      <div className="pw-editor-heading">
-        <div className="pw-row-wrap">
-          <IconButton
-            label="Back to All Documents"
-            onClick={() => navigate("/workspace/all-documents")}
-          >
-            <ArrowLeft size={19} />
-          </IconButton>
-          <div>
-            <h1 title={isVideo ? file.name : undefined}>{file.name}</h1>
-            <p>
-              {isVideo ? "Video" : `${file.type.toUpperCase()} · ${file.source}`} ·{" "}
-              {dirty
-                ? "Unsaved changes"
-                : serverConnected && !data.settings.offline
-                  ? "Saved to Neon"
-                  : "Saved on this device"}
-              {data.settings.offline ? " · Offline draft" : ""}
-            </p>
+          </div>
+          <div className="pw-row-wrap pw-editor-head-actions">
+            {isVideo ? (
+              <>
+                <IconButton
+                  label={fullscreen ? "Exit full screen" : "Maximize full screen"}
+                  onClick={toggleFullscreen}
+                >
+                  {fullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+                </IconButton>
+                <details className="pw-video-file-options">
+                  <summary className="pw-btn"><SlidersHorizontal size={16} aria-hidden="true" /> File options</summary>
+                  <div className="pw-video-file-menu">
+                    <Button kind="text" icon={fullscreen ? Minimize2 : Maximize2} onClick={toggleFullscreen}>
+                      {fullscreen ? "Exit full screen" : "Maximize full screen"}
+                    </Button>
+                    <Button kind="text" icon={Sparkles} onClick={() => bringDocumentsToAssistant([file.id], "max")}>
+                      Ask Max
+                    </Button>
+                    {fileActions}
+                  </div>
+                </details>
+              </>
+            ) : (
+              <>
+                <IconButton
+                  label={fullscreen ? "Exit full screen" : "Maximize full screen"}
+                  onClick={toggleFullscreen}
+                >
+                  {fullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+                </IconButton>
+                <Button
+                  icon={Sparkles}
+                  onClick={() => bringDocumentsToAssistant([file.id], "max")}
+                >
+                  Max
+                </Button>
+                <Button
+                  className="pw-desktop-only"
+                  icon={Download}
+                  onClick={exportFile}
+                >
+                  Export copy
+                </Button>
+              </>
+            )}
+            <Button
+              kind="primary"
+              icon={Save}
+              onClick={() => save()}
+              disabled={!dirty}
+            >
+              Save
+            </Button>
           </div>
         </div>
-        <div className="pw-row-wrap pw-editor-head-actions">
-          {isVideo ? (
-            <details className="pw-video-file-options">
-              <summary className="pw-btn"><SlidersHorizontal size={16} aria-hidden="true" /> File options</summary>
-              <div className="pw-video-file-menu">
-                <Button kind="text" icon={Maximize2} onClick={() => setFocus(!focus)}>
-                  {focus ? "Exit focus mode" : "Focus editor"}
-                </Button>
-                <Button kind="text" icon={Sparkles} onClick={() => bringDocumentsToAssistant([file.id], "max")}>
-                  Ask Max
-                </Button>
-                {fileActions}
-              </div>
-            </details>
-          ) : (
-            <>
-              <IconButton
-                className="pw-desktop-only"
-                label="Focus editor"
-                onClick={() => setFocus(!focus)}
-              >
-                <Maximize2 size={18} />
-              </IconButton>
-              <Button
-                icon={Sparkles}
-                onClick={() => bringDocumentsToAssistant([file.id], "max")}
-              >
-                Max
-              </Button>
-              <Button
-                className="pw-desktop-only"
-                icon={Download}
-                onClick={exportFile}
-              >
-                Export copy
-              </Button>
-            </>
-          )}
-          <Button
-            kind="primary"
-            icon={Save}
-            onClick={() => save()}
-            disabled={!dirty}
-          >
-            Save
-          </Button>
-        </div>
-      </div>
-      {!isVideo && <div className="pw-editor-secondary">{fileActions}</div>}
+      )}
+      {!isVideo && !isDocsStudio && <div className="pw-editor-secondary">{fileActions}</div>}
       {file.type === "note" ? (
         <RichCanvas
           key={id}
@@ -2868,20 +3258,74 @@ export default function Editors() {
           onAnnotate={changeAnnotations}
         />
       ) : file.type === "docx" ? (
-        <RichCanvas
+        <DocxDocsEditor
           key={id}
           file={file}
           value={value}
           onChange={change}
           annotations={activeAnnotations}
           onAnnotate={changeAnnotations}
-          paged
+          dirty={dirty}
+          syncLabel={syncLabel}
+          fullscreen={fullscreen}
+          onToggleFullscreen={toggleFullscreen}
+          onBack={handleBack}
+          onSave={() => save()}
+          onRename={(nextName) => update("files", file.id, { name: nextName }, "Document renamed")}
+          onToggleFavorite={() =>
+            update(
+              "files",
+              file.id,
+              { favorite: !file.favorite },
+              file.favorite ? "Favorite removed" : "Document favorited",
+            )
+          }
+          onOpenHistory={() => setHistory(true)}
+          onOpenCompare={() => setConflict(true)}
+          onExport={exportFile}
+          onDuplicate={handleDuplicate}
+          onTrash={() => {
+            update("files", file.id, { deleted: true }, "Moved to Trash");
+            navigate("/workspace/all-documents");
+          }}
+          onAskMax={() => bringDocumentsToAssistant([file.id], "max")}
         />
       ) : file.type === "xlsx" ? (
-        <SpreadsheetEditor key={id} value={value} onChange={change} />
+        <XlsxSheetsEditor
+          key={id}
+          file={file}
+          value={value}
+          onChange={change}
+          parseWorkbook={parseWorkbook}
+          evaluateFormula={evaluateFormula}
+          dirty={dirty}
+          syncLabel={syncLabel}
+          fullscreen={fullscreen}
+          onToggleFullscreen={toggleFullscreen}
+          onBack={handleBack}
+          onSave={() => save()}
+          onRename={(nextName) => update("files", file.id, { name: nextName }, "Workbook renamed")}
+          onToggleFavorite={() =>
+            update(
+              "files",
+              file.id,
+              { favorite: !file.favorite },
+              file.favorite ? "Favorite removed" : "Workbook favorited",
+            )
+          }
+          onOpenHistory={() => setHistory(true)}
+          onOpenCompare={() => setConflict(true)}
+          onExport={exportFile}
+          onDuplicate={handleDuplicate}
+          onTrash={() => {
+            update("files", file.id, { deleted: true }, "Moved to Trash");
+            navigate("/workspace/all-documents");
+          }}
+          onAskMax={() => bringDocumentsToAssistant([file.id], "max")}
+        />
       ) : file.type === "csv" ? (
         <SpreadsheetEditor key={id} value={value} onChange={change} csv />
-      ) : file.type === "txt" ? (
+      ) : ["txt", "srt", "vtt", "sub", "ass", "ssa"].includes(file.type) ? (
         <PlainTextEditor key={id} value={value} onChange={change} />
       ) : file.type === "md" ? (
         <MarkdownEditor key={id} value={value} onChange={change} />
@@ -2893,6 +3337,7 @@ export default function Editors() {
           file={file}
           annotations={activeAnnotations}
           onAnnotate={changeAnnotations}
+          serverConnected={serverConnected}
         />
       ) : file.type === "video" ? (
         <VideoPlayer
@@ -2913,6 +3358,7 @@ export default function Editors() {
           startBackgroundFileDownload={startBackgroundFileDownload}
           cancelBackgroundDownload={cancelBackgroundDownload}
           onSubtitleSaved={(subId, text) => update("files", subId, { content: text }, "")}
+          onNavigateVideo={(targetId) => navigate(`/workspace/editor/${targetId}`)}
         />
       ) : (
         <ImageEditor
@@ -2920,6 +3366,7 @@ export default function Editors() {
           file={file}
           annotations={activeAnnotations}
           onAnnotate={changeAnnotations}
+          serverConnected={serverConnected}
         />
       )}
       {closing && (

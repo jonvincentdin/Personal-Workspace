@@ -169,7 +169,26 @@ export function StoreProvider({ children }) {
   }, []);
   const [activeWorkout, setActiveWorkout] = useState(null);
   const [openDocs, setOpenDocs] = useState([]);
-  const [drafts, setDrafts] = useState({});
+  const [drafts, setDrafts] = useState(() => {
+    try {
+      const saved = localStorage.getItem("pw-unsaved-drafts-v1");
+      const parsed = saved ? JSON.parse(saved) : {};
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    try {
+      if (Object.keys(drafts).length === 0) {
+        localStorage.removeItem("pw-unsaved-drafts-v1");
+      } else {
+        localStorage.setItem("pw-unsaved-drafts-v1", JSON.stringify(drafts));
+      }
+    } catch {
+      // ignore quota errors
+    }
+  }, [drafts]);
   const [saveError, setSaveError] = useState(false);
   const [authUser, setAuthUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);

@@ -347,11 +347,14 @@ function Application() {
         : "Sync pending"
       : "Device only";
 
+  const isFullscreenEditor = location.pathname.includes("/workspace/fullscreen/");
+  const isEditorRoute = location.pathname.includes("/editor/") || isFullscreenEditor;
+
   return (
     <div className="pw-root" data-theme={theme}>
       {stage === "app" ? (
         <div
-          className={`pw-app ${primaryCollapsed ? "primary-collapsed" : ""} ${contextCollapsed ? "context-collapsed" : ""} ${assistant ? "assistant-open" : ""} ${location.pathname.includes("/editor/") ? "editor-route" : ""}`}
+          className={`pw-app ${primaryCollapsed ? "primary-collapsed" : ""} ${contextCollapsed ? "context-collapsed" : ""} ${assistant ? "assistant-open" : ""} ${isEditorRoute ? "editor-route" : ""} ${isFullscreenEditor ? "fullscreen-route" : ""}`}
           data-space={space === "settings" ? "settings" : active}
         >
           <aside className="pw-primary">
@@ -767,6 +770,7 @@ function Application() {
                       element={<Navigate to="/workspace/all-documents" replace />}
                     />
                     <Route path="/workspace/editor/:id" element={<Editors />} />
+                    <Route path="/workspace/fullscreen/:id" element={<Editors fullscreen />} />
                     <Route path="/workspace/:view" element={<Workspace />} />
                     <Route path="/lifestyle/:view" element={<Lifestyle />} />
                     <Route path="/inbox/:view" element={<Inbox />} />
@@ -789,7 +793,7 @@ function Application() {
               <Assistant />
             </div>
           </div>
-          {!assistant && !location.pathname.includes("/editor/") && (
+          {!assistant && !isEditorRoute && (
             <button
               type="button"
               className={`pw-companion-launcher ${pendingReminders.length > 0 ? "has-alerts" : ""}`}
@@ -917,18 +921,6 @@ function Application() {
                         : "Read-only mail & attachments",
                     icon: Mail,
                     fn: () => navigate("/inbox/all-inboxes"),
-                  },
-                  {
-                    label: `Ask ${assistantDog === "max" ? "Max" : "Badi"}`,
-                    sub: "Quick actions, navigation & AI helper",
-                    icon: Sparkles,
-                    fn: () => setAssistant(assistantDog),
-                  },
-                  {
-                    label: "Quick add",
-                    sub: "Create a task, goal, document, or meal",
-                    icon: Plus,
-                    fn: () => setQuick(true),
                   },
                   {
                     label: "Search everything",

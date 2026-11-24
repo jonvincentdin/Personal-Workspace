@@ -37,6 +37,26 @@ export function saveOfflineSubtitle(fileId, content) {
   }
 }
 
+export function removeOfflineSubtitle(fileId) {
+  if (!fileId) return;
+  try {
+    const raw = localStorage.getItem(OFFLINE_SUBS_KEY);
+    if (!raw) return;
+    const map = JSON.parse(raw);
+    if (map && fileId in map) {
+      delete map[fileId];
+      localStorage.setItem(OFFLINE_SUBS_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function getTotalOpfsStorageBytes() {
+  const index = listOpfsVideos();
+  return Object.values(index).reduce((sum, item) => sum + Number(item?.size || 0), 0);
+}
+
 const sessionBlobUrls = new Map();
 
 function openDb() {
