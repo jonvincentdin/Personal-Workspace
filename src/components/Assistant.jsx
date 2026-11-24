@@ -1109,13 +1109,14 @@ export default function Assistant() {
       p = { ...p, items: dedupedItems };
     }
 
-    // If user chose Yes to attach source images/files from the message as task references
+    // Prepare reference image files if user chose Yes (saved AFTER server confirm to avoid stale sync race)
+    let savedImageFiles = [];
     if (
       (p.type === "task" || p.type === "tasks_batch" || p.type === "task_update") &&
       p._sourceImages?.length > 0 &&
       p.attachSourceRefs !== false
     ) {
-      const savedImageFiles = p._sourceImages.map((im, idx) => ({
+      savedImageFiles = p._sourceImages.map((im, idx) => ({
         id: uid(),
         name: im.name || `Task reference ${idx + 1}.png`,
         type: "image",
@@ -1125,18 +1126,6 @@ export default function Assistant() {
         mediaUrl: im.dataUrl,
         modified: TODAY,
       }));
-      commit(
-        `Saved ${savedImageFiles.length} reference ${savedImageFiles.length === 1 ? "image" : "images"} to conversation_assets`,
-        (d) => ({
-          ...d,
-          folders: (d.folders || []).includes("conversation_assets")
-            ? d.folders
-            : [...(d.folders || []), "conversation_assets"],
-          files: [...d.files, ...savedImageFiles],
-        }),
-        null,
-        { undo: false },
-      );
       const refAttachments = [
         ...savedImageFiles.map((f) => ({ id: f.id, name: f.name, type: "image" })),
         ...(p._sourceDocs || []),
@@ -1149,7 +1138,25 @@ export default function Assistant() {
       try {
         const res = await api.confirmAssistantAction(p.id, p);
         if (res.data?.workspace) {
-          setData((prev) => ({ ...prev, ...res.data.workspace }));
+          if (savedImageFiles.length > 0) {
+            commit(
+              `Saved ${savedImageFiles.length} reference ${savedImageFiles.length === 1 ? "image" : "images"} to conversation_assets`,
+              (prev) => {
+                const merged = { ...prev, ...res.data.workspace };
+                return {
+                  ...merged,
+                  folders: (merged.folders || []).includes("conversation_assets")
+                    ? merged.folders
+                    : [...(merged.folders || []), "conversation_assets"],
+                  files: [...(merged.files || []), ...savedImageFiles],
+                };
+              },
+              null,
+              { undo: false },
+            );
+          } else {
+            setData((prev) => ({ ...prev, ...res.data.workspace }));
+          }
         }
         if (p.type === "tasks_batch" && !data.profile?.quiet) {
           const addedCount = (p.items || []).filter((i) => i?.title?.trim()).length;
