@@ -596,6 +596,12 @@ export function Settings({ onLock, onReplay }) {
                 ))}
               </div>
               <Toggle
+                label="Collapse sidebar on startup"
+                description="Start the workspace with the main sidebar collapsed so only the section subtabs remain open."
+                checked={settings.collapseSidebarOnStart !== false}
+                onChange={(v) => setting("collapseSidebarOnStart", v)}
+              />
+              <Toggle
                 label="Quiet companion mode"
                 description="Keep companion portraits still and minimize interruptions."
                 checked={data.profile.quiet}

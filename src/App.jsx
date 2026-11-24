@@ -144,7 +144,9 @@ function Application() {
     getPinResetTokenFromUrl() ? "pin-reset" : "splash",
   );
   const pin = useRef(null);
-  const [primaryCollapsed, setPrimaryCollapsed] = useState(false);
+  const [primaryCollapsed, setPrimaryCollapsed] = useState(
+    () => data.settings?.collapseSidebarOnStart !== false,
+  );
   const [contextCollapsed, setContextCollapsed] = useState(false);
   const [search, setSearch] = useState(false);
   const [notifications, setNotifications] = useState(false);
@@ -317,6 +319,8 @@ function Application() {
       const cleanUrl = `${window.location.pathname}#/plan/calendar`;
       window.history.replaceState({}, "", cleanUrl);
     }
+    setPrimaryCollapsed(data.settings?.collapseSidebarOnStart !== false);
+    setContextCollapsed(false);
     setStage("app");
     navigate("/plan/calendar");
     fetchServerWorkspace();
@@ -402,10 +406,6 @@ function Application() {
                     active === s && space !== "settings" ? "active" : ""
                   }
                   to={route(s)}
-                  onClick={() => {
-                    setPrimaryCollapsed(true);
-                    setContextCollapsed(false);
-                  }}
                 >
                   <Icon name={s[0].toUpperCase() + s.slice(1)} />
                   <span>{s[0].toUpperCase() + s.slice(1)}</span>
@@ -492,11 +492,7 @@ function Application() {
             </header>
             <nav aria-label={`${active} views`}>
               {viewEntries.map((v) => (
-                <NavLink
-                  key={v.to}
-                  to={v.to}
-                  onClick={() => setContextCollapsed(true)}
-                >
+                <NavLink key={v.to} to={v.to}>
                   <Icon name={v.icon} />
                   <span>{v.label}</span>
                   {v.label === "Tasks" && (

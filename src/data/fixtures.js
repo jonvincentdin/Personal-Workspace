@@ -100,6 +100,7 @@ export const initialData = {
     quiet: false,
   },
   settings: {
+    collapseSidebarOnStart: true,
     syncEnabled: true,
     mode: "Automatic",
     scheduled: true,

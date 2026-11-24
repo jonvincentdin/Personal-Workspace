@@ -1686,6 +1686,7 @@ export default function Workspace() {
                         </span>
                         <button
                           className="pw-file-name"
+                          title={f.name}
                           disabled={trash}
                           onClick={openFile}
                         >
