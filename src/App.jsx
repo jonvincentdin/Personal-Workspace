@@ -744,6 +744,18 @@ function Application() {
                       to={v.to}
                       className={activeView === v.label ? "active" : ""}
                     >
+                      {v.avatar && (
+                        <span
+                          className={`pw-subtab-avatar account-${v.avatar.index}`}
+                          aria-hidden="true"
+                        >
+                          {v.avatar.picture ? (
+                            <img src={v.avatar.picture} alt="" referrerPolicy="no-referrer" />
+                          ) : (
+                            v.avatar.initials
+                          )}
+                        </span>
+                      )}
                       <span>{v.label}</span>
                       {v.label === "Tasks" &&
                         data.tasks.filter(

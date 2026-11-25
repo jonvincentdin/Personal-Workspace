@@ -3802,20 +3802,29 @@ function buildWorkspaceTableQuery(text, ctx) {
                 await evaluateAchievements(client, req.userId);
               }
             }
-          } else if (p.type === "task_delete" && p.taskId) {
-            const prev = await client.query(
-              "SELECT id, title FROM tasks WHERE id = $1 AND user_id = $2",
-              [p.taskId, req.userId],
-            );
+          } else if (p.type === "task_delete") {
+            let prev = p.taskId
+              ? await client.query(
+                  "SELECT id, title FROM tasks WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+                  [p.taskId, req.userId],
+                )
+              : { rowCount: 0, rows: [] };
+            if (!prev.rowCount && p.title) {
+              prev = await client.query(
+                "SELECT id, title FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND LOWER(title) LIKE LOWER($2) ORDER BY updated_at DESC LIMIT 1",
+                [req.userId, `%${String(p.title).trim()}%`],
+              );
+            }
             if (prev.rowCount) {
+              const targetTaskId = prev.rows[0].id;
               previousState = { deleted: false };
               await client.query(
                 `UPDATE tasks SET deleted_at = NOW(), updated_at = NOW()
                  WHERE id = $1 AND user_id = $2`,
-                [p.taskId, req.userId],
+                [targetTaskId, req.userId],
               );
               resultEntityType = "task.delete";
-              resultEntityId = p.taskId;
+              resultEntityId = targetTaskId;
             }
           } else if (p.type === "project") {
             const projectId = crypto.randomUUID();

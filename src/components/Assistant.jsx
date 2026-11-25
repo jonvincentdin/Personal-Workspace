@@ -1139,7 +1139,11 @@ export default function Assistant() {
         const confirmPayload = { ...p };
         delete confirmPayload._sourceImages;
         delete confirmPayload._sourceDocs;
-        if (confirmPayload.type === "task_update" && !confirmPayload.taskId) {
+        if (
+          (confirmPayload.type === "task_update" ||
+            confirmPayload.type === "task_delete") &&
+          !confirmPayload.taskId
+        ) {
           const fallbackTask =
             data.tasks.find(
               (t) =>
@@ -1309,6 +1313,11 @@ export default function Assistant() {
         `${name} updated a task`,
         (d) => ({
           ...d,
+          folders:
+            savedImageFiles.length > 0 && !(d.folders || []).includes("conversation_assets")
+              ? [...(d.folders || []), "conversation_assets"]
+              : d.folders,
+          files: savedImageFiles.length > 0 ? [...(d.files || []), ...savedImageFiles] : d.files,
           tasks: d.tasks.map((t) =>
             t.id === p.taskId
               ? {
@@ -1317,10 +1326,17 @@ export default function Assistant() {
                   date: p.date !== undefined ? p.date : t.date,
                   time: p.time !== undefined ? p.time : t.time,
                   duration: Number(p.duration || t.duration || 30),
+                  repeat: p.repeat || t.repeat || "Never",
+                  reminder: p.reminder || t.reminder || "None",
                   priority: p.priority || t.priority,
                   status: p.status || t.status,
                   project: p.project || t.project,
                   notes: p.notes !== undefined ? p.notes : t.notes,
+                  checklist: Array.isArray(p.checklist) ? p.checklist : t.checklist,
+                  attachments:
+                    Array.isArray(p.attachments) && p.attachments.length
+                      ? [...(t.attachments || []), ...p.attachments]
+                      : t.attachments,
                 }
               : t,
           ),
@@ -2184,18 +2200,56 @@ export default function Assistant() {
                     setProposal({ ...proposal, notes: e.target.value })
                   }
                 />
-                {Array.isArray(proposal.checklist) && proposal.checklist.length > 0 && (
-                  <div className="pw-notice">
-                    <strong>Steps to add ({proposal.checklist.length})</strong>
-                    <ul style={{ margin: "6px 0 0 18px", padding: 0 }}>
-                      {proposal.checklist.map((step, idx) => (
-                        <li key={idx}>
-                          {typeof step === "string" ? step : step.title}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
+                <div className="pw-batch-list">
+                  <strong>Steps ({(proposal.checklist || []).length})</strong>
+                  {(proposal.checklist || []).map((step, idx) => {
+                    const stepTitle = typeof step === "string" ? step : step.title || "";
+                    return (
+                      <div className="pw-batch-row" key={idx}>
+                        <input
+                          aria-label={`Step ${idx + 1}`}
+                          value={stepTitle}
+                          onChange={(e) => {
+                            const next = [...(proposal.checklist || [])];
+                            next[idx] = {
+                              title: e.target.value,
+                              done: typeof step === "object" ? Boolean(step.done) : false,
+                            };
+                            setProposal({ ...proposal, checklist: next });
+                          }}
+                        />
+                        <IconButton
+                          type="button"
+                          label={`Remove step ${idx + 1}`}
+                          onClick={() =>
+                            setProposal({
+                              ...proposal,
+                              checklist: (proposal.checklist || []).filter((_, j) => j !== idx),
+                            })
+                          }
+                        >
+                          <Trash2 size={14} />
+                        </IconButton>
+                      </div>
+                    );
+                  })}
+                  <Button
+                    type="button"
+                    kind="text"
+                    icon={Plus}
+                    onClick={() =>
+                      setProposal({
+                        ...proposal,
+                        checklist: [
+                          ...(proposal.checklist || []),
+                          { title: "New step", done: false },
+                        ],
+                      })
+                    }
+                  >
+                    Add step
+                  </Button>
+                </div>
               </>
             )}
 
@@ -2917,7 +2971,7 @@ export default function Assistant() {
           />
           <div className="pw-composer-actions">
             <IconButton
-              label="Bring documents from All Documents"
+              label="Attach documents from App Drive"
               type="button"
               className={docPickerOpen || attachedDocs.length > 0 ? "pw-rag-attached-btn" : ""}
               disabled={thinking}

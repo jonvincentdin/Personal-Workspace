@@ -6913,9 +6913,16 @@ body {
 }
 .pw-work-area.spectating {
   position: relative;
+}
+.pw-work-area.spectating::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 40;
   animation: pw-spectate-pulse 2s ease-in-out infinite;
 }
-.pw-work-area.spectating.phase-done {
+.pw-work-area.spectating.phase-done::after {
   animation: none;
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--teal) 75%, transparent);
 }

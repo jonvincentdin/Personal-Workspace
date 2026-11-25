@@ -1647,7 +1647,7 @@ function Projects() {
                         modified: TODAY,
                       },
                       "Project note created",
-                      "/workspace/all-documents",
+                      "/workspace/app-drive",
                     );
                     window.location.hash = "/workspace/editor/" + created.id;
                   }

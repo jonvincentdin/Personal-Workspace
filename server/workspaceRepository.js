@@ -743,6 +743,20 @@ export async function syncWorkspaceSnapshot(userId, snapshot, knownLibrary) {
     }
 
     if (Array.isArray(snapshot.routines)) {
+      const keepRoutineIds = snapshot.routines.map((r) => r?.id).filter(Boolean);
+      if (keepRoutineIds.length > 0) {
+        await client.query(
+          "DELETE FROM routine_runs WHERE user_id = $1 AND template_id IS NOT NULL AND NOT (template_id = ANY($2::text[]))",
+          [userId, keepRoutineIds],
+        );
+        await client.query(
+          "DELETE FROM routine_templates WHERE user_id = $1 AND NOT (id = ANY($2::text[]))",
+          [userId, keepRoutineIds],
+        );
+      } else {
+        await client.query("DELETE FROM routine_runs WHERE user_id = $1", [userId]);
+        await client.query("DELETE FROM routine_templates WHERE user_id = $1", [userId]);
+      }
       for (const r of snapshot.routines) {
         await client.query(
           `INSERT INTO routine_templates (id, user_id, title, repeat_rule, steps, updated_at)
@@ -786,6 +800,20 @@ export async function syncWorkspaceSnapshot(userId, snapshot, knownLibrary) {
     }
 
     if (Array.isArray(snapshot.automations)) {
+      const keepAutoIds = snapshot.automations.map((a) => a?.id).filter(Boolean);
+      if (keepAutoIds.length > 0) {
+        await client.query(
+          "DELETE FROM automation_runs WHERE user_id = $1 AND rule_id IS NOT NULL AND NOT (rule_id = ANY($2::text[]))",
+          [userId, keepAutoIds],
+        );
+        await client.query(
+          "DELETE FROM automation_rules WHERE user_id = $1 AND NOT (id = ANY($2::text[]))",
+          [userId, keepAutoIds],
+        );
+      } else {
+        await client.query("DELETE FROM automation_runs WHERE user_id = $1", [userId]);
+        await client.query("DELETE FROM automation_rules WHERE user_id = $1", [userId]);
+      }
       for (const a of snapshot.automations) {
         await client.query(
           `INSERT INTO automation_rules (id, user_id, title, when_trigger, if_condition, then_action, enabled, updated_at)
@@ -909,6 +937,23 @@ export async function syncWorkspaceSnapshot(userId, snapshot, knownLibrary) {
     }
 
     if (Array.isArray(snapshot.presets)) {
+      const keepPresetIds = snapshot.presets.map((p) => p?.id).filter(Boolean);
+      if (keepPresetIds.length > 0) {
+        await client.query(
+          "UPDATE workout_sessions SET preset_id = NULL WHERE user_id = $1 AND preset_id IS NOT NULL AND NOT (preset_id = ANY($2::text[]))",
+          [userId, keepPresetIds],
+        );
+        await client.query(
+          "DELETE FROM workout_presets WHERE user_id = $1 AND NOT (id = ANY($2::text[]))",
+          [userId, keepPresetIds],
+        );
+      } else {
+        await client.query(
+          "UPDATE workout_sessions SET preset_id = NULL WHERE user_id = $1",
+          [userId],
+        );
+        await client.query("DELETE FROM workout_presets WHERE user_id = $1", [userId]);
+      }
       for (const p of snapshot.presets) {
         await client.query(
           `INSERT INTO workout_presets (id, user_id, title, equipment, duration_minutes, exercises, archived, updated_at)
@@ -1000,6 +1045,15 @@ export async function syncWorkspaceSnapshot(userId, snapshot, knownLibrary) {
     }
 
     if (Array.isArray(snapshot.measurements)) {
+      const keepMeasIds = snapshot.measurements.map((b) => b?.id).filter(Boolean);
+      if (keepMeasIds.length > 0) {
+        await client.query(
+          "DELETE FROM measurements WHERE user_id = $1 AND NOT (id = ANY($2::text[]))",
+          [userId, keepMeasIds],
+        );
+      } else {
+        await client.query("DELETE FROM measurements WHERE user_id = $1", [userId]);
+      }
       for (const b of snapshot.measurements) {
         await client.query(
           `INSERT INTO measurements (id, user_id, measured_on, weight_kg, height_cm, notes)

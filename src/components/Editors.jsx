@@ -2938,8 +2938,8 @@ export default function Editors({ fullscreen = false }) {
         title="This document isn’t available."
         text="It may have been removed or was only available in a previous session."
       >
-        <Button onClick={() => navigate("/workspace/all-documents")}>
-          Back to All Documents
+        <Button onClick={() => navigate("/workspace/app-drive")}>
+          Back to App Drive
         </Button>
       </Empty>
     );
@@ -3115,7 +3115,7 @@ export default function Editors({ fullscreen = false }) {
 
   function handleBack() {
     if (dirty) setClosing(file.id);
-    else navigate("/workspace/all-documents");
+    else navigate("/workspace/app-drive");
   }
 
   const fileActions = (
@@ -3179,7 +3179,7 @@ export default function Editors({ fullscreen = false }) {
       {!isDocsStudio && (
         <div className="pw-editor-heading">
           <div className="pw-row-wrap">
-            <IconButton label="Back to All Documents" onClick={handleBack}>
+            <IconButton label="Back to App Drive" onClick={handleBack}>
               <ArrowLeft size={19} />
             </IconButton>
             <div>
