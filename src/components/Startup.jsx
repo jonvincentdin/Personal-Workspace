@@ -3,6 +3,7 @@ import { Delete, Mail, Moon, Sun, ShieldCheck } from "lucide-react";
 import { Button, IconButton, Field, Mascot } from "./ui";
 import { useStore } from "./Store";
 import { api } from "../lib/apiClient";
+import { playTap, playDelete, playSuccess } from "../lib/soundEffects";
 
 export function Brand({ onClick }) {
   return (
@@ -142,12 +143,14 @@ export default function Startup({
       return;
     }
     if (key === "Backspace") {
+      playDelete();
       setCode((v) => v.slice(0, -1));
       return;
     }
     if (!/^\d$/.test(key)) return;
     const next = code + key;
     if (next.length > 6) return;
+    playTap();
     setCode(next);
     setError("");
 
@@ -225,6 +228,7 @@ export default function Startup({
           setPinVerified(true);
           setCode("");
           setSubmitting(false);
+          playSuccess();
           onEnter();
           return;
         } catch (err) {
@@ -361,7 +365,7 @@ export default function Startup({
         </main>
       ) : (
         <main className="pw-auth-wrap">
-          <section className="pw-auth-card">
+          <section className={`pw-auth-card ${isPin ? "pw-pin-bare" : ""}`}>
             {isResetStep && tokenState === "verifying" ? (
               <>
                 <ShieldCheck className="pw-auth-symbol" />

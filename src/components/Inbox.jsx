@@ -32,6 +32,8 @@ export default function Inbox() {
   const [attachment, setAttachment] = useState(null);
   const [loading, setLoading] = useState(false);
   const [liveMessages, setLiveMessages] = useState([]);
+  const [hasLoadedLive, setHasLoadedLive] = useState(false);
+  const [accountErrors, setAccountErrors] = useState([]);
 
   const googleAccounts = data.driveAccounts || [];
   const accountKeyParam = view?.startsWith("account-")
@@ -58,9 +60,11 @@ export default function Inbox() {
     try {
       setLoading(true);
       const res = await api.getMailMessages();
-      setLiveMessages(res.data || []);
-    } catch {
-      // Keep cached
+      setLiveMessages(Array.isArray(res.data) ? res.data : []);
+      setAccountErrors(Array.isArray(res.errors) ? res.errors : []);
+      setHasLoadedLive(true);
+    } catch (err) {
+      setAccountErrors([{ email: "Gmail", reason: err?.message || "Could not reach Gmail API." }]);
     } finally {
       setLoading(false);
     }
@@ -73,7 +77,7 @@ export default function Inbox() {
     return () => clearTimeout(id);
   }, [loadMessages]);
 
-  const sourceMessages = liveMessages.length ? liveMessages : emails;
+  const sourceMessages = connected && hasLoadedLive ? liveMessages : liveMessages.length ? liveMessages : emails;
   const rows = sourceMessages.filter(
     (m) =>
       (!activeAccount ||
@@ -130,6 +134,18 @@ export default function Inbox() {
             : "Gmail sign-in is unavailable on this deployment."}
         </span>
       </div>
+      {accountErrors.length > 0 && (
+        <div className="pw-notice" role="status" style={{ marginBottom: 12 }}>
+          <strong>Some mailboxes need attention:</strong>{" "}
+          {accountErrors.map((e) => `${e.email}: ${e.reason}`).join(" · ")}{" "}
+          <Button
+            kind="text"
+            onClick={() => navigate("/settings?section=connected-apps")}
+          >
+            Open Connected Apps
+          </Button>
+        </div>
+      )}
       {activeAccount && (
         <div className="pw-account-strip">
           <span className={`pw-account-dot account-${activeAccountIndex}`} />

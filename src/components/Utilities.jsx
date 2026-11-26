@@ -291,6 +291,8 @@ export function Settings({ onLock, onReplay }) {
     fetchServerWorkspace,
     setAuthUser,
     setServerConnected,
+    followCompanion,
+    setFollowCompanion,
   } = useStore();
   const [opfsVideos, setOpfsVideos] = useState(() =>
     Object.values(listOpfsVideos()),
@@ -318,15 +320,15 @@ export function Settings({ onLock, onReplay }) {
   const [sync, setSync] = useState(false);
   const [connect, setConnect] = useState(null);
   const [aiModal, setAiModal] = useState(false);
-  const [aiForm, setAiForm] = useState({
-    mode: providers.aiMode || "cloud",
-    provider: providers.aiCloudProvider || providers.aiProvider || "gemini",
+  const [aiConnectors, setAiConnectors] = useState([]);
+  const [aiConnectorsLoading, setAiConnectorsLoading] = useState(false);
+  const [aiConnectorsSaving, setAiConnectorsSaving] = useState(false);
+  const [newConnector, setNewConnector] = useState({
+    label: "",
+    provider: "gemini",
     apiKey: "",
-    model: providers.aiCloudModel || providers.aiModel || "gemini-3.5-flash",
-    baseUrl: providers.aiBaseUrl || "",
-    kosmosBaseUrl: providers.kosmosBaseUrl || "http://localhost:11434",
-    kosmosModel: providers.kosmosModel || "kosmos",
-    kosmosApiKey: "",
+    model: "gemini-2.5-flash",
+    baseUrl: "",
   });
   const settings = data.settings;
 
@@ -447,16 +449,25 @@ export function Settings({ onLock, onReplay }) {
             </button>
           ))}
         </nav>
-        <select
-          className="pw-settings-mobile"
-          aria-label="Settings section"
-          value={section}
-          onChange={(e) => setSection(e.target.value)}
+        <div
+          className="pw-settings-pills"
+          role="tablist"
+          aria-label="Settings sections"
         >
-          {sections.map(([s]) => (
-            <option key={s}>{s}</option>
+          {sections.map(([s, I]) => (
+            <button
+              key={s}
+              type="button"
+              role="tab"
+              aria-selected={section === s}
+              className={section === s ? "active" : ""}
+              onClick={() => setSection(s)}
+            >
+              <I size={15} />
+              <span>{s}</span>
+            </button>
           ))}
-        </select>
+        </div>
         <section className="pw-settings-content">
           <h2>{section}</h2>
           {section === "Profile" ? (
@@ -616,6 +627,12 @@ export function Settings({ onLock, onReplay }) {
                 description="Keep companion portraits still and minimize interruptions."
                 checked={data.profile.quiet}
                 onChange={(v) => profile("quiet", v)}
+              />
+              <Toggle
+                label="Interaction sound effects"
+                description="Play subtle tactile chimes for clicks, PIN keys, and confirmations."
+                checked={settings.soundEffects !== false}
+                onChange={(v) => setting("soundEffects", v)}
               />
               <p className="pw-muted">
                 System reduced-motion preferences are respected automatically.
@@ -1082,49 +1099,44 @@ export function Settings({ onLock, onReplay }) {
               </div>
               <div className="pw-setting-row">
                 <div>
-                  <strong>Cloud AI & Kosmos (Local AI) Configuration</strong>
+                  <strong>AI API Connectors (Automatic Failover)</strong>
                   <p>
-                    Cloud:{" "}
-                    {providers.cloudAiConfigured
-                      ? `${providers.aiCloudProvider || "gemini"} (${providers.aiCloudModel || "gemini-3.5-flash"})`
-                      : "Not configured"}{" "}
-                    · Kosmos: {providers.kosmosConfigured ? providers.kosmosModel : "Not configured"}
+                    {providers.aiConnectorsCount > 0
+                      ? `${providers.aiConnectorsCount} active ${providers.aiConnectorsCount === 1 ? "connector" : "connectors"} · Calls #1 first and redirects to the next until success`
+                      : "No AI connectors added yet. Add Gemini, Kosmos, or any compatible API."}
                   </p>
-                  {providers.aiManagedByHost && (
-                    <p>Set the AI environment variables in Vercel and redeploy. Kosmos needs an endpoint the deployed app can reach.</p>
-                  )}
                 </div>
-                {!providers.aiManagedByHost && <Button
-                  onClick={() => {
-                    setAiForm((prev) => ({
-                      ...prev,
-                      mode: providers.aiMode || prev.mode || "cloud",
-                      provider:
-                        providers.aiCloudProvider ||
-                        (providers.aiProvider !== "kosmos"
-                          ? providers.aiProvider
-                          : "gemini") ||
-                        "gemini",
-                      model:
-                        providers.aiCloudModel ||
-                        (providers.aiModel !== "kosmos"
-                          ? providers.aiModel
-                          : "gemini-3.5-flash") ||
-                        "gemini-3.5-flash",
-                      baseUrl: providers.aiBaseUrl || prev.baseUrl || "",
-                      kosmosBaseUrl:
-                        providers.kosmosBaseUrl ||
-                        prev.kosmosBaseUrl ||
-                        "http://localhost:11434",
-                      kosmosModel:
-                        providers.kosmosModel || prev.kosmosModel || "kosmos",
-                    }));
+                <Button
+                  onClick={async () => {
                     setAiModal(true);
+                    setAiConnectorsLoading(true);
+                    try {
+                      const res = await api.getAiConnectors();
+                      setAiConnectors(res?.data?.connectors || []);
+                      if (res?.data?.providers) setProviders(res.data.providers);
+                    } catch (err) {
+                      notify(err.message);
+                    } finally {
+                      setAiConnectorsLoading(false);
+                    }
                   }}
                 >
-                  Configure Cloud AI & Kosmos
-                </Button>}
+                  Manage AI Connectors
+                </Button>
               </div>
+              <Toggle
+                label="Follow companion automatically"
+                description="Automatically navigate to the page Max or Badi is working on (on by default)."
+                checked={followCompanion}
+                onChange={(v) => {
+                  setFollowCompanion(v);
+                  notify(
+                    v
+                      ? "Follow companion enabled"
+                      : "Follow companion paused",
+                  );
+                }}
+              />
               <Toggle
                 label="Quiet mode"
                 checked={data.profile.quiet}
@@ -1392,138 +1404,257 @@ export function Settings({ onLock, onReplay }) {
       )}
       {aiModal && (
         <Modal
-          title="Configure Cloud AI & Kosmos (Local AI) for Max & Badi"
+          title="AI API Connectors (Automatic Failover)"
           onClose={() => setAiModal(false)}
           wide
         >
-          <div className="pw-notice">
-            Max and Badi can run on your <strong>Cloud AI API</strong> (Gemini,
-            OpenAI, Groq, etc.) or your own local AI <strong>Kosmos</strong> (
-            <code>KOSMOS_BASE_URL</code>, <code>KOSMOS_MODEL</code> in{" "}
-            <code>.env</code>).
-          </div>
-          <form
-            className="pw-form"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              try {
-                const res = await api.saveAiConfig(aiForm);
-                if (res?.data?.providers) setProviders(res.data.providers);
-                notify(
-                  aiForm.mode === "kosmos"
-                    ? "Kosmos configuration saved."
-                    : "Cloud AI configuration saved.",
-                );
-                setAiModal(false);
-              } catch (err) {
-                notify(err.message);
-              }
-            }}
-          >
-            <Select
-              label="Active AI Engine (AI_MODE)"
-              options={[
-                { value: "cloud", label: "Cloud AI API (Gemini / OpenAI / Groq)" },
-                { value: "kosmos", label: "Kosmos (Local AI)" },
-              ]}
-              value={aiForm.mode}
-              onChange={(e) =>
-                setAiForm({ ...aiForm, mode: e.target.value })
-              }
-            />
-            <h3>Kosmos (Local AI)</h3>
+          <div className="pw-form">
+            <p className="pw-muted">
+              Add as many AI APIs as you want (Gemini, Kosmos, Groq, OpenRouter,
+              OpenAI, Anthropic, or custom). When Max or Badi calls AI, it tries
+              connector #1 first and automatically redirects to the next enabled
+              connector until one succeeds. Keys are stored encrypted in your
+              workspace database (no .env required).
+            </p>
+
+            {aiConnectorsLoading ? (
+              <p className="pw-muted">Loading connectors…</p>
+            ) : aiConnectors.length === 0 ? (
+              <div className="pw-notice">
+                No AI connectors added yet. Add your first Gemini or Kosmos API
+                below.
+              </div>
+            ) : (
+              <div className="pw-modal-stack" style={{ marginBottom: 12 }}>
+                {aiConnectors.map((conn, idx) => (
+                  <div
+                    key={conn.id}
+                    className="pw-setting-row"
+                    style={{
+                      border: "1px solid var(--border)",
+                      borderRadius: 12,
+                      padding: "10px 12px",
+                    }}
+                  >
+                    <div>
+                      <strong>
+                        #{idx + 1} · {conn.label}
+                      </strong>
+                      <p style={{ margin: "2px 0 0" }}>
+                        {conn.provider.toUpperCase()} · {conn.model}
+                        {conn.baseUrl ? ` · ${conn.baseUrl}` : ""}
+                        {conn.hasApiKey || conn.apiKey ? " · Key saved ✓" : ""}
+                      </p>
+                    </div>
+                    <div className="pw-row-wrap" style={{ gap: 6 }}>
+                      <Button
+                        type="button"
+                        kind={conn.enabled ? "selected" : ""}
+                        onClick={() =>
+                          setAiConnectors((prev) =>
+                            prev.map((c, i) =>
+                              i === idx ? { ...c, enabled: !c.enabled } : c,
+                            ),
+                          )
+                        }
+                      >
+                        {conn.enabled ? "On" : "Off"}
+                      </Button>
+                      <Button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() =>
+                          setAiConnectors((prev) => {
+                            const next = [...prev];
+                            [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                            return next;
+                          })
+                        }
+                      >
+                        ↑
+                      </Button>
+                      <Button
+                        type="button"
+                        disabled={idx === aiConnectors.length - 1}
+                        onClick={() =>
+                          setAiConnectors((prev) => {
+                            const next = [...prev];
+                            [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                            return next;
+                          })
+                        }
+                      >
+                        ↓
+                      </Button>
+                      <Button
+                        type="button"
+                        kind="danger"
+                        onClick={() =>
+                          setAiConnectors((prev) =>
+                            prev.filter((_, i) => i !== idx),
+                          )
+                        }
+                      >
+                        Remove
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "12px 0" }} />
+            <strong style={{ display: "block", marginBottom: 8 }}>
+              Add a new AI connector
+            </strong>
+            <div className="pw-form-grid">
+              <Field
+                label="Connector name"
+                value={newConnector.label}
+                onChange={(e) =>
+                  setNewConnector({ ...newConnector, label: e.target.value })
+                }
+                placeholder="e.g. Gemini Primary or Kosmos Local"
+              />
+              <Select
+                label="Provider"
+                options={[
+                  { value: "gemini", label: "Google Gemini" },
+                  { value: "kosmos", label: "Kosmos API" },
+                  { value: "groq", label: "Groq" },
+                  { value: "openrouter", label: "OpenRouter" },
+                  { value: "openai", label: "OpenAI" },
+                  { value: "anthropic", label: "Anthropic" },
+                  { value: "custom", label: "Custom OpenAI-compatible" },
+                ]}
+                value={newConnector.provider}
+                onChange={(e) => {
+                  const p = e.target.value;
+                  const defaults = {
+                    gemini: "gemini-2.5-flash",
+                    kosmos: "kosmos",
+                    groq: "llama-3.3-70b-versatile",
+                    openrouter: "google/gemini-2.5-flash",
+                    openai: "gpt-4o-mini",
+                    anthropic: "claude-3-5-haiku-latest",
+                    custom: "gpt-4o-mini",
+                  };
+                  setNewConnector({
+                    ...newConnector,
+                    provider: p,
+                    model: defaults[p] || newConnector.model,
+                    baseUrl: p === "kosmos" ? "http://localhost:11434" : "",
+                  });
+                }}
+              />
+            </div>
+            <div className="pw-form-grid">
+              <Field
+                label="API Key"
+                type="password"
+                value={newConnector.apiKey}
+                onChange={(e) =>
+                  setNewConnector({ ...newConnector, apiKey: e.target.value })
+                }
+                placeholder={
+                  newConnector.provider === "kosmos"
+                    ? "Optional token for Kosmos API"
+                    : "Paste your API key"
+                }
+              />
+              <Field
+                label="Model"
+                value={newConnector.model}
+                onChange={(e) =>
+                  setNewConnector({ ...newConnector, model: e.target.value })
+                }
+                placeholder="gemini-2.5-flash"
+              />
+            </div>
             <Field
-              label="KOSMOS_BASE_URL (Local Kosmos server URL)"
-              value={aiForm.kosmosBaseUrl}
+              label="Base URL (required for Kosmos / Custom, optional for Gemini)"
+              value={newConnector.baseUrl}
               onChange={(e) =>
-                setAiForm({ ...aiForm, kosmosBaseUrl: e.target.value })
-              }
-              placeholder="http://localhost:11434"
-              required
-            />
-            <Field
-              label="KOSMOS_MODEL (Local model name)"
-              value={aiForm.kosmosModel}
-              onChange={(e) =>
-                setAiForm({ ...aiForm, kosmosModel: e.target.value })
-              }
-              placeholder="kosmos"
-              required
-            />
-            <Field
-              label="KOSMOS_API_KEY (optional local auth token)"
-              type="password"
-              value={aiForm.kosmosApiKey}
-              onChange={(e) =>
-                setAiForm({ ...aiForm, kosmosApiKey: e.target.value })
-              }
-              placeholder="Leave blank if your local Kosmos server does not require a token"
-            />
-            <h3>Cloud AI API</h3>
-            <Select
-              label="Cloud AI Provider (AI_PROVIDER)"
-              options={[
-                { value: "gemini", label: "Google Gemini" },
-                { value: "openai", label: "OpenAI" },
-                { value: "groq", label: "Groq" },
-                { value: "openrouter", label: "OpenRouter" },
-                { value: "anthropic", label: "Anthropic Claude" },
-              ]}
-              value={aiForm.provider}
-              onChange={(e) => {
-                const nextProvider = e.target.value;
-                const defaults = {
-                  gemini: "gemini-3.5-flash",
-                  openai: "gpt-4o-mini",
-                  groq: "llama-3.3-70b-versatile",
-                  openrouter: "google/gemini-3.5-flash",
-                  anthropic: "claude-3-5-haiku-latest",
-                };
-                setAiForm({
-                  ...aiForm,
-                  provider: nextProvider,
-                  model: defaults[nextProvider] || aiForm.model,
-                });
-              }}
-            />
-            <Field
-              label="AI_API_KEY (Cloud API Key)"
-              type="password"
-              value={aiForm.apiKey}
-              onChange={(e) =>
-                setAiForm({ ...aiForm, apiKey: e.target.value })
+                setNewConnector({ ...newConnector, baseUrl: e.target.value })
               }
               placeholder={
-                providers.cloudAiConfigured
-                  ? "Already saved in .env (leave blank to keep existing key)"
-                  : "Paste your shared API key (e.g. AIza..., sk-..., gsk_...)"
+                newConnector.provider === "kosmos"
+                  ? "http://localhost:11434 or https://your-kosmos-api.example.com"
+                  : "Leave blank for official provider endpoint"
               }
             />
-            <Field
-              label="AI_MODEL (Cloud Model)"
-              value={aiForm.model}
-              onChange={(e) =>
-                setAiForm({ ...aiForm, model: e.target.value })
-              }
-              placeholder="gemini-3.5-flash"
-            />
-            <Field
-              label="AI_BASE_URL (optional custom cloud endpoint)"
-              value={aiForm.baseUrl}
-              onChange={(e) =>
-                setAiForm({ ...aiForm, baseUrl: e.target.value })
-              }
-              placeholder="Leave blank for official provider endpoint"
-            />
-            <div className="pw-form-actions">
+            <div className="pw-row-wrap" style={{ marginTop: 8 }}>
+              <Button
+                type="button"
+                onClick={() => {
+                  if (
+                    newConnector.provider !== "kosmos" &&
+                    !newConnector.apiKey.trim()
+                  ) {
+                    notify("Enter an API key for this provider.");
+                    return;
+                  }
+                  const label =
+                    newConnector.label.trim() ||
+                    `${newConnector.provider.toUpperCase()} #${aiConnectors.length + 1}`;
+                  setAiConnectors((prev) => [
+                    ...prev,
+                    {
+                      id: `conn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                      label,
+                      provider: newConnector.provider,
+                      apiKey: newConnector.apiKey.trim(),
+                      hasApiKey: Boolean(newConnector.apiKey.trim()),
+                      model:
+                        newConnector.model.trim() ||
+                        (newConnector.provider === "kosmos"
+                          ? "kosmos"
+                          : "gemini-2.5-flash"),
+                      baseUrl: newConnector.baseUrl.trim(),
+                      enabled: true,
+                    },
+                  ]);
+                  setNewConnector({
+                    label: "",
+                    provider: "gemini",
+                    apiKey: "",
+                    model: "gemini-2.5-flash",
+                    baseUrl: "",
+                  });
+                }}
+              >
+                + Add to Failover List
+              </Button>
+            </div>
+
+            <div className="pw-form-actions" style={{ marginTop: 14 }}>
               <Button type="button" onClick={() => setAiModal(false)}>
                 Cancel
               </Button>
-              <Button kind="primary" type="submit">
-                Save Cloud AI & Kosmos settings
+              <Button
+                type="button"
+                kind="primary"
+                disabled={aiConnectorsSaving}
+                onClick={async () => {
+                  setAiConnectorsSaving(true);
+                  try {
+                    const res = await api.saveAiConnectors(aiConnectors);
+                    if (res?.data?.providers) setProviders(res.data.providers);
+                    notify(
+                      `Saved ${aiConnectors.filter((c) => c.enabled).length} active AI connector(s).`,
+                    );
+                    setAiModal(false);
+                  } catch (err) {
+                    notify(err.message);
+                  } finally {
+                    setAiConnectorsSaving(false);
+                  }
+                }}
+              >
+                {aiConnectorsSaving ? "Saving…" : "Save Connectors"}
               </Button>
             </div>
-          </form>
+          </div>
         </Modal>
       )}
     </>

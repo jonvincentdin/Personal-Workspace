@@ -101,6 +101,12 @@ export const api = {
     apiRequest(`/integrations/${encodeURIComponent(provider)}`, { method: "DELETE" }),
   saveAiConfig: (payload) =>
     apiRequest("/integrations/ai/config", { method: "POST", body: payload }),
+  getAiConnectors: () => apiRequest("/integrations/ai/connectors"),
+  saveAiConnectors: (connectors) =>
+    apiRequest("/integrations/ai/connectors", {
+      method: "PUT",
+      body: { connectors },
+    }),
   getMailMessages: () => apiRequest("/mail/messages"),
   getDriveFiles: (account, folder = "root", pageToken) => {
     const params = new URLSearchParams({ folder });

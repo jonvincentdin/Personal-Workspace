@@ -6,14 +6,9 @@ import {
   ArrowRight,
   Check,
   RotateCcw,
-  RefreshCw,
   ImagePlus,
   Trash2,
-  Eye,
-  EyeOff,
-  Compass,
   Sparkles,
-  MessageCircle,
   Plus,
   ArrowUpRight,
   FileText,
@@ -370,7 +365,6 @@ export default function Assistant() {
     removeAssistantDoc,
     setCompanionActivity,
     followCompanion,
-    setFollowCompanion,
     data,
     setData,
     drafts,
@@ -388,30 +382,22 @@ export default function Assistant() {
   const [text, setText] = useState("");
   const [attachedImages, setAttachedImages] = useState([]);
   const [docPickerOpen, setDocPickerOpen] = useState(false);
+  const [docPickerMode, setDocPickerMode] = useState("drive");
+  const [tempDocs, setTempDocs] = useState([]);
+  const tempDocInputRef = useRef(null);
   const [docQuery, setDocQuery] = useState("");
   const [pickerFolder, setPickerFolder] = useState("");
-  const [preferredAiEngine, setPreferredAiEngine] = useState(null);
-  const aiEngine = preferredAiEngine ?? (
+  const aiEngine =
     providers?.aiMode === "kosmos" && providers?.kosmosConfigured
       ? "kosmos"
       : providers?.cloudAiConfigured
         ? "cloud"
         : providers?.kosmosConfigured
           ? "kosmos"
-          : null
-  );
+          : providers?.aiConfigured
+            ? "cloud"
+            : null;
   const aiAvailable = serverConnected && !data.settings.offline && aiEngine;
-  const aiLabel = data.settings.offline
-    ? "Offline helper"
-    : !serverConnected
-      ? "AI disconnected"
-      : !aiEngine
-        ? "AI not configured"
-        : aiEngine === "kosmos"
-          ? "Local AI"
-          : "Cloud AI";
-  const canSwitchAi =
-    aiAvailable && providers?.kosmosConfigured && providers?.cloudAiConfigured;
   const [messages, setMessages] = useState([]);
   const [proposal, setProposal] = useState(null);
   const [thinking, setThinking] = useState(false);
@@ -554,18 +540,29 @@ export default function Assistant() {
         : [imageOverride]
       : attachedImages;
     const img = imgs[0] || null;
-    const activeDocs = attachedDocs;
+    const activeDocs = [...attachedDocs, ...tempDocs];
     const promptText = String(value || "").trim();
     if ((!promptText && imgs.length === 0 && activeDocs.length === 0) || thinking) return;
+    const tempContextBlock = tempDocs.length
+      ? `\n\n[Temporary imported files — do NOT save to App Drive unless explicitly asked]\n` +
+        tempDocs
+          .map(
+            (td) =>
+              `--- File: ${td.name} ---\n${String(td.content || "").slice(0, 12000)}`,
+          )
+          .join("\n\n")
+      : "";
     const effectivePrompt =
-      promptText ||
-      (imgs.length > 0
-        ? imgs.length === 1
-          ? "Analyze this image."
-          : `Analyze these ${imgs.length} images.`
-        : `Summarize and explain the key points in ${activeDocs.map((d) => `"${d.name}"`).join(", ")}.`);
+      (promptText ||
+        (imgs.length > 0
+          ? imgs.length === 1
+            ? "Analyze this image."
+            : `Analyze these ${imgs.length} images.`
+          : `Summarize and explain the key points in ${activeDocs.map((d) => `"${d.name}"`).join(", ")}.`)) +
+      tempContextBlock;
     clearTimeout(spectateClearTimer.current);
     setDocPickerOpen(false);
+    setTempDocs([]);
     setMessages((m) => [
       ...m,
       {
@@ -1574,69 +1571,6 @@ export default function Assistant() {
           </IconButton>
         </div>
       </header>
-      <div className="pw-assistant-tabs two-col" role="tablist" aria-label="Helper modes">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "chat"}
-          className={activeTab === "chat" ? "active" : ""}
-          onClick={() => setHubTab("chat")}
-        >
-          <MessageCircle size={16} />
-          <span>Chat{messages.length > 0 ? ` (${messages.length})` : ""}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "go"}
-          className={activeTab === "go" ? "active" : ""}
-          onClick={() => setHubTab("go")}
-        >
-          <Compass size={16} />
-          <span>Go To</span>
-        </button>
-      </div>
-      <div className="pw-assistant-meta">
-        <button
-          type="button"
-          className="pw-dog-switch"
-          onClick={() => {
-            setAssistant(dog === "max" ? "badi" : "max");
-            setMessages([]);
-            setProposal(null);
-            setResult(null);
-            setHasError(false);
-            setCompanionActivity(null);
-            setHubTab("chat");
-          }}
-        >
-          Switch to {dog === "max" ? "Badi" : "Max"} <RefreshCw size={13} />
-        </button>
-        <button
-          type="button"
-          title="Automatically follow Max & Badi to where they are working"
-          onClick={() => {
-            setFollowCompanion((v) => !v);
-            notify(
-              followCompanion
-                ? "Live spectating follow paused"
-                : "Live spectating follow enabled",
-            );
-          }}
-        >
-          {followCompanion ? <Eye size={13} /> : <EyeOff size={13} />}{" "}
-          {followCompanion ? "Follow: On" : "Follow: Off"}
-        </button>
-        <button
-          type="button"
-          disabled={!canSwitchAi || thinking}
-          title={canSwitchAi ? "Switch between Cloud AI and Kosmos" : undefined}
-          onClick={() => setPreferredAiEngine(aiEngine === "kosmos" ? "cloud" : "kosmos")}
-        >
-          {aiLabel}
-          {canSwitchAi && <RefreshCw size={13} />}
-        </button>
-      </div>
       <div className="pw-assistant-transcript">
         {activeTab === "go" ? (
           <div className="pw-helper-nav">
@@ -2781,9 +2715,28 @@ export default function Assistant() {
               );
           const crumbs = pickerFolder ? pickerFolder.split("/").filter(Boolean) : [];
           return (
-            <div className="pw-rag-picker" role="region" aria-label="Browse App Drive references">
+            <div className="pw-rag-picker" role="region" aria-label="Attach documents">
               <div className="pw-rag-picker-head">
-                <strong>Attach from App Drive</strong>
+                <div className="pw-rag-mode-tabs" role="tablist" aria-label="Document source">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={docPickerMode === "drive"}
+                    className={docPickerMode === "drive" ? "active" : ""}
+                    onClick={() => setDocPickerMode("drive")}
+                  >
+                    App Drive
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={docPickerMode === "import"}
+                    className={docPickerMode === "import" ? "active" : ""}
+                    onClick={() => setDocPickerMode("import")}
+                  >
+                    Import (Temp)
+                  </button>
+                </div>
                 <IconButton
                   label="Close reference browser"
                   type="button"
@@ -2792,6 +2745,64 @@ export default function Assistant() {
                   <X size={15} />
                 </IconButton>
               </div>
+              {docPickerMode === "import" ? (
+                <div className="pw-rag-temp-import">
+                  <p className="pw-muted" style={{ margin: "0 0 8px", fontSize: "0.82rem" }}>
+                    Import a file for this chat only — it will not be saved to App Drive.
+                  </p>
+                  <input
+                    ref={tempDocInputRef}
+                    type="file"
+                    multiple
+                    accept=".txt,.md,.csv,.json,.html,.xml,.js,.ts,.jsx,.tsx,.py,.css"
+                    hidden
+                    onChange={async (e) => {
+                      const picked = Array.from(e.target.files || []);
+                      e.target.value = "";
+                      if (!picked.length) return;
+                      const loaded = await Promise.all(
+                        picked.map(async (file) => ({
+                          id: `temp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                          name: file.name,
+                          type: file.name.split(".").pop()?.toLowerCase() || "txt",
+                          content: await file.text().catch(() => ""),
+                          temporary: true,
+                        })),
+                      );
+                      setTempDocs((prev) => [...prev, ...loaded]);
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    kind="primary"
+                    onClick={() => tempDocInputRef.current?.click()}
+                  >
+                    Choose file from device
+                  </Button>
+                  {tempDocs.length > 0 && (
+                    <div className="pw-rag-picker-list" style={{ marginTop: 8 }}>
+                      {tempDocs.map((td) => (
+                        <div key={td.id} className="pw-rag-picker-item selected">
+                          <span className="pw-rag-item-copy">
+                            <strong>{td.name}</strong>
+                            <small>Temporary · not saved to App Drive</small>
+                          </span>
+                          <IconButton
+                            label={`Remove ${td.name}`}
+                            type="button"
+                            onClick={() =>
+                              setTempDocs((prev) => prev.filter((item) => item.id !== td.id))
+                            }
+                          >
+                            <X size={13} />
+                          </IconButton>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
               <div className="pw-rag-crumbs">
                 <button type="button" onClick={() => setPickerFolder("")}>
                   App Drive
@@ -2855,6 +2866,8 @@ export default function Assistant() {
                   <p className="pw-rag-picker-empty">No files in this folder.</p>
                 ) : null}
               </div>
+                </>
+              )}
             </div>
           );
         })()}

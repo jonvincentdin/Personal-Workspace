@@ -72,6 +72,7 @@ import {
 } from "./components/Utilities";
 import { emails, navigation, route, slug } from "./data/fixtures";
 import { Button, Icon, IconButton, Mascot, Modal, Progress } from "./components/ui";
+import { playTap } from "./lib/soundEffects";
 import "./styles.css";
 
 class ErrorBoundary extends Component {
@@ -320,55 +321,8 @@ function Application() {
     }
   }, [fetchServerWorkspace]);
   useEffect(() => {
-    if (stage !== "app") return;
-    const checkSession = () => {
-      if (!hasValidPinSession()) {
-        clearPinSession();
-        setStage(pin.current || pinConfigured ? "pin-unlock" : "pin-setup");
-        setAssistant(null);
-        setVault(false);
-        setSearch(false);
-        setNotifications(false);
-      }
-    };
-    const interval = setInterval(checkSession, 15000);
-    window.addEventListener("focus", checkSession);
-    document.addEventListener("visibilitychange", checkSession);
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener("focus", checkSession);
-      document.removeEventListener("visibilitychange", checkSession);
-    };
-  }, [stage, setAssistant, pinConfigured]);
-  useEffect(() => {
-    if (
-      stage !== "app" ||
-      !data.settings.autoLock ||
-      data.settings.autoLock === "Off"
-    )
-      return;
-    const minutes = Number(data.settings.autoLock.match(/\d+/)?.[0] || 5);
-    let timer;
-    const reset = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        clearPinSession();
-        setStage(pin.current || pinConfigured ? "pin-unlock" : "pin-setup");
-        setAssistant(null);
-        setVault(false);
-        setSearch(false);
-        setNotifications(false);
-      }, minutes * 60000);
-    };
-    reset();
-    window.addEventListener("pointerdown", reset);
-    window.addEventListener("keydown", reset);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener("pointerdown", reset);
-      window.removeEventListener("keydown", reset);
-    };
-  }, [stage, data.settings.autoLock, setAssistant, pinConfigured]);
+    window.__pwSoundEnabled = data.settings?.soundEffects !== false;
+  }, [data.settings?.soundEffects]);
   function logo() {
     logoClicks.current++;
     clearTimeout(logoTimer.current);
@@ -673,7 +627,10 @@ function Application() {
                 <IconButton
                   label="Quick add"
                   className="pw-header-add"
-                  onClick={() => setQuick(true)}
+                  onClick={() => {
+                    playTap();
+                    setQuick(true);
+                  }}
                 >
                   <Plus size={19} />
                 </IconButton>
@@ -1077,44 +1034,129 @@ function Application() {
           )}
           {quick && (
             <Modal
-              title="Quick add"
+              title={`Add to ${active[0].toUpperCase() + active.slice(1)}`}
               onClose={() => setQuick(false)}
             >
               <div className="pw-quick-add">
                 <p className="pw-quick-sub">
-                  Pick what you want to create, or ask Max &amp; Badi to add it for you.
+                  Actions available in {active[0].toUpperCase() + active.slice(1)}.
                 </p>
                 <div className="pw-quick-grid">
-                  {[
-                    [
-                      "Task",
-                      "Add to your schedule",
-                      CheckSquare,
-                      "tone-plan",
-                      () => setTask(true),
-                    ],
-                    [
-                      "Goal",
-                      "Track a milestone",
-                      Target,
-                      "tone-goals",
-                      () => navigate("/goals/bucket-list"),
-                    ],
-                    [
-                      "Document",
-                      "Note, doc, or sheet",
-                      FileText,
-                      "tone-workspace",
-                      () => setNewDoc(true),
-                    ],
-                    [
-                      "Meal",
-                      "Log calories & food",
-                      Utensils,
-                      "tone-lifestyle",
-                      () => navigate("/lifestyle/nutrition"),
-                    ],
-                  ].map(([label, sub, Glyph, tone, fn]) => (
+                  {(active === "workspace"
+                    ? [
+                        [
+                          "New document",
+                          "Note, DOCX, XLSX, MD, or JSON",
+                          FileText,
+                          "tone-workspace",
+                          () => setNewDoc(true),
+                        ],
+                        [
+                          "New folder",
+                          "Organize your App Drive",
+                          Plus,
+                          "tone-workspace",
+                          () =>
+                            window.dispatchEvent(
+                              new CustomEvent("pw:workspace-action", { detail: "new-folder" }),
+                            ),
+                        ],
+                        [
+                          "Import files",
+                          "Images, documents, PDFs & media",
+                          Download,
+                          "tone-workspace",
+                          () =>
+                            window.dispatchEvent(
+                              new CustomEvent("pw:workspace-action", { detail: "import-files" }),
+                            ),
+                        ],
+                        [
+                          "Link cloud video",
+                          "Stream from Google Drive or URL",
+                          ArrowUpRight,
+                          "tone-workspace",
+                          () =>
+                            window.dispatchEvent(
+                              new CustomEvent("pw:workspace-action", { detail: "cloud-video" }),
+                            ),
+                        ],
+                      ]
+                    : active === "plan"
+                      ? [
+                          [
+                            "New task",
+                            "Add to your schedule",
+                            CheckSquare,
+                            "tone-plan",
+                            () => setTask(true),
+                          ],
+                          [
+                            "New project",
+                            "Build a step-by-step chain",
+                            Target,
+                            "tone-plan",
+                            () => navigate("/plan/projects"),
+                          ],
+                          [
+                            "New routine",
+                            "Create a repeatable habit",
+                            Sparkles,
+                            "tone-plan",
+                            () => navigate("/plan/routines"),
+                          ],
+                        ]
+                      : active === "goals"
+                        ? [
+                            [
+                              "New goal",
+                              "Add to your bucket list",
+                              Target,
+                              "tone-goals",
+                              () => navigate("/goals/bucket-list"),
+                            ],
+                          ]
+                        : active === "lifestyle"
+                          ? [
+                              [
+                                "Log meal",
+                                "Track calories & protein",
+                                Utensils,
+                                "tone-lifestyle",
+                                () => navigate("/lifestyle/nutrition"),
+                              ],
+                              [
+                                "Start workout",
+                                "Open your workout presets",
+                                Sparkles,
+                                "tone-lifestyle",
+                                () => navigate("/lifestyle/workouts"),
+                              ],
+                              [
+                                "Log measurement",
+                                "Update weight & BMI",
+                                Check,
+                                "tone-lifestyle",
+                                () => navigate("/lifestyle/measurements"),
+                              ],
+                            ]
+                          : [
+                              [
+                                "Task",
+                                "Add to your schedule",
+                                CheckSquare,
+                                "tone-plan",
+                                () => setTask(true),
+                              ],
+                              [
+                                "Document",
+                                "Note, doc, or sheet",
+                                FileText,
+                                "tone-workspace",
+                                () => setNewDoc(true),
+                              ],
+                            ]
+                  ).map(([label, sub, Glyph, tone, fn]) => (
                     <button
                       key={label}
                       type="button"

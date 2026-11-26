@@ -76,139 +76,135 @@ export function getResendConfig() {
 }
 
 export function getAiConfig() {
-  reloadEnv();
-  const apiKey = (
-    process.env.AI_API_KEY ||
-    process.env.GEMINI_API_KEY ||
-    process.env.OPENAI_API_KEY ||
-    ""
-  ).trim();
-  const baseUrl = (process.env.AI_BASE_URL || "").trim();
-
-  const configuredKosmosUrl = (
-    process.env.KOSMOS_BASE_URL ||
-    process.env.OLLAMA_BASE_URL ||
-    ""
-  ).trim();
-  const kosmosModel = (
-    process.env.KOSMOS_MODEL ||
-    process.env.OLLAMA_MODEL ||
-    "kosmos"
-  ).trim();
-  const kosmosApiKey = (process.env.KOSMOS_API_KEY || "").trim();
-
-  const provider = (process.env.AI_PROVIDER || "").trim().toLowerCase() ||
-    (!apiKey && (baseUrl || configuredKosmosUrl) ? "kosmos" : "gemini");
-  const localProvider = provider === "kosmos" || provider === "ollama";
-  const kosmosBaseUrl = configuredKosmosUrl ||
-    (localProvider ? baseUrl : "") ||
-    "http://localhost:11434";
-  let cloudProvider = provider;
-  if (!process.env.AI_PROVIDER?.trim() || localProvider) {
-    if (apiKey.startsWith("gsk_")) cloudProvider = "groq";
-    else if (apiKey.startsWith("sk-or-")) cloudProvider = "openrouter";
-    else if (apiKey.startsWith("sk-ant-")) cloudProvider = "anthropic";
-    else if (apiKey.startsWith("sk-")) cloudProvider = "openai";
-    else cloudProvider = "gemini";
-  }
-
-  const modeRaw = (process.env.AI_MODE || "").trim().toLowerCase();
-  const mode =
-    modeRaw === "kosmos" || modeRaw === "local" ||
-    (modeRaw !== "cloud" && localProvider)
-      ? "kosmos"
-      : "cloud";
-
-  const defaultModelByProvider = {
-    gemini: "gemini-3.5-flash",
-    openai: "gpt-4o-mini",
-    groq: "llama-3.3-70b-versatile",
-    openrouter: "google/gemini-3.5-flash",
-    anthropic: "claude-3-5-haiku-latest",
-  };
-
-  const model = (
-    process.env.AI_MODEL ||
-    defaultModelByProvider[cloudProvider] ||
-    "gemini-3.5-flash"
-  ).trim();
-  const cloudConfigured = Boolean(apiKey && !apiKey.includes("<"));
-  const kosmosUrl = URL.canParse(kosmosBaseUrl) ? new URL(kosmosBaseUrl) : null;
-  const kosmosOnVercelLoopback = Boolean(
-    process.env.VERCEL &&
-    kosmosUrl &&
-    (["localhost", "[::1]", "0.0.0.0"].includes(kosmosUrl.hostname) ||
-      kosmosUrl.hostname.startsWith("127.")),
-  );
-  const kosmosConfigured = Boolean(
-    (configuredKosmosUrl || mode === "kosmos" || localProvider) &&
-      kosmosUrl &&
-      ["https:", "http:"].includes(kosmosUrl.protocol) &&
-      !kosmosOnVercelLoopback,
-  );
-  const configured = mode === "kosmos" ? kosmosConfigured : cloudConfigured;
-
+  // AI API connectors are now managed per-user in Settings -> Connected Apps (encrypted in Neon Postgres),
+  // not via environment variables.
   return {
-    mode,
-    provider: mode === "kosmos" ? "kosmos" : cloudProvider,
-    cloudProvider,
-    apiKey,
-    model: mode === "kosmos" ? kosmosModel : model,
-    cloudModel: model,
-    baseUrl: localProvider ? "" : baseUrl,
-    kosmosBaseUrl,
-    kosmosModel,
-    kosmosApiKey,
-    cloudConfigured,
-    kosmosConfigured,
-    configured,
+    mode: "cloud",
+    provider: "gemini",
+    cloudProvider: "gemini",
+    apiKey: "",
+    model: "gemini-2.5-flash",
+    cloudModel: "gemini-2.5-flash",
+    baseUrl: "",
+    kosmosBaseUrl: "http://localhost:11434",
+    kosmosModel: "kosmos",
+    kosmosApiKey: "",
+    cloudConfigured: false,
+    kosmosConfigured: false,
+    configured: false,
   };
 }
 
-export function saveAiCredentialsToEnv({
-  mode,
-  provider,
-  apiKey,
-  model,
-  baseUrl,
-  kosmosBaseUrl,
-  kosmosModel,
-  kosmosApiKey,
-}) {
-  const upsertEnvFile = (filePath) => {
-    let content = fs.existsSync(filePath)
-      ? fs.readFileSync(filePath, "utf8")
-      : "";
-    const setKey = (key, val) => {
-      if (val === undefined) return;
-      const regex = new RegExp(`^${key}=.*$`, "m");
-      const line = `${key}="${String(val).replace(/"/g, "")}"`;
-      if (regex.test(content)) {
-        content = content.replace(regex, line);
-      } else {
-        content = content.trimEnd() + `\n${line}\n`;
+export async function listAiConnectorsForUser(userId, { includeSecrets = false } = {}) {
+  if (!userId) return [];
+  const res = await query(
+    "SELECT account_key, account_label, account_email, token_encrypted, status, updated_at FROM connected_accounts WHERE user_id = $1 AND provider = 'ai_connector' ORDER BY updated_at ASC",
+    [userId],
+  );
+  const connectors = res.rows.map((row, idx) => {
+    let meta;
+    try {
+      meta = JSON.parse(row.account_email || "{}");
+    } catch {
+      meta = {};
+    }
+    let secret = "";
+    if (row.token_encrypted) {
+      try {
+        secret = decryptVaultValue(row.token_encrypted) || "";
+      } catch {
+        secret = "";
       }
+    }
+    const id = String(row.account_key || "").replace(/^ai-/, "") || `conn-${idx + 1}`;
+    const provider = String(meta.provider || "gemini").toLowerCase();
+    const connector = {
+      id,
+      label: row.account_label || `${provider.toUpperCase()} #${idx + 1}`,
+      provider,
+      model: meta.model || (provider === "kosmos" ? "kosmos" : "gemini-2.5-flash"),
+      baseUrl: meta.baseUrl || (provider === "kosmos" ? "http://localhost:11434" : ""),
+      enabled: meta.enabled !== false && row.status !== "disabled",
+      priority: Number.isFinite(Number(meta.priority)) ? Number(meta.priority) : idx,
+      hasApiKey: Boolean(secret),
     };
-    if (mode !== undefined) setKey("AI_MODE", String(mode).trim().toLowerCase());
-    if (provider !== undefined)
-      setKey("AI_PROVIDER", String(provider).trim().toLowerCase());
-    if (apiKey !== undefined && String(apiKey).trim() !== "")
-      setKey("AI_API_KEY", String(apiKey).trim());
-    if (model !== undefined) setKey("AI_MODEL", String(model).trim());
-    if (baseUrl !== undefined) setKey("AI_BASE_URL", String(baseUrl).trim());
-    if (kosmosBaseUrl !== undefined)
-      setKey("KOSMOS_BASE_URL", String(kosmosBaseUrl).trim());
-    if (kosmosModel !== undefined)
-      setKey("KOSMOS_MODEL", String(kosmosModel).trim());
-    if (kosmosApiKey !== undefined)
-      setKey("KOSMOS_API_KEY", String(kosmosApiKey).trim());
-    fs.writeFileSync(filePath, content, "utf8");
-  };
+    if (includeSecrets) {
+      connector.apiKey = secret;
+    }
+    return connector;
+  });
+  connectors.sort((a, b) => a.priority - b.priority);
+  return connectors;
+}
 
-  // Write only to server/.env (never root .env) so Vite dev server does not trigger a full-page browser reload
-  upsertEnvFile(serverEnvPath);
-  if (mode === "cloud" || mode === "kosmos") process.env.AI_MODE = mode;
-  reloadEnv();
+export async function saveAiConnectorsForUser(userId, incoming = []) {
+  if (!userId) return [];
+  const existing = await listAiConnectorsForUser(userId, { includeSecrets: true });
+  const existingById = new Map(existing.map((c) => [c.id, c]));
+
+  const normalized = (Array.isArray(incoming) ? incoming : [])
+    .filter((item) => item && typeof item === "object")
+    .map((item, idx) => {
+      const id =
+        String(item.id || "")
+          .trim()
+          .replace(/[^a-zA-Z0-9_-]/g, "")
+          .slice(0, 48) || `conn_${Date.now()}_${idx}`;
+      const provider = String(item.provider || "gemini").trim().toLowerCase();
+      const prev = existingById.get(id);
+      const rawKey =
+        item.apiKey !== undefined && String(item.apiKey).trim() !== ""
+          ? String(item.apiKey).trim()
+          : item.clearApiKey
+            ? ""
+            : prev?.apiKey || "";
+      return {
+        id,
+        label: String(item.label || "").trim() || `${provider.toUpperCase()} #${idx + 1}`,
+        provider,
+        model: String(item.model || "").trim() || (provider === "kosmos" ? "kosmos" : "gemini-2.5-flash"),
+        baseUrl: String(item.baseUrl || "").trim(),
+        enabled: item.enabled !== false,
+        priority: idx,
+        apiKey: rawKey,
+      };
+    });
+
+  await query(
+    "DELETE FROM connected_accounts WHERE user_id = $1 AND provider = 'ai_connector'",
+    [userId],
+  );
+
+  for (const conn of normalized) {
+    const metaJson = JSON.stringify({
+      provider: conn.provider,
+      model: conn.model,
+      baseUrl: conn.baseUrl,
+      priority: conn.priority,
+      enabled: conn.enabled,
+    });
+    const encKey = conn.apiKey ? encryptVaultValue(conn.apiKey) : null;
+    await query(
+      `INSERT INTO connected_accounts
+        (id, user_id, provider, account_key, account_label, account_email, scopes, status, token_encrypted, updated_at)
+       VALUES ($1, $2, 'ai_connector', $3, $4, $5, '', $6, $7, NOW())`,
+      [
+        crypto.randomUUID(),
+        userId,
+        `ai-${conn.id}`,
+        conn.label,
+        metaJson,
+        conn.enabled ? "connected" : "disabled",
+        encKey,
+      ],
+    );
+  }
+
+  return listAiConnectorsForUser(userId, { includeSecrets: false });
+}
+
+export function saveAiCredentialsToEnv() {
+  // No-op: AI credentials are no longer written to .env; use saveAiConnectorsForUser instead.
 }
 
 async function callKosmosLocalAi({
@@ -366,7 +362,153 @@ async function callKosmosLocalAi({
   );
 }
 
+async function invokeSingleAiConnector(
+  connector,
+  { systemPrompt, text, image, allImages },
+) {
+  const activeProvider = String(connector.provider || "gemini").toLowerCase();
+  let model = String(
+    connector.model || (activeProvider === "kosmos" ? "kosmos" : "gemini-2.5-flash"),
+  ).trim();
+
+  if (activeProvider === "kosmos" || activeProvider === "ollama") {
+    return callKosmosLocalAi({
+      baseUrl: connector.baseUrl || "http://localhost:11434",
+      model,
+      apiKey: connector.apiKey || "",
+      systemPrompt,
+      text,
+      image,
+      images: allImages,
+    });
+  }
+
+  if (activeProvider === "gemini") {
+    if (!connector.apiKey) throw new Error("Missing Gemini API key");
+    model = model.replace(/^models\//, "");
+    const userParts = [{ text }];
+    for (const imgItem of allImages) {
+      if (imgItem?.base64 && imgItem?.mimeType) {
+        userParts.push({
+          inlineData: {
+            mimeType: imgItem.mimeType,
+            data: imgItem.base64,
+          },
+        });
+      }
+    }
+    const endpoint =
+      connector.baseUrl ||
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": connector.apiKey,
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: "user", parts: userParts }],
+        generationConfig: {
+          temperature: 0.4,
+          responseMimeType: "application/json",
+        },
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(
+        json?.error?.message || `Gemini API error (${res.status})`,
+      );
+    }
+    return (
+      json?.candidates?.[0]?.content?.parts
+        ?.map((part) => part.text || "")
+        .join("") || ""
+    );
+  }
+
+  if (activeProvider === "anthropic") {
+    if (!connector.apiKey) throw new Error("Missing Anthropic API key");
+    const endpoint = connector.baseUrl || "https://api.anthropic.com/v1/messages";
+    const anthropicImages = allImages
+      .filter((i) => i?.base64 && i?.mimeType)
+      .map((i) => ({
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: i.mimeType,
+          data: i.base64,
+        },
+      }));
+    const anthropicContent = anthropicImages.length
+      ? [...anthropicImages, { type: "text", text }]
+      : text;
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": connector.apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 1400,
+        system: systemPrompt,
+        messages: [{ role: "user", content: anthropicContent }],
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(
+        json?.error?.message || `Anthropic API error (${res.status})`,
+      );
+    }
+    return json?.content?.map((c) => c.text || "").join("") || "";
+  }
+
+  // OpenAI / Groq / OpenRouter / DeepSeek / Custom OpenAI-compatible endpoint
+  const defaultBase =
+    activeProvider === "groq"
+      ? "https://api.groq.com/openai/v1"
+      : activeProvider === "openrouter"
+        ? "https://openrouter.ai/api/v1"
+        : "https://api.openai.com/v1";
+  const base = (connector.baseUrl || defaultBase).replace(/\/+$/, "");
+  const endpoint = base.endsWith("/chat/completions")
+    ? base
+    : `${base}/chat/completions`;
+  const openAiUserContent = allImages.some((i) => i?.dataUrl)
+    ? [
+        { type: "text", text },
+        ...allImages
+          .filter((i) => i?.dataUrl)
+          .map((i) => ({ type: "image_url", image_url: { url: i.dataUrl } })),
+      ]
+    : text;
+  const headers = { "Content-Type": "application/json" };
+  if (connector.apiKey) headers.Authorization = `Bearer ${connector.apiKey}`;
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      model,
+      temperature: 0.4,
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: openAiUserContent },
+      ],
+    }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.error?.message || `AI API error (${res.status})`);
+  }
+  return json?.choices?.[0]?.message?.content || "";
+}
+
 export async function generateCompanionResponse({
+  userId = null,
   companion = "max",
   text,
   today,
@@ -385,21 +527,32 @@ export async function generateCompanionResponse({
   images = [],
 }) {
   const allImages = images?.length ? images : image ? [image] : [];
-  const cfg = getAiConfig();
-  const activeMode =
-    engine === "kosmos" || engine === "local"
-      ? "kosmos"
-      : engine === "cloud"
-        ? "cloud"
-        : cfg.mode;
-  const activeProvider =
-    activeMode === "kosmos" ? "kosmos" : cfg.cloudProvider || cfg.provider;
-
-  if (activeMode === "kosmos" && !cfg.kosmosConfigured) {
+  const allConnectors = userId
+    ? await listAiConnectorsForUser(userId, { includeSecrets: true })
+    : [];
+  const enabledConnectors = allConnectors.filter((c) => c.enabled);
+  if (enabledConnectors.length === 0) {
     return null;
   }
-  if (activeMode === "cloud" && !cfg.cloudConfigured) {
-    return null;
+
+  // Order connectors by preference, keeping ALL enabled connectors in the fallback chain
+  let orderedConnectors = enabledConnectors;
+  if (engine === "kosmos" || engine === "local") {
+    const kosmosFirst = enabledConnectors.filter(
+      (c) => c.provider === "kosmos" || c.provider === "ollama",
+    );
+    const others = enabledConnectors.filter(
+      (c) => c.provider !== "kosmos" && c.provider !== "ollama",
+    );
+    orderedConnectors = [...kosmosFirst, ...others];
+  } else if (engine === "cloud") {
+    const cloudFirst = enabledConnectors.filter(
+      (c) => c.provider !== "kosmos" && c.provider !== "ollama",
+    );
+    const kosmosFallback = enabledConnectors.filter(
+      (c) => c.provider === "kosmos" || c.provider === "ollama",
+    );
+    orderedConnectors = [...cloudFirst, ...kosmosFallback];
   }
 
   const isBadi = companion === "badi";
@@ -474,138 +627,38 @@ export async function generateCompanionResponse({
     "- When RETRIEVED WORKSPACE DOCUMENTS are provided above, read them carefully to answer questions accurately, summarize key details, compare documents, or extract real tasks/notes/tables directly from their text. Never invent facts not present in the documents.",
   ].join("\n");
 
-  let rawText;
-  let model = activeMode === "cloud" ? cfg.cloudModel : cfg.kosmosModel;
+  let rawText = "";
+  let usedConnector = null;
+  const connectorErrors = [];
 
-  if (activeProvider === "kosmos" || activeProvider === "ollama") {
-    rawText = await callKosmosLocalAi({
-      baseUrl: cfg.kosmosBaseUrl,
-      model,
-      apiKey: cfg.kosmosApiKey,
-      systemPrompt,
-      text,
-      image,
-      images: allImages,
-    });
-  } else if (activeProvider === "gemini") {
-    model = model.replace(/^models\//, "");
-    const userParts = [{ text }];
-    for (const imgItem of allImages) {
-      if (imgItem?.base64 && imgItem?.mimeType) {
-        userParts.push({
-          inlineData: {
-            mimeType: imgItem.mimeType,
-            data: imgItem.base64,
-          },
-        });
+  for (const connector of orderedConnectors) {
+    try {
+      const candidateText = await invokeSingleAiConnector(connector, {
+        systemPrompt,
+        text,
+        image,
+        allImages,
+      });
+      if (candidateText && candidateText.trim()) {
+        rawText = candidateText;
+        usedConnector = connector;
+        break;
       }
-    }
-    const endpoint =
-      cfg.baseUrl ||
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": cfg.apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: "user", parts: userParts }],
-        generationConfig: {
-          temperature: 0.4,
-          responseMimeType: "application/json",
-        },
-      }),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(`Gemini API error (${res.status})`);
-    rawText =
-      json?.candidates?.[0]?.content?.parts
-        ?.map((part) => part.text || "")
-        .join("") || "";
-  } else if (activeProvider === "anthropic") {
-    const endpoint = cfg.baseUrl || "https://api.anthropic.com/v1/messages";
-    const anthropicImages = allImages
-      .filter((i) => i?.base64 && i?.mimeType)
-      .map((i) => ({
-        type: "image",
-        source: {
-          type: "base64",
-          media_type: i.mimeType,
-          data: i.base64,
-        },
-      }));
-    const anthropicContent = anthropicImages.length
-      ? [...anthropicImages, { type: "text", text }]
-      : text;
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": cfg.apiKey,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: 1400,
-        system: systemPrompt,
-        messages: [{ role: "user", content: anthropicContent }],
-      }),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(
-        json?.error?.message || `Anthropic API error (${res.status})`,
+      connectorErrors.push(`${connector.label}: returned an empty reply`);
+    } catch (err) {
+      connectorErrors.push(
+        `${connector.label}: ${err?.message || "request failed"}`,
       );
     }
-    rawText =
-      json?.content?.map((c) => c.text || "").join("") || "";
-  } else {
-    // OpenAI / Groq / OpenRouter / DeepSeek / Custom OpenAI-compatible endpoint
-    const defaultBase =
-      activeProvider === "groq"
-        ? "https://api.groq.com/openai/v1"
-        : activeProvider === "openrouter"
-          ? "https://openrouter.ai/api/v1"
-          : "https://api.openai.com/v1";
-    const base = (cfg.baseUrl || defaultBase).replace(/\/+$/, "");
-    const endpoint = base.endsWith("/chat/completions")
-      ? base
-      : `${base}/chat/completions`;
-    const openAiUserContent = allImages.some((i) => i?.dataUrl)
-      ? [
-          { type: "text", text },
-          ...allImages
-            .filter((i) => i?.dataUrl)
-            .map((i) => ({ type: "image_url", image_url: { url: i.dataUrl } })),
-        ]
-      : text;
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${cfg.apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.4,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: openAiUserContent },
-        ],
-      }),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(
-        json?.error?.message || `AI API error (${res.status})`,
-      );
-    }
-    rawText = json?.choices?.[0]?.message?.content || "";
   }
 
-  if (!rawText.trim()) throw new Error("The AI API returned an empty reply.");
+  if (!rawText.trim()) {
+    throw new Error(
+      `All configured AI connectors failed (${connectorErrors.join(" · ")})`,
+    );
+  }
+  const activeProvider = usedConnector?.provider || "gemini";
+  const model = usedConnector?.model || "";
   const cleaned = rawText
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
@@ -951,6 +1004,7 @@ export async function fetchGmailMessagesForUser(userId) {
     [userId],
   );
   const messages = [];
+  const accountErrors = [];
   const seenEmails = new Set();
 
   for (let idx = 0; idx < connRes.rows.length; idx++) {
@@ -960,21 +1014,40 @@ export async function fetchGmailMessagesForUser(userId) {
     if (emailKey) seenEmails.add(emailKey);
     const accountNum = Number(String(row.account_key).replace(/\D+/g, "")) || idx + 1;
     const auth = await getValidAccessToken(userId, row.account_key);
-    if (!auth?.accessToken) continue;
+    if (!auth?.accessToken) {
+      accountErrors.push({
+        accountKey: row.account_key,
+        email: row.account_email || row.account_key,
+        reason: "Token expired or missing — reconnect in Settings → Connected Apps.",
+      });
+      continue;
+    }
 
     try {
       const listRes = await fetch(
-        "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=12",
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages?labelIds=INBOX&maxResults=20",
         {
           headers: { Authorization: `Bearer ${auth.accessToken}` },
         },
       );
-      if (!listRes.ok) continue;
+      if (!listRes.ok) {
+        const errBody = await listRes.text().catch(() => "");
+        accountErrors.push({
+          accountKey: row.account_key,
+          email: row.account_email || auth.email || row.account_key,
+          status: listRes.status,
+          reason:
+            listRes.status === 403
+              ? "Missing Gmail permission — reconnect this account in Settings → Connected Apps."
+              : `Gmail API error (${listRes.status})${errBody ? `: ${errBody.slice(0, 120)}` : ""}`,
+        });
+        continue;
+      }
       const listJson = await listRes.json();
       const items = listJson.messages || [];
 
       const details = await Promise.all(
-        items.slice(0, 10).map(async (m) => {
+        items.slice(0, 15).map(async (m) => {
           const msgRes = await fetch(
             `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=full`,
             {
@@ -995,8 +1068,9 @@ export async function fetchGmailMessagesForUser(userId) {
         const sender = fromRaw.replace(/<[^>]+>/g, "").replace(/"/g, "").trim() || fromRaw;
         const subject = getHeader("Subject") || "(No subject)";
         const dateHeader = getHeader("Date");
-        const time = dateHeader
-          ? new Date(dateHeader).toLocaleDateString("en-US", {
+        const timestamp = Number(d.internalDate || 0) || (dateHeader ? Date.parse(dateHeader) || 0 : 0);
+        const time = timestamp
+          ? new Date(timestamp).toLocaleDateString("en-US", {
               month: "short",
               day: "numeric",
             })
@@ -1016,16 +1090,23 @@ export async function fetchGmailMessagesForUser(userId) {
           snippet: d.snippet || "",
           body: body || d.snippet || "",
           time,
+          timestamp,
           unread,
           cached: true,
           attachment: attachment || undefined,
         });
       }
-    } catch {
-      // Continue other accounts if one fails
+    } catch (err) {
+      accountErrors.push({
+        accountKey: row.account_key,
+        email: row.account_email || row.account_key,
+        reason: err?.message || "Failed to fetch Gmail messages",
+      });
     }
   }
 
+  messages.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+  messages.accountErrors = accountErrors;
   return messages;
 }
 

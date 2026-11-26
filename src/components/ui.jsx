@@ -364,37 +364,47 @@ export function Progress({ value, label }) {
     </div>
   );
 }
+const MASCOT_URLS = import.meta.glob("../assets/**/*.{png,webp,gif}", {
+  eager: true,
+  query: "?url",
+  import: "default",
+});
+
 export function Mascot({ path, alt, className = "", reducedPath, style }) {
-  const [failed, setFailed] = useState(false);
-  const urls = import.meta.glob("../assets/**/*.{png,webp,gif}", {
-    eager: true,
-    query: "?url",
-    import: "default",
-  });
-  const src = urls[`../assets/${path}`];
-  return reducedPath && src && !failed ? (
+  const [failedSrc, setFailedSrc] = useState("");
+  const primarySrc = MASCOT_URLS[`../assets/${path}`];
+  const fallbackKey = String(path || "").startsWith("badi/")
+    ? "../assets/badi/views/badi_view_front_01.png"
+    : String(path || "").startsWith("max/")
+      ? "../assets/max/views/max_view_front_01.png"
+      : "../assets/duo/duo_welcome_01.png";
+  const fallbackSrc = MASCOT_URLS[fallbackKey] || "";
+  const src = primarySrc && failedSrc !== primarySrc ? primarySrc : fallbackSrc;
+  const reducedSrc = reducedPath ? MASCOT_URLS[`../assets/${reducedPath}`] : "";
+
+  if (!src) {
+    return <span className="pw-missing">Missing original asset: {path}</span>;
+  }
+  return reducedSrc && src === primarySrc ? (
     <picture>
-      <source
-        media="(prefers-reduced-motion: reduce)"
-        srcSet={urls[`../assets/${reducedPath}`]}
-      />
+      <source media="(prefers-reduced-motion: reduce)" srcSet={reducedSrc} />
       <img
         src={src}
         alt={alt}
         className={`pw-mascot ${className}`.trim()}
         style={style}
-        onError={() => setFailed(true)}
+        onError={() => setFailedSrc(src)}
       />
     </picture>
-  ) : failed || !src ? (
-    <span className="pw-missing">Missing original asset: {path}</span>
   ) : (
     <img
       src={src}
       alt={alt}
       className={`pw-mascot ${className}`.trim()}
       style={style}
-      onError={() => setFailed(true)}
+      onError={() => {
+        if (src !== fallbackSrc) setFailedSrc(src);
+      }}
     />
   );
 }

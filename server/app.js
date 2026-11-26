@@ -36,8 +36,8 @@ import {
   isDriveAccountKey,
   isGoogleEntryId,
   resolveDriveAuthorization,
-  saveAiCredentialsToEnv,
-  getAiConfig,
+  listAiConnectorsForUser,
+  saveAiConnectorsForUser,
   generateCompanionResponse,
   sendPinResetEmail,
   fetchGmailMessagesForUser,
@@ -476,7 +476,7 @@ export function createApp() {
             timezone: session.timezone,
             theme: session.theme,
           },
-          providers: getProviderConfigStatus(),
+          providers: await getProvidersForUser(session.user_id),
         },
       });
     } catch (err) {
@@ -502,7 +502,7 @@ export function createApp() {
               timezone: existing.timezone,
               theme: existing.theme,
             },
-            providers: getProviderConfigStatus(),
+            providers: await getProvidersForUser(existing.user_id),
           },
         });
       }
@@ -557,7 +557,7 @@ export function createApp() {
             timezone: u.timezone,
             theme: u.theme,
           },
-          providers: getProviderConfigStatus(),
+          providers: await getProvidersForUser(u.id),
         },
       });
     } catch (err) {
@@ -2578,43 +2578,65 @@ export function createApp() {
   // ASSISTANT ACTION PIPELINE (Deterministic Parser -> Proposal -> Confirm -> Undo)
   // ============================================================================
 
-  // Save shared AI API configuration (Cloud AI + Local Kosmos AI) for both Max & Badi
-  app.post("/api/v1/integrations/ai/config", requireAuth, async (req, res) => {
-    if (process.env.VERCEL) {
-      return sendError(
-        res,
-        409,
-        "AI_HOST_CONFIGURATION_REQUIRED",
-        "Set AI credentials in the Vercel project environment and redeploy to apply them.",
-      );
-    }
+  async function getProvidersForUser(userId) {
+    const base = getProviderConfigStatus();
+    if (!userId) return { ...base, aiManagedByHost: false, aiConnectorsCount: 0 };
     try {
-      const {
-        mode,
-        provider,
-        apiKey,
-        model,
-        baseUrl,
-        kosmosBaseUrl,
-        kosmosModel,
-        kosmosApiKey,
-      } = req.body || {};
+      const connectors = await listAiConnectorsForUser(userId, { includeSecrets: false });
+      const enabled = connectors.filter((c) => c.enabled);
+      const hasCloud = enabled.some((c) => c.provider !== "kosmos" && c.provider !== "ollama");
+      const hasKosmos = enabled.some((c) => c.provider === "kosmos" || c.provider === "ollama");
+      const firstCloud = enabled.find((c) => c.provider !== "kosmos" && c.provider !== "ollama");
+      const firstKosmos = enabled.find((c) => c.provider === "kosmos" || c.provider === "ollama");
+      return {
+        ...base,
+        aiManagedByHost: false,
+        aiConnectorsCount: enabled.length,
+        aiConnectors: connectors,
+        aiConfigured: enabled.length > 0,
+        cloudAiConfigured: hasCloud,
+        kosmosConfigured: hasKosmos,
+        aiMode: hasCloud ? "cloud" : hasKosmos ? "kosmos" : "cloud",
+        aiProvider: enabled[0]?.provider || "gemini",
+        aiCloudProvider: firstCloud?.provider || "gemini",
+        aiCloudModel: firstCloud?.model || "gemini-2.5-flash",
+        aiModel: enabled[0]?.model || "gemini-2.5-flash",
+        kosmosModel: firstKosmos?.model || "kosmos",
+        kosmosBaseUrl: firstKosmos?.baseUrl || "http://localhost:11434",
+      };
+    } catch {
+      return { ...base, aiManagedByHost: false, aiConnectorsCount: 0 };
+    }
+  }
 
-      saveAiCredentialsToEnv({
-        mode,
-        provider,
-        apiKey,
-        model,
-        baseUrl,
-        kosmosBaseUrl,
-        kosmosModel,
-        kosmosApiKey,
-      });
-      return res.json({
-        data: {
-          providers: getProviderConfigStatus(),
-        },
-      });
+  // List AI API connectors (encrypted in Neon Postgres, per-user, no .env required)
+  app.get("/api/v1/integrations/ai/connectors", requireAuth, async (req, res) => {
+    try {
+      const connectors = await listAiConnectorsForUser(req.userId, { includeSecrets: false });
+      const providers = await getProvidersForUser(req.userId);
+      return res.json({ data: { connectors, providers } });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  // Save/update/reorder/delete AI API connectors (priority order with automatic failover)
+  app.put("/api/v1/integrations/ai/connectors", requireAuth, async (req, res) => {
+    try {
+      const incoming = Array.isArray(req.body?.connectors) ? req.body.connectors : [];
+      const connectors = await saveAiConnectorsForUser(req.userId, incoming);
+      const providers = await getProvidersForUser(req.userId);
+      return res.json({ data: { connectors, providers } });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  // Backwards-compatible AI config route (stores as connector in Neon Postgres)
+  app.post("/api/v1/integrations/ai/config", requireAuth, async (req, res) => {
+    try {
+      const providers = await getProvidersForUser(req.userId);
+      return res.json({ data: { providers } });
     } catch (err) {
       return sendError(res, 500, "INTERNAL_ERROR", err.message);
     }
@@ -3041,21 +3063,15 @@ function buildWorkspaceTableQuery(text, ctx) {
       const directTableQuery = buildWorkspaceTableQuery(text, wsContext);
 
       // If shared AI API (Cloud or local Kosmos) is configured, use it for both Max and Badi
-      const aiCfg = getAiConfig();
-      const engineConfigured =
-        requestedEngine === "kosmos"
-          ? aiCfg.kosmosConfigured
-          : requestedEngine === "cloud"
-            ? aiCfg.cloudConfigured
-            : aiCfg.configured;
+      const userConnectors = await listAiConnectorsForUser(req.userId, { includeSecrets: false });
+      const enabledConnectors = userConnectors.filter((c) => c.enabled);
+      const engineConfigured = enabledConnectors.length > 0;
       if ((requestedEngine === "cloud" || requestedEngine === "kosmos") && !engineConfigured) {
         return sendError(
           res,
           503,
           "AI_PROVIDER_ERROR",
-          requestedEngine === "cloud"
-            ? "Cloud AI is unavailable. Check the AI configuration in Settings."
-            : "Local AI is unavailable. Check the Kosmos configuration in Settings.",
+          "No AI API connectors are configured. Add one or more connectors in Settings → Connected Apps.",
         );
       }
       const useAi =
@@ -3063,6 +3079,7 @@ function buildWorkspaceTableQuery(text, ctx) {
       if (useAi) {
         try {
           const aiResult = await generateCompanionResponse({
+            userId: req.userId,
             companion,
             text,
             today: TODAY,
@@ -4159,7 +4176,7 @@ function buildWorkspaceTableQuery(text, ctx) {
   // ============================================================================
 
   app.get("/api/v1/integrations/status", requireAuth, async (req, res) => {
-    const providers = getProviderConfigStatus();
+    const providers = await getProvidersForUser(req.userId);
     const accounts = await query(
       "SELECT provider, account_key, account_label, account_email, status, last_refresh_at FROM connected_accounts WHERE user_id = $1",
       [req.userId],
@@ -4316,7 +4333,10 @@ function buildWorkspaceTableQuery(text, ctx) {
   app.get("/api/v1/mail/messages", requireAuth, async (req, res) => {
     try {
       const messages = await fetchGmailMessagesForUser(req.userId);
-      return res.json({ data: messages });
+      return res.json({
+        data: messages,
+        errors: messages.accountErrors || [],
+      });
     } catch (err) {
       return sendError(res, 500, "GMAIL_FETCH_ERROR", err.message);
     }

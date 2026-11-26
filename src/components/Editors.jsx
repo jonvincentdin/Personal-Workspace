@@ -1911,29 +1911,141 @@ function PDFEditor({ file, annotations = {}, onAnnotate, serverConnected = true 
 function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = true }) {
   const [rotation, setRotation] = useState(annotations.rotation || 0);
   const [zoom, setZoom] = useState(annotations.zoom || 100);
-  const [original, setOriginal] = useState(false);
-  const [crop, setCrop] = useState(Boolean(annotations.crop));
+  const [compareMode, setCompareMode] = useState(false);
+  const [splitPos, setSplitPos] = useState(50);
+  const [cropOpen, setCropOpen] = useState(false);
+  const [cropRect, setCropRect] = useState(
+    annotations.cropRect && typeof annotations.cropRect === "object"
+      ? annotations.cropRect
+      : { top: 0, right: 0, bottom: 0, left: 0 },
+  );
   const [grayscale, setGrayscale] = useState(Boolean(annotations.grayscale));
   const [brightness, setBrightness] = useState(annotations.brightness || 100);
   const [annotation, setAnnotation] = useState(annotations.annotation || "");
-  const img = new URL("../assets/duo/duo_welcome_01.png", import.meta.url).href;
+  const compareRef = useRef(null);
+  const draggingSplit = useRef(false);
+
+  const contentDataUrl =
+    typeof file.content === "string" && file.content.trim().startsWith("data:image")
+      ? file.content.trim()
+      : "";
   const resolvedImageUrl =
     file.url ||
+    contentDataUrl ||
+    file.annotations?.dataUrl ||
     (file.storageKey && serverConnected ? `/api/v1/files/${file.id}/stream` : "") ||
-    img;
+    (file.annotations?.driveFileId && serverConnected
+      ? `/api/v1/drive/stream/${encodeURIComponent(file.annotations.driveFileId)}${
+          file.annotations?.driveAccountKey
+            ? `?accountKey=${encodeURIComponent(file.annotations.driveAccountKey)}`
+            : ""
+        }`
+      : "");
+
+  const hasCrop =
+    cropRect.top > 0 ||
+    cropRect.right > 0 ||
+    cropRect.bottom > 0 ||
+    cropRect.left > 0;
 
   function syncImg(patch) {
     onAnnotate?.({
       ...annotations,
       rotation,
       zoom,
-      crop,
+      cropRect,
+      crop: hasCrop,
       grayscale,
       brightness,
       annotation,
       ...patch,
     });
   }
+
+  function updateCrop(next) {
+    const clamped = {
+      top: Math.max(0, Math.min(45, Number(next.top) || 0)),
+      right: Math.max(0, Math.min(45, Number(next.right) || 0)),
+      bottom: Math.max(0, Math.min(45, Number(next.bottom) || 0)),
+      left: Math.max(0, Math.min(45, Number(next.left) || 0)),
+    };
+    setCropRect(clamped);
+    syncImg({
+      cropRect: clamped,
+      crop:
+        clamped.top > 0 ||
+        clamped.right > 0 ||
+        clamped.bottom > 0 ||
+        clamped.left > 0,
+    });
+  }
+
+  function handleSplitPointer(e) {
+    const el = compareRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (!rect.width) return;
+    const pct = ((e.clientX - rect.left) / rect.width) * 100;
+    setSplitPos(Math.max(2, Math.min(98, Math.round(pct * 10) / 10)));
+  }
+
+  async function downloadEditedImage() {
+    if (!resolvedImageUrl) return;
+    try {
+      const imgEl = new Image();
+      imgEl.crossOrigin = "anonymous";
+      await new Promise((resolve, reject) => {
+        imgEl.onload = resolve;
+        imgEl.onerror = reject;
+        imgEl.src = resolvedImageUrl;
+      });
+      const sx = (cropRect.left / 100) * imgEl.naturalWidth;
+      const sy = (cropRect.top / 100) * imgEl.naturalHeight;
+      const sw = Math.max(
+        1,
+        imgEl.naturalWidth * (1 - (cropRect.left + cropRect.right) / 100),
+      );
+      const sh = Math.max(
+        1,
+        imgEl.naturalHeight * (1 - (cropRect.top + cropRect.bottom) / 100),
+      );
+      const rad = (rotation * Math.PI) / 180;
+      const swapped = rotation === 90 || rotation === 270;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(swapped ? sh : sw);
+      canvas.height = Math.round(swapped ? sw : sh);
+      const ctx = canvas.getContext("2d");
+      ctx.filter = `${grayscale ? "grayscale(100%) " : ""}brightness(${brightness}%)`;
+      ctx.translate(canvas.width / 2, canvas.height / 2);
+      ctx.rotate(rad);
+      ctx.drawImage(imgEl, sx, sy, sw, sh, -sw / 2, -sh / 2, sw, sh);
+      const blob = await new Promise((resolve) =>
+        canvas.toBlob(resolve, "image/png"),
+      );
+      if (blob) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${file.name.replace(/\.[^.]+$/, "")}-edited.png`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch {
+      // Fallback: direct download of original URL
+      const a = document.createElement("a");
+      a.href = resolvedImageUrl;
+      a.download = file.originalName || file.name + ".png";
+      a.click();
+    }
+  }
+
+  const editedStyle = {
+    transform: `rotate(${rotation}deg) scale(${zoom / 100})`,
+    filter: `${grayscale ? "grayscale(100%) " : ""}brightness(${brightness}%)`,
+    clipPath: hasCrop
+      ? `inset(${cropRect.top}% ${cropRect.right}% ${cropRect.bottom}% ${cropRect.left}%)`
+      : undefined,
+  };
 
   return (
     <>
@@ -1971,16 +2083,14 @@ function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = tru
           Rotate 90°
         </Button>
         <Button
+          kind={cropOpen || hasCrop ? "selected" : ""}
           icon={Crop}
-          onClick={() => {
-            const next = !crop;
-            setCrop(next);
-            syncImg({ crop: next });
-          }}
+          onClick={() => setCropOpen((v) => !v)}
         >
-          {crop ? "Remove crop guide" : "Crop guide"}
+          {hasCrop ? "Crop (active)" : "Crop"}
         </Button>
         <Button
+          kind={grayscale ? "selected" : ""}
           onClick={() => {
             const next = !grayscale;
             setGrayscale(next);
@@ -2004,15 +2114,18 @@ function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = tru
             </option>
           ))}
         </select>
-        <Button onClick={() => setOriginal(!original)}>
-          {original ? "Show edited" : "Compare original"}
+        <Button
+          kind={compareMode ? "selected" : ""}
+          onClick={() => setCompareMode((v) => !v)}
+        >
+          {compareMode ? "Exit compare" : "Compare original"}
         </Button>
         <Button
           icon={Undo2}
           onClick={() => {
             setRotation(0);
             setZoom(100);
-            setCrop(false);
+            setCropRect({ top: 0, right: 0, bottom: 0, left: 0 });
             setGrayscale(false);
             setBrightness(100);
             setAnnotation("");
@@ -2020,6 +2133,7 @@ function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = tru
               rotation: 0,
               zoom: 100,
               crop: false,
+              cropRect: { top: 0, right: 0, bottom: 0, left: 0 },
               grayscale: false,
               brightness: 100,
               annotation: "",
@@ -2029,29 +2143,132 @@ function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = tru
           Reset
         </Button>
       </div>
-      <div className="pw-compatibility">
-        Non-destructive image studio. Crop guides, filters, and annotations are saved alongside your original image.
-      </div>
-      <div className="pw-image-ground">
-        <div
-          className={`pw-image-preview ${crop && !original ? "crop-guide" : ""}`}
-        >
-          <img
-            src={resolvedImageUrl}
-            alt={file.name}
-            style={{
-              transform: original
-                ? "none"
-                : `rotate(${rotation}deg) scale(${zoom / 100})`,
-              filter: original
-                ? "none"
-                : `${grayscale ? "grayscale(100%) " : ""}brightness(${brightness}%)`,
-            }}
-          />
-          {annotation && !original && (
-            <span className="pw-image-annotation">{annotation}</span>
-          )}
+      {cropOpen && (
+        <div className="pw-image-crop-panel">
+          <div className="pw-row-wrap" style={{ marginBottom: 8 }}>
+            <strong style={{ fontSize: "0.85rem" }}>Crop edges (%)</strong>
+            <Button
+              type="button"
+              kind="text"
+              onClick={() => updateCrop({ top: 0, right: 0, bottom: 0, left: 0 })}
+            >
+              Reset crop
+            </Button>
+            <Button
+              type="button"
+              kind="text"
+              onClick={() => updateCrop({ top: 10, right: 10, bottom: 10, left: 10 })}
+            >
+              Trim 10%
+            </Button>
+            <Button
+              type="button"
+              kind="text"
+              onClick={() => updateCrop({ top: 15, right: 0, bottom: 15, left: 0 })}
+            >
+              Widescreen
+            </Button>
+          </div>
+          <div className="pw-crop-sliders">
+            {["top", "bottom", "left", "right"].map((side) => (
+              <label key={side} className="pw-crop-slider-item">
+                <span>
+                  {side[0].toUpperCase() + side.slice(1)}: {cropRect[side]}%
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={45}
+                  value={cropRect[side]}
+                  onChange={(e) =>
+                    updateCrop({ ...cropRect, [side]: Number(e.target.value) })
+                  }
+                />
+              </label>
+            ))}
+          </div>
         </div>
+      )}
+      <div className="pw-image-ground">
+        {!resolvedImageUrl ? (
+          <div className="pw-notice">
+            This image file does not have a local preview available.
+          </div>
+        ) : compareMode ? (
+          <div
+            ref={compareRef}
+            className="pw-image-compare-stage"
+            onPointerDown={(e) => {
+              draggingSplit.current = true;
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+              handleSplitPointer(e);
+            }}
+            onPointerMove={(e) => {
+              if (!draggingSplit.current) return;
+              handleSplitPointer(e);
+            }}
+            onPointerUp={(e) => {
+              draggingSplit.current = false;
+              e.currentTarget.releasePointerCapture?.(e.pointerId);
+            }}
+            onPointerCancel={() => {
+              draggingSplit.current = false;
+            }}
+          >
+            {/* Right side: Original image */}
+            <img
+              className="pw-compare-img pw-compare-original"
+              src={resolvedImageUrl}
+              alt={`${file.name} (original)`}
+              draggable={false}
+            />
+            {/* Left side: Edited image clipped to splitPos% */}
+            <div
+              className="pw-compare-edited-layer"
+              style={{ clipPath: `inset(0 ${100 - splitPos}% 0 0)` }}
+            >
+              <img
+                className="pw-compare-img"
+                src={resolvedImageUrl}
+                alt={`${file.name} (edited)`}
+                style={editedStyle}
+                draggable={false}
+              />
+              {annotation && (
+                <span className="pw-image-annotation">{annotation}</span>
+              )}
+            </div>
+            <span className="pw-compare-badge left">Edited</span>
+            <span className="pw-compare-badge right">Original</span>
+            <div
+              className="pw-compare-divider"
+              style={{ left: `${splitPos}%` }}
+              role="slider"
+              aria-label="Compare edited and original"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(splitPos)}
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowLeft") setSplitPos((p) => Math.max(2, p - 5));
+                if (e.key === "ArrowRight") setSplitPos((p) => Math.min(98, p + 5));
+              }}
+            >
+              <span className="pw-compare-handle">◂ ▸</span>
+            </div>
+          </div>
+        ) : (
+          <div className="pw-image-preview">
+            <img
+              src={resolvedImageUrl}
+              alt={file.name}
+              style={editedStyle}
+            />
+            {annotation && (
+              <span className="pw-image-annotation">{annotation}</span>
+            )}
+          </div>
+        )}
       </div>
       <div className="pw-editor-tools">
         <Field
@@ -2062,36 +2279,18 @@ function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = tru
             syncImg({ annotation: e.target.value });
           }}
         />
-        <Button
-          icon={Copy}
-          onClick={() =>
-            download(
-              file.name + "-edit-instructions.json",
-              JSON.stringify(
-                {
-                  rotation,
-                  zoom,
-                  cropGuide: crop,
-                  grayscale,
-                  brightness,
-                  annotation,
-                },
-                null,
-                2,
-              ),
-              "application/json",
-            )
-          }
-        >
-          Save edit instructions
+        <Button kind="primary" onClick={downloadEditedImage}>
+          Download edited image
         </Button>
-        <a
-          className="pw-btn"
-          href={resolvedImageUrl}
-          download={file.originalName || file.name + ".png"}
-        >
-          Download original image
-        </a>
+        {resolvedImageUrl && (
+          <a
+            className="pw-btn"
+            href={resolvedImageUrl}
+            download={file.originalName || file.name + ".png"}
+          >
+            Download original
+          </a>
+        )}
       </div>
     </>
   );
@@ -2232,6 +2431,42 @@ function VideoPlayer({
         : isDirectVideoUrl && !offline
           ? cloudUrl
           : "";
+
+  const stageRef = useRef(null);
+  const [fsOrientation, setFsOrientation] = useState("auto");
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active);
+      if (!active) {
+        setFsOrientation("auto");
+        try {
+          window.screen?.orientation?.unlock?.();
+        } catch {
+          // ignore orientation unlock errors
+        }
+      }
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
+  async function lockFullscreenOrientation(mode) {
+    setFsOrientation(mode);
+    const stageEl = stageRef.current || videoRef.current;
+    try {
+      if (!document.fullscreenElement && stageEl?.requestFullscreen) {
+        await stageEl.requestFullscreen();
+      }
+      if (window.screen?.orientation?.lock) {
+        await window.screen.orientation.lock(mode).catch(() => {});
+      }
+    } catch {
+      // Fallback CSS rotation handles devices that do not support screen.orientation.lock
+    }
+  }
 
   const bookmarks = Array.isArray(annotations.bookmarks)
     ? annotations.bookmarks
@@ -2567,7 +2802,40 @@ function VideoPlayer({
         }}
       />
       <section className={`pw-video-watch${ready ? " is-ready" : ""}`} aria-label="Video playback">
-        <div className="pw-video-stage">
+        <div
+          ref={stageRef}
+          className={`pw-video-stage${
+            isFullscreen && fsOrientation === "landscape"
+              ? " orient-landscape-forced"
+              : isFullscreen && fsOrientation === "portrait"
+                ? " orient-portrait-forced"
+                : ""
+          }`}
+        >
+          {isFullscreen && (
+            <div className="pw-video-fs-orient-bar" role="group" aria-label="Fullscreen orientation">
+              <button
+                type="button"
+                className={fsOrientation === "portrait" ? "active" : ""}
+                onClick={() => lockFullscreenOrientation("portrait")}
+              >
+                Vertical
+              </button>
+              <button
+                type="button"
+                className={fsOrientation === "landscape" ? "active" : ""}
+                onClick={() => lockFullscreenOrientation("landscape")}
+              >
+                Horizontal
+              </button>
+              <button
+                type="button"
+                onClick={() => document.exitFullscreen?.().catch(() => {})}
+              >
+                Exit
+              </button>
+            </div>
+          )}
           {ready && playbackMode === "iframe" ? (
             <iframe
               className="pw-video-iframe"
@@ -2728,6 +2996,20 @@ function VideoPlayer({
             )}
             <Button type="button" onClick={() => subtitlePickerRef.current?.click()}>
               Load subtitle
+            </Button>
+            <Button
+              type="button"
+              onClick={() => lockFullscreenOrientation("landscape")}
+              title="Watch fullscreen horizontally (landscape)"
+            >
+              Horizontal FS
+            </Button>
+            <Button
+              type="button"
+              onClick={() => lockFullscreenOrientation("portrait")}
+              title="Watch fullscreen vertically (portrait)"
+            >
+              Vertical FS
             </Button>
             {audioControls && audioVolume && (
               <div className="pw-video-volume" role="group" aria-label="Audio controls">

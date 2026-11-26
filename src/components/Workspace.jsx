@@ -26,6 +26,7 @@ import { zipSync, strToU8 } from "fflate";
 import { useStore } from "./Store";
 import { formats, TODAY, uid } from "../data/fixtures";
 import { api } from "../lib/apiClient";
+import { playSelect, playTap } from "../lib/soundEffects";
 import {
   supportsFileSystemAccess,
   pickLocalVideoHandle,
@@ -749,19 +750,69 @@ export default function Workspace() {
     dismissBackgroundDownload,
   } = useStore();
   const navigate = useNavigate();
-  const [query, setQuery] = useState("");
   const [libraryParams, setLibraryParams] = useSearchParams();
   const currentFolder = libraryParams.get("folder") || "";
-  function setCurrentFolder(folder) {
-    setQuery("");
-    setLibraryParams(folder ? { folder } : {});
+  const query = libraryParams.get("q") || "";
+  const type = libraryParams.get("type") || "All types";
+  const favorites = libraryParams.get("fav") === "1";
+
+  function updateLibParams(patch) {
+    const next = new URLSearchParams(libraryParams);
+    for (const [k, v] of Object.entries(patch)) {
+      if (!v || v === "All types" || v === "0") next.delete(k);
+      else next.set(k, String(v));
+    }
+    setLibraryParams(next, { replace: true });
   }
-  const [type, setType] = useState("All types");
-  const [sort, setSort] = useState("Recent first");
+  function setCurrentFolder(folder) {
+    updateLibParams({ folder, q: "" });
+  }
+  const setQuery = (q) => updateLibParams({ q });
+  const setType = (t) => updateLibParams({ type: t });
+
   const [grid, setGrid] = useState(true);
   const [chooser, setChooser] = useState(false);
   const [selected, setSelected] = useState([]);
   const [selectMode, setSelectMode] = useState(false);
+  const longPressTimer = useRef(null);
+  const longPressTriggered = useRef(false);
+
+  const [selectedFolders, setSelectedFolders] = useState([]);
+  const [selectionMenuOpen, setSelectionMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!selectMode) return;
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        setSelected([]);
+        setSelectedFolders([]);
+        setSelectMode(false);
+        setSelectionMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectMode]);
+
+  function startLongPress(itemId, isFolder = false) {
+    clearTimeout(longPressTimer.current);
+    longPressTriggered.current = false;
+    longPressTimer.current = setTimeout(() => {
+      longPressTriggered.current = true;
+      playSelect();
+      setSelectMode(true);
+      if (itemId) {
+        if (isFolder) {
+          setSelectedFolders((prev) => (prev.includes(itemId) ? prev : [...prev, itemId]));
+        } else {
+          setSelected((prev) => (prev.includes(itemId) ? prev : [...prev, itemId]));
+        }
+      }
+    }, 450);
+  }
+  function cancelLongPress() {
+    clearTimeout(longPressTimer.current);
+  }
   const [action, setAction] = useState(null);
   const [folderAction, setFolderAction] = useState(null);
   const [renameFolderVal, setRenameFolderVal] = useState("");
@@ -772,7 +823,6 @@ export default function Workspace() {
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
   const [offlineVersion, setOfflineVersion] = useState(0);
   const [upload, setUpload] = useState(null);
-  const [favorites, setFavorites] = useState(false);
   const [folderNew, setFolderNew] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [folderError, setFolderError] = useState("");
@@ -789,10 +839,27 @@ export default function Workspace() {
   const [exportingDrive, setExportingDrive] = useState(false);
   const [exportDriveError, setExportDriveError] = useState("");
   const input = useRef(null);
-  const activeFilterCount =
-    (type !== "All types" ? 1 : 0) +
-    (favorites ? 1 : 0) +
-    (sort !== "Recent first" ? 1 : 0);
+  const activeFilterCount = type !== "All types" ? 1 : 0;
+
+  useEffect(() => {
+    const onWorkspaceAction = (e) => {
+      const actionType = e?.detail?.type;
+      if (actionType === "new-folder") {
+        setNewFolderName("");
+        setFolderError("");
+        setFolderNew(true);
+      } else if (actionType === "import-files") {
+        setImportMenuOpen(true);
+      } else if (actionType === "cloud-video") {
+        setCloudVideoName("");
+        setCloudVideoUrl("");
+        setCloudVideoError("");
+        setCloudVideoModal(true);
+      }
+    };
+    window.addEventListener("pw:workspace-action", onWorkspaceAction);
+    return () => window.removeEventListener("pw:workspace-action", onWorkspaceAction);
+  }, []);
 
   if (view === "google-drive") return <GoogleDrive />;
 
@@ -857,12 +924,8 @@ export default function Workspace() {
   });
 
   files.sort((a, b) =>
-    sort === "Name A–Z"
-      ? a.name.localeCompare(b.name)
-      : (b.modified || "").localeCompare(a.modified || ""),
+    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }),
   );
-  const allFilesSelected =
-    files.length > 0 && files.every((file) => selected.includes(file.id));
 
   const title = isAppDrive
     ? "App Drive"
@@ -1383,39 +1446,79 @@ export default function Workspace() {
   }
 
   function downloadSelection() {
-    const bundle = {};
+    const fileMap = new Map();
     for (const id of selected) {
-      const file = data.files.find((f) => f.id === id);
+      const f = data.files.find((item) => item.id === id);
+      if (f) fileMap.set(f.id, f);
+    }
+    for (const fp of selectedFolders) {
+      for (const f of data.files) {
+        if (!f.deleted && (f.folder === fp || f.folder?.startsWith(fp + "/"))) {
+          fileMap.set(f.id, f);
+        }
+      }
+    }
+    const targetFiles = Array.from(fileMap.values());
+    if (!targetFiles.length) {
+      notify("No downloadable files in this selection.");
+      return;
+    }
+
+    const getFilename = (file) => {
+      const ext =
+        file.type === "xlsx"
+          ? ".json"
+          : file.type === "docx"
+            ? ".html"
+            : file.type === "note"
+              ? ".txt"
+              : "." + file.type;
+      return file.name.toLowerCase().endsWith(ext.toLowerCase())
+        ? file.name
+        : file.name + ext;
+    };
+
+    // Single file selected -> download directly without zipping
+    if (targetFiles.length === 1 && selectedFolders.length === 0) {
+      const file = targetFiles[0];
+      if (file.annotations?.driveFileId) {
+        notify("Google Drive links can be opened from the file list.");
+        return;
+      }
+      const content = drafts[file.id] ?? file.content ?? "";
+      download(getFilename(file), content, file.mimeType || "text/plain");
+      notify(`Downloaded ${file.name}`);
+      return;
+    }
+
+    // Multiple files or folder(s) -> compress into a .zip archive
+    const bundle = {};
+    for (const file of targetFiles) {
       if (
         file?.temporary &&
         ["docx", "xlsx", "pdf", "image", "video"].includes(file.type)
       ) {
-        notify(
-          "Original binary files must be downloaded individually. Text-based copies can be bundled.",
-        );
         continue;
       }
       if (file?.annotations?.driveFileId) {
-        notify("Google Drive links can be opened from the file list.");
         continue;
       }
-      if (file)
-        bundle[
-          file.name +
-            (file.type === "xlsx"
-              ? ".json"
-              : file.type === "docx"
-                ? ".html"
-                : "." + file.type)
-        ] = strToU8(drafts[id] ?? file.content);
+      const entryName =
+        selectedFolders.length > 0 && file.folder
+          ? `${file.folder}/${getFilename(file)}`
+          : getFilename(file);
+      bundle[entryName] = strToU8(String(drafts[file.id] ?? file.content ?? ""));
     }
-    if (!Object.keys(bundle).length) return;
+    if (!Object.keys(bundle).length) {
+      notify("No downloadable local files in this selection.");
+      return;
+    }
     download(
       "personal-workspace-files.zip",
       zipSync(bundle),
       "application/zip",
     );
-    notify("ZIP archive prepared");
+    notify(`Downloaded ${Object.keys(bundle).length} files as ZIP`);
   }
 
   return (
@@ -1438,129 +1541,18 @@ export default function Workspace() {
           >
             Empty Trash
           </Button>
-        ) : (
-          <Button kind="primary" icon={Plus} onClick={() => setChooser(true)}>
-            New document
-          </Button>
-        )}
+        ) : null}
       </PageTitle>
-      <div className={isAppDrive ? "pw-explorer-toolbar pw-docs-toolbar" : "pw-toolbar pw-docs-toolbar"}>
-        <SearchField
-          value={query}
-          onChange={setQuery}
-          placeholder={isAppDrive ? "Search App Drive" : "Search documents…"}
-        />
-        <div className="pw-row-wrap pw-docs-toolbar-actions">
-          {!trash && (
-            <Button icon={Upload} onClick={() => setImportMenuOpen(true)}>
-              Import / Media
-            </Button>
-          )}
-          <Button
-            type="button"
-            className={`pw-mobile-filter-btn ${filtersOpen || activeFilterCount > 0 ? "selected" : ""}`}
-            icon={SlidersHorizontal}
-            onClick={() => setFiltersOpen((v) => !v)}
-          >
-            Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
-          </Button>
-          <IconButton
-            className="pw-desktop-only"
-            label={grid ? "Switch to list" : "Switch to grid"}
-            onClick={() => setGrid(!grid)}
-          >
-            {grid ? <List size={18} /> : <Grid2X2 size={18} />}
-          </IconButton>
-        </div>
-      </div>
-      <input
-        ref={input}
-        type="file"
-        multiple
-        hidden
-        onChange={(e) => {
-          importFiles(e.target.files);
-          e.target.value = "";
-        }}
-      />
-      <div className={`pw-toolbar pw-file-filters ${filtersOpen ? "open" : ""}`}>
-        <div className="pw-row-wrap">
-          <select
-            aria-label="File type filter"
-            value={type}
-            onChange={(e) => setType(e.target.value)}
-          >
-            <option>All types</option>
-            {[
-              "note",
-              "docx",
-              "xlsx",
-              "txt",
-              "md",
-              "csv",
-              "json",
-              "pdf",
-              "image",
-              "video",
-            ].map((t) => (
-              <option key={t}>{t}</option>
-            ))}
-          </select>
-          <Button
-            kind={favorites ? "selected" : ""}
-            icon={Star}
-            onClick={() => setFavorites(!favorites)}
-          >
-            Favorites
-          </Button>
-          <Button
-            type="button"
-            className={selectMode ? "selected" : ""}
-            aria-pressed={selectMode}
-            disabled={!selectMode && !files.length}
-            onClick={() => {
-              if (selectMode) setSelected([]);
-              setSelectMode(!selectMode);
-            }}
-          >
-            {selectMode ? "Done selecting" : "Select"}
-          </Button>
-          {selectMode && (
-            <Button
-              type="button"
-              disabled={!files.length}
-              onClick={() =>
-                setSelected(
-                  allFilesSelected ? [] : files.map((file) => file.id),
-                )
-              }
-            >
-              {allFilesSelected ? "Deselect all" : "Select all"}
-            </Button>
-          )}
-          <Button
-            type="button"
-            className="pw-mobile-only"
-            icon={grid ? List : Grid2X2}
-            onClick={() => setGrid(!grid)}
-          >
-            {grid ? "List view" : "Grid view"}
-          </Button>
-        </div>
-        <select
-          aria-label="Sort files"
-          value={sort}
-          onChange={(e) => setSort(e.target.value)}
-        >
-          <option>Recent first</option>
-          <option>Name A–Z</option>
-        </select>
-      </div>
       {!trash && (currentFolder || isAppDrive) && (
         <DriveFolderPath
           rootLabel={title}
           path={breadcrumbParts.map((name, index) => ({ name, id: breadcrumbParts.slice(0, index + 1).join("/") }))}
-          onOpen={setCurrentFolder}
+          onOpen={(nextFolder) => {
+            setCurrentFolder(nextFolder);
+            setSelected([]);
+            setSelectedFolders([]);
+            setSelectMode(false);
+          }}
           onDropFiles={moveFilesToFolder}
           onDropFolder={moveFolderToFolder}
         >
@@ -1582,6 +1574,88 @@ export default function Workspace() {
             New folder
           </Button>
         </DriveFolderPath>
+      )}
+      <div className="pw-docs-toolbar">
+        <SearchField
+          value={query}
+          onChange={setQuery}
+          placeholder={isAppDrive ? "Search App Drive" : "Search documents…"}
+        />
+        <div className="pw-docs-toolbar-actions">
+          <IconButton
+            label={activeFilterCount > 0 ? `Filters (${activeFilterCount} active)` : "Filters"}
+            className={`pw-filter-symbol-btn ${filtersOpen || activeFilterCount > 0 ? "selected" : ""}`}
+            onClick={() => {
+              playTap();
+              setFiltersOpen((v) => !v);
+            }}
+          >
+            <SlidersHorizontal size={18} />
+            {activeFilterCount > 0 && <span className="pw-bell-dot" />}
+          </IconButton>
+          <IconButton
+            label={grid ? "Switch to list" : "Switch to grid"}
+            onClick={() => {
+              playTap();
+              setGrid(!grid);
+            }}
+          >
+            {grid ? <List size={18} /> : <Grid2X2 size={18} />}
+          </IconButton>
+        </div>
+      </div>
+      <input
+        ref={input}
+        type="file"
+        multiple
+        hidden
+        onChange={(e) => {
+          importFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+      {filtersOpen && (
+        <div className="pw-file-filters-panel">
+          <label className="pw-file-filter-field">
+            <span>File type</span>
+            <select
+              aria-label="File type filter"
+              value={type}
+              onChange={(e) => {
+                playTap();
+                setType(e.target.value);
+              }}
+            >
+              <option>All types</option>
+              {[
+                "note",
+                "docx",
+                "xlsx",
+                "txt",
+                "md",
+                "csv",
+                "json",
+                "pdf",
+                "image",
+                "video",
+              ].map((t) => (
+                <option key={t}>{t}</option>
+              ))}
+            </select>
+          </label>
+          {type !== "All types" && (
+            <Button
+              type="button"
+              kind="text"
+              onClick={() => {
+                playTap();
+                setType("All types");
+              }}
+            >
+              Reset
+            </Button>
+          )}
+        </div>
       )}
       {upload && (
         <div className="pw-upload-progress">
@@ -1621,89 +1695,186 @@ export default function Workspace() {
           )}
         </div>
       )}
-      {selected.length > 0 && (
-        <div className="pw-selection-toolbar">
-          <span>{selected.length} selected</span>
-          {!trash && (
-            <Button
-              kind="primary"
-              icon={Sparkles}
+      {(selectMode || selected.length > 0 || selectedFolders.length > 0) && (
+        <div className="pw-selection-toolbar pw-bulk-bar pw-bulk-compact">
+          <span className="pw-bulk-count">
+            {selected.length + selectedFolders.length} selected
+          </span>
+          <div className="pw-bulk-actions">
+            {!trash && selected.length > 0 && (
+              <IconButton
+                label="Move selected files"
+                onClick={() => {
+                  playTap();
+                  setMoveTarget(currentFolder || "");
+                  setMoveModal(true);
+                }}
+              >
+                <Folder size={18} />
+              </IconButton>
+            )}
+            {(selected.length > 0 || selectedFolders.length > 0) && (
+              <IconButton
+                label={
+                  selected.length === 1 && selectedFolders.length === 0
+                    ? "Download file"
+                    : "Download selected as ZIP"
+                }
+                onClick={() => {
+                  playTap();
+                  downloadSelection();
+                }}
+              >
+                <Download size={18} />
+              </IconButton>
+            )}
+            <IconButton
+              label={trash ? "Restore selected" : "Move selected to Trash"}
               onClick={() => {
-                bringDocumentsToAssistant(selected, "max");
-                setSelected([]);
-              }}
-            >
-              Bring to Max ({selected.length})
-            </Button>
-          )}
-          {!trash && (
-            <Button
-              icon={Folder}
-              onClick={() => {
-                setMoveTarget(currentFolder || "");
-                setMoveModal(true);
-              }}
-            >
-              Move
-            </Button>
-          )}
-          {!trash && (
-            <Button
-              icon={Cloud}
-              onClick={() =>
-                openExportToDrive(
-                  data.files.filter((f) => selected.includes(f.id)),
-                )
-              }
-            >
-              Export to Drive
-            </Button>
-          )}
-          <Button icon={Download} onClick={downloadSelection}>
-            Download ZIP
-          </Button>
-          <Button
-            onClick={() => {
-              selected.forEach((id) =>
-                update(
-                  "files",
-                  id,
-                  { deleted: !trash },
-                  trash ? "File restored" : "File moved to Trash",
-                ),
-              );
-              setSelected([]);
-            }}
-          >
-            {trash ? "Restore" : "Move to Trash"}
-          </Button>
-          {trash && (
-            <Button
-              kind="danger"
-              icon={Trash2}
-              onClick={() => {
-                selected.forEach((id) => {
-                  deleteLocalFileHandle(id);
-                  removeOfflineSubtitle(id);
-                });
-                const doomed = new Set(selected);
-                commit(
-                  `${selected.length} ${selected.length === 1 ? "file" : "files"} permanently removed`,
-                  (d) => ({
-                    ...d,
-                    files: d.files.filter((f) => !doomed.has(f.id)),
-                  }),
+                playTap();
+                selected.forEach((id) =>
+                  update(
+                    "files",
+                    id,
+                    { deleted: !trash },
+                    trash ? "File restored" : "File moved to Trash",
+                  ),
                 );
+                if (!trash && selectedFolders.length > 0) {
+                  selectedFolders.forEach((fp) => handleRemoveFolder(fp));
+                }
                 setSelected([]);
+                setSelectedFolders([]);
+                setSelectMode(false);
               }}
             >
-              Delete permanently
+              {trash ? <RotateCcw size={18} /> : <Trash2 size={18} />}
+            </IconButton>
+            <IconButton
+              label="More selection actions"
+              onClick={() => {
+                playTap();
+                setSelectionMenuOpen(true);
+              }}
+            >
+              <MoreHorizontal size={18} />
+            </IconButton>
+            <Button
+              kind="text"
+              onClick={() => {
+                playTap();
+                setSelected([]);
+                setSelectedFolders([]);
+                setSelectMode(false);
+                setSelectionMenuOpen(false);
+              }}
+            >
+              Cancel
             </Button>
-          )}
-          <Button kind="text" onClick={() => setSelected([])}>
-            Clear
-          </Button>
+          </div>
         </div>
+      )}
+      {selectionMenuOpen && (
+        <Modal
+          title={`${selected.length + selectedFolders.length} selected`}
+          onClose={() => setSelectionMenuOpen(false)}
+          actions={
+            <Button kind="text" onClick={() => setSelectionMenuOpen(false)}>
+              Close
+            </Button>
+          }
+        >
+          <div className="pw-modal-stack">
+            <Button
+              type="button"
+              onClick={() => {
+                playSelect();
+                const allSelected =
+                  selected.length === files.length &&
+                  selectedFolders.length === visibleFolders.length;
+                if (allSelected) {
+                  setSelected([]);
+                  setSelectedFolders([]);
+                } else {
+                  setSelected(files.map((f) => f.id));
+                  setSelectedFolders([...visibleFolders]);
+                }
+                setSelectionMenuOpen(false);
+              }}
+            >
+              {selected.length === files.length &&
+              selectedFolders.length === visibleFolders.length
+                ? "Deselect all"
+                : "Select all in this folder"}
+            </Button>
+            {!trash && selected.length > 0 && (
+              <>
+                <Button
+                  type="button"
+                  kind="primary"
+                  icon={Sparkles}
+                  onClick={() => {
+                    bringDocumentsToAssistant(selected, "max");
+                    setSelected([]);
+                    setSelectedFolders([]);
+                    setSelectMode(false);
+                    setSelectionMenuOpen(false);
+                  }}
+                >
+                  Bring to Max ({selected.length})
+                </Button>
+                <Button
+                  type="button"
+                  icon={Cloud}
+                  onClick={() => {
+                    openExportToDrive(
+                      data.files.filter((f) => selected.includes(f.id)),
+                    );
+                    setSelectionMenuOpen(false);
+                  }}
+                >
+                  Export to Drive
+                </Button>
+                <Button
+                  type="button"
+                  icon={Download}
+                  onClick={() => {
+                    downloadSelection();
+                    setSelectionMenuOpen(false);
+                  }}
+                >
+                  Download ZIP
+                </Button>
+              </>
+            )}
+            {trash && selected.length > 0 && (
+              <Button
+                type="button"
+                kind="danger"
+                icon={Trash2}
+                onClick={() => {
+                  selected.forEach((id) => {
+                    deleteLocalFileHandle(id);
+                    removeOfflineSubtitle(id);
+                  });
+                  const doomed = new Set(selected);
+                  commit(
+                    `${selected.length} ${selected.length === 1 ? "file" : "files"} permanently removed`,
+                    (d) => ({
+                      ...d,
+                      files: d.files.filter((f) => !doomed.has(f.id)),
+                    }),
+                  );
+                  setSelected([]);
+                  setSelectMode(false);
+                  setSelectionMenuOpen(false);
+                }}
+              >
+                Delete permanently
+              </Button>
+            )}
+          </div>
+        </Modal>
       )}
       <div
         className="pw-drive-explorer"
@@ -1749,10 +1920,11 @@ export default function Workspace() {
                       : `${offlineVideoCount}/${videoCount} offline`,
                   );
                 }
+                const isFolderSelected = selectedFolders.includes(folderPath);
                 return (
                   <div
                     key={folderPath}
-                    className={`pw-drive-folder-item ${grid ? "tile" : ""} ${dragOverFolder === folderPath ? "drag-over" : ""}`}
+                    className={`pw-drive-folder-item ${grid ? "tile" : ""} ${isFolderSelected ? "selected" : ""} ${dragOverFolder === folderPath ? "drag-over" : ""}`}
                     draggable={!trash}
                     onDragStart={(e) => {
                       e.dataTransfer.setData("text/pw-folder-path", folderPath);
@@ -1797,7 +1969,30 @@ export default function Workspace() {
                     <button
                       type="button"
                       className="pw-drive-folder-open"
-                      onClick={() => setCurrentFolder(folderPath)}
+                      aria-pressed={selectMode ? isFolderSelected : undefined}
+                      onPointerDown={() => startLongPress(folderPath, true)}
+                      onPointerUp={cancelLongPress}
+                      onPointerLeave={cancelLongPress}
+                      onPointerCancel={cancelLongPress}
+                      onClick={() => {
+                        if (longPressTriggered.current) {
+                          longPressTriggered.current = false;
+                          return;
+                        }
+                        if (selectMode) {
+                          playSelect();
+                          const nextFolders = selectedFolders.includes(folderPath)
+                            ? selectedFolders.filter((p) => p !== folderPath)
+                            : [...selectedFolders, folderPath];
+                          setSelectedFolders(nextFolders);
+                          if (nextFolders.length === 0 && selected.length === 0) {
+                            setSelectMode(false);
+                          }
+                          return;
+                        }
+                        playTap();
+                        setCurrentFolder(folderPath);
+                      }}
                     >
                       <span className="pw-drive-folder-icon">
                         <Folder size={22} />
@@ -1844,15 +2039,37 @@ export default function Workspace() {
               {files.length ? (
                 files.map((f) => {
                   const isSelected = selected.includes(f.id);
+                  const isDownloaded =
+                    (f.type === "video" && isVideoSavedOffline(f.id)) ||
+                    (isSubtitleFile(f) && (f.content?.trim() || getOfflineSubtitle(f.id)));
+                  const isLinked = f.type === "drive-link" || Boolean(f.annotations?.driveFileId);
+                  const statusKind = isDownloaded
+                    ? "downloaded"
+                    : isLinked
+                      ? "linked"
+                      : "local";
+                  const statusLabel = isDownloaded
+                    ? "Downloaded"
+                    : isLinked
+                      ? "Linked"
+                      : "Local";
                   const openFile = () => {
-                    if (selectMode) {
-                      setSelected((current) =>
-                        current.includes(f.id)
-                          ? current.filter((id) => id !== f.id)
-                          : [...current, f.id],
-                      );
+                    if (longPressTriggered.current) {
+                      longPressTriggered.current = false;
                       return;
                     }
+                    if (selectMode) {
+                      playSelect();
+                      const nextFiles = selected.includes(f.id)
+                        ? selected.filter((id) => id !== f.id)
+                        : [...selected, f.id];
+                      setSelected(nextFiles);
+                      if (nextFiles.length === 0 && selectedFolders.length === 0) {
+                        setSelectMode(false);
+                      }
+                      return;
+                    }
+                    playTap();
                     if (f.type === "drive-link") {
                       window.open(
                         `https://drive.google.com/open?id=${encodeURIComponent(f.annotations?.driveFileId || "")}`,
@@ -1868,7 +2085,12 @@ export default function Workspace() {
                       className={`pw-file-row tile${isSelected ? " selected" : ""}`}
                       key={f.id}
                       draggable={!trash}
+                      onPointerDown={() => startLongPress(f.id)}
+                      onPointerUp={cancelLongPress}
+                      onPointerLeave={cancelLongPress}
+                      onPointerCancel={cancelLongPress}
                       onDragStart={(e) => {
+                        cancelLongPress();
                         const dragIds = selected.includes(f.id) ? selected : [f.id];
                         e.dataTransfer.setData("text/pw-file-id", f.id);
                         e.dataTransfer.setData("text/pw-file-ids", JSON.stringify(dragIds));
@@ -1923,9 +2145,13 @@ export default function Workspace() {
                         pressed={selectMode ? isSelected : undefined}
                       />
                       <div className="pw-file-tile-foot">
-                        <span>
-                          {f.type === "drive-link" ? "LINK" : f.type.toUpperCase()} ·{" "}
-                          {f.modified === TODAY ? "Today" : f.modified}
+                        <span className="pw-row-wrap" style={{ gap: 6 }}>
+                          <span className={`pw-file-status-pill ${statusKind}`}>
+                            {statusLabel}
+                          </span>
+                          <span>
+                            {f.modified === TODAY ? "Today" : f.modified}
+                          </span>
                         </span>
                         {!trash ? (
                           <IconButton
@@ -1957,7 +2183,12 @@ export default function Workspace() {
                       className={`pw-file-row${isSelected ? " selected" : ""}`}
                       key={f.id}
                       draggable={!trash}
+                      onPointerDown={() => startLongPress(f.id)}
+                      onPointerUp={cancelLongPress}
+                      onPointerLeave={cancelLongPress}
+                      onPointerCancel={cancelLongPress}
                       onDragStart={(e) => {
+                        cancelLongPress();
                         const dragIds = selected.includes(f.id) ? selected : [f.id];
                         e.dataTransfer.setData("text/pw-file-id", f.id);
                         e.dataTransfer.setData("text/pw-file-ids", JSON.stringify(dragIds));
@@ -1975,18 +2206,12 @@ export default function Workspace() {
                       >
                         <strong>{f.name}</strong>
                         <small>
-                          <span className="pw-mobile-type-tag">
-                            {f.type === "drive-link" ? "LINK" : f.type.toUpperCase()} ·{" "}
-                          </span>
+                          <span className={`pw-file-status-pill ${statusKind}`}>
+                            {statusLabel}
+                          </span>{" "}
                           {f.folder || "App Drive"}
-                          {f.annotations?.driveFileId ? " · Google Drive link" : ""}
                           {f.sizeBytes ? ` · ${formatFileSize(f.sizeBytes)}` : ""}
-                          {(f.type === "video" && isVideoSavedOffline(f.id)) ||
-                          (isSubtitleFile(f) && (f.content?.trim() || getOfflineSubtitle(f.id)))
-                            ? " · Offline ✓"
-                            : f.pending
-                              ? " · Pending sync"
-                              : ""}
+                          {f.pending ? " · Pending sync" : ""}
                           {drafts[f.id] !== undefined ? " · Draft" : ""}
                         </small>
                       </button>

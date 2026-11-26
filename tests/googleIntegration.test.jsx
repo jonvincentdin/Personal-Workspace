@@ -208,17 +208,19 @@ describe("Google OAuth deployment configuration", () => {
   });
 });
 
-it("reports that Vercel manages AI credentials when a hosted save is attempted", async () => {
+it("allows AI connector configuration on Vercel without requiring host env vars", async () => {
   vi.stubEnv("VERCEL", "1");
   try {
     const handler = createApp().router.stack
       .find(({ route }) => route?.path === "/api/v1/integrations/ai/config")
       .route.stack.at(-1).handle;
     const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
-    await handler({ body: { apiKey: "test-key" } }, res);
-    expect(res.status).toHaveBeenCalledWith(409);
+    await handler({ userId: null, body: {} }, res);
+    expect(res.status).not.toHaveBeenCalledWith(409);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
-      error: expect.objectContaining({ code: "AI_HOST_CONFIGURATION_REQUIRED" }),
+      data: expect.objectContaining({
+        providers: expect.objectContaining({ aiManagedByHost: false }),
+      }),
     }));
   } finally {
     vi.unstubAllEnvs();
@@ -267,14 +269,14 @@ function render(path, configured = false, driveAccounts = [], files = []) {
 }
 
 it.each(["app-drive", "all-documents", "trash"])(
-  "renders the Select button with file selection controls hidden on %s",
+  "uses long-press selection with file selection controls hidden on %s",
   (view) => {
     const markup = render(`/workspace/${view}`, false, [], [
       { id: "notes", name: "Notes.txt", type: "txt", deleted: view === "trash" },
     ]);
-    expect(markup).toContain('aria-pressed="false"');
-    expect(markup).toContain(">Select</span>");
+    expect(markup).toContain('aria-label="Filters"');
     expect(markup).toContain("Notes.txt");
+    expect(markup).not.toContain(">Select</span>");
     expect(markup).not.toContain(">Select all<");
     expect(markup).not.toContain('type="checkbox"');
   },
