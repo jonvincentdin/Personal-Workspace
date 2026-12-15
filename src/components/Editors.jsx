@@ -1,5 +1,48 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { EditorContent, useEditor } from "@tiptap/react";
+import StarterKit from "@tiptap/starter-kit";
+import Highlight from "@tiptap/extension-highlight";
+import Image from "@tiptap/extension-image";
+import TextAlign from "@tiptap/extension-text-align";
+import Typography from "@tiptap/extension-typography";
+import {
+  Table as TiptapTable,
+  TableRow,
+  TableCell,
+  TableHeader,
+} from "@tiptap/extension-table";
+import { TaskList, TaskItem } from "@tiptap/extension-list";
+import { Placeholder } from "@tiptap/extensions/placeholder";
+import { CharacterCount } from "@tiptap/extensions/character-count";
+import { Compartment, EditorState } from "@codemirror/state";
+import {
+  EditorView,
+  drawSelection,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+} from "@codemirror/view";
+import {
+  defaultKeymap,
+  history as cmHistory,
+  historyKeymap,
+  indentWithTab,
+} from "@codemirror/commands";
+import {
+  bracketMatching,
+  defaultHighlightStyle,
+  syntaxHighlighting,
+} from "@codemirror/language";
+import { json as jsonLang } from "@codemirror/lang-json";
+import { markdown as markdownLang } from "@codemirror/lang-markdown";
+import {
+  highlightSelectionMatches,
+  openSearchPanel,
+  search,
+  searchKeymap,
+} from "@codemirror/search";
 import {
   ArrowLeft,
   Save,
@@ -9,6 +52,7 @@ import {
   Italic,
   Underline,
   Strikethrough,
+  Code,
   List,
   ListOrdered,
   CheckSquare,
@@ -18,15 +62,11 @@ import {
   AlignLeft,
   AlignCenter,
   AlignRight,
-  IndentIncrease,
-  IndentDecrease,
-  ArrowRightToLine,
   Quote,
   ZoomIn,
   ZoomOut,
   RotateCw,
   Copy,
-  Plus,
   Maximize2,
   Minimize2,
   Search,
@@ -36,15 +76,10 @@ import {
   Table,
   Link2,
   Minus,
-  Eraser,
   Printer,
-  Lock,
-  Unlock,
   PenTool,
   Stamp,
-  Calculator,
   Trash2,
-  SlidersHorizontal,
   Sparkles,
   Film,
   Bookmark,
@@ -53,11 +88,37 @@ import {
   HardDrive,
   Volume2,
   VolumeX,
+  Star,
+  MoreHorizontal,
+  Clock,
+  SlidersHorizontal,
+  Heading1,
+  Heading2,
+  Heading3,
+  WrapText,
+  Hash,
+  CheckCircle2,
+  AlertTriangle,
+  FileCode2,
 } from "lucide-react";
 import { useStore } from "./Store";
 import DocxDocsEditor from "./DocxDocsEditor";
 import XlsxSheetsEditor from "./XlsxSheetsEditor";
 import { TODAY, uid } from "../data/fixtures";
+import { evaluateFormula } from "../lib/editors/formulaEngine.js";
+import {
+  exportXlsxBuffer,
+  parseWorkbook,
+  serializeCsv,
+} from "../lib/editors/xlsxCodec.js";
+import {
+  exportDocxBuffer,
+  exportHtmlDocument,
+} from "../lib/editors/docxCodec.js";
+import {
+  htmlToMarkdown,
+  markdownToHtml,
+} from "../lib/editors/markdownCodec.js";
 import {
   supportsFileSystemAccess,
   supportsOpfs,
@@ -81,858 +142,126 @@ import {
   Select,
   Modal,
   Segments,
+  InspectorSection,
   download,
   Empty,
 } from "./ui";
 
-function RichTools({ onCommand, onImage, onInsertTable, onInsertChecklist, onInsertLink, disabled = false }) {
-  return (
-    <>
-      <select
-        aria-label="Paragraph style"
-        disabled={disabled}
-        onChange={(e) => onCommand("formatBlock", e.target.value)}
-        defaultValue="p"
-      >
-        <option value="p">Normal text</option>
-        <option value="h1">Heading 1</option>
-        <option value="h2">Heading 2</option>
-        <option value="h3">Heading 3</option>
-        <option value="pre">Code block</option>
-      </select>
-      {[
-        [Bold, "Bold", "bold"],
-        [Italic, "Italic", "italic"],
-        [Underline, "Underline", "underline"],
-        [Strikethrough, "Strikethrough", "strikeThrough"],
-        [List, "Bullet list", "insertUnorderedList"],
-        [ListOrdered, "Numbered list", "insertOrderedList"],
-        [AlignLeft, "Align left", "justifyLeft"],
-        [AlignCenter, "Align center", "justifyCenter"],
-        [AlignRight, "Align right", "justifyRight"],
-        [IndentDecrease, "Decrease indent (Shift+Tab)", "outdent"],
-        [IndentIncrease, "Increase indent (Tab)", "indent"],
-        [Quote, "Quote", "formatBlock", "blockquote"],
-        [Minus, "Horizontal line", "insertHorizontalRule"],
-        [Eraser, "Clear formatting", "removeFormat"],
-        [Undo2, "Undo", "undo"],
-        [Redo2, "Redo", "redo"],
-      ].map(([I, label, command, value]) => (
-        <IconButton
-          key={label}
-          label={label}
-          disabled={disabled}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => onCommand(command, value)}
-        >
-          <I size={17} />
-        </IconButton>
-      ))}
-      <IconButton
-        label="Insert checklist"
-        disabled={disabled}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={onInsertChecklist}
-      >
-        <CheckSquare size={17} />
-      </IconButton>
-      <IconButton
-        label="Insert table"
-        disabled={disabled}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={onInsertTable}
-      >
-        <Table size={17} />
-      </IconButton>
-      <IconButton
-        label="Insert link"
-        disabled={disabled}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={onInsertLink}
-      >
-        <Link2 size={17} />
-      </IconButton>
-      <label className={`pw-icon-btn ${disabled ? "disabled" : ""}`} title="Insert local image">
-        <ImagePlus size={18} />
-        <span className="pw-sr-only">Insert image</span>
-        <input
-          className="pw-sr-only"
-          type="file"
-          accept="image/*"
-          disabled={disabled}
-          onChange={onImage}
-        />
-      </label>
-      <label className="pw-color-picker">
-        Text color
-        <input
-          aria-label="Text color"
-          type="color"
-          disabled={disabled}
-          onChange={(e) => onCommand("foreColor", e.target.value)}
-        />
-      </label>
-      <label className="pw-color-picker">
-        Highlight
-        <input
-          aria-label="Highlight color"
-          type="color"
-          defaultValue="#fff3b0"
-          disabled={disabled}
-          onChange={(e) => onCommand("hiliteColor", e.target.value)}
-        />
-      </label>
-    </>
-  );
+// eslint-disable-next-line react-refresh/only-export-components
+export { evaluateFormula, parseWorkbook };
+
+const SLASH_ITEMS = [
+  {
+    id: "h1",
+    label: "Heading 1",
+    hint: "Large section title",
+    icon: Heading1,
+    run: (ed) => ed.chain().focus().toggleHeading({ level: 1 }).run(),
+  },
+  {
+    id: "h2",
+    label: "Heading 2",
+    hint: "Medium heading",
+    icon: Heading2,
+    run: (ed) => ed.chain().focus().toggleHeading({ level: 2 }).run(),
+  },
+  {
+    id: "h3",
+    label: "Heading 3",
+    hint: "Small subheading",
+    icon: Heading3,
+    run: (ed) => ed.chain().focus().toggleHeading({ level: 3 }).run(),
+  },
+  {
+    id: "bullet",
+    label: "Bullet List",
+    hint: "Unordered list",
+    icon: List,
+    run: (ed) => ed.chain().focus().toggleBulletList().run(),
+  },
+  {
+    id: "ordered",
+    label: "Numbered List",
+    hint: "Ordered steps",
+    icon: ListOrdered,
+    run: (ed) => ed.chain().focus().toggleOrderedList().run(),
+  },
+  {
+    id: "task",
+    label: "Checklist",
+    hint: "Interactive task items",
+    icon: CheckSquare,
+    run: (ed) => ed.chain().focus().toggleTaskList().run(),
+  },
+  {
+    id: "table",
+    label: "Table",
+    hint: "3×3 structured grid",
+    icon: Table,
+    run: (ed) =>
+      ed
+        .chain()
+        .focus()
+        .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+        .run(),
+  },
+  {
+    id: "quote",
+    label: "Quote",
+    hint: "Callout blockquote",
+    icon: Quote,
+    run: (ed) => ed.chain().focus().toggleBlockquote().run(),
+  },
+  {
+    id: "code",
+    label: "Code Block",
+    hint: "Monospace snippet",
+    icon: FileCode2,
+    run: (ed) => ed.chain().focus().toggleCodeBlock().run(),
+  },
+  {
+    id: "hr",
+    label: "Divider",
+    hint: "Horizontal hairline",
+    icon: Minus,
+    run: (ed) => ed.chain().focus().setHorizontalRule().run(),
+  },
+  {
+    id: "image",
+    label: "Image",
+    hint: "Insert local image",
+    icon: ImagePlus,
+    needsImagePicker: true,
+  },
+];
+
+function safeLocalStorageGet(key) {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
 }
 
-function RichCanvas({ file, value, onChange, annotations = {}, onAnnotate, paged = false }) {
-  const ref = useRef(null);
-  const [orientation, setOrientation] = useState(annotations.orientation || "Portrait");
-  const [pageSize, setPageSize] = useState(annotations.pageSize || "A4");
-  const [margins, setMargins] = useState(annotations.margins || "Normal");
-  const [lineSpacing, setLineSpacing] = useState(annotations.lineSpacing || "1.5");
-  const [zoom, setZoom] = useState(annotations.zoom || 100);
-  const [headerText, setHeaderText] = useState(
-    annotations.headerText ?? `${file.name} · Personal Workspace`,
-  );
-  const [footerText, setFooterText] = useState(annotations.footerText ?? "Page 1");
-  const [showPageNumbers, setShowPageNumbers] = useState(
-    annotations.showPageNumbers ?? true,
-  );
-  const [watermark, setWatermark] = useState(annotations.watermark || "None");
-  const [protectedDoc, setProtectedDoc] = useState(Boolean(annotations.protectedDoc));
-  const [layoutOpen, setLayoutOpen] = useState(false);
-  const [moreToolsOpen, setMoreToolsOpen] = useState(false);
-  const [find, setFind] = useState("");
-  const [replace, setReplace] = useState("");
-  const [finding, setFinding] = useState(false);
-  const [linkModal, setLinkModal] = useState(false);
-  const [linkUrl, setLinkUrl] = useState("https://");
-  const [linkText, setLinkText] = useState("");
-  const [alt, setAlt] = useState("Attached reference image");
-
-  useEffect(() => {
-    if (ref.current && ref.current.innerHTML !== value)
-      ref.current.innerHTML = value;
-  }, [value]);
-
-  function syncMeta(patch) {
-    onAnnotate?.({
-      ...annotations,
-      orientation,
-      pageSize,
-      margins,
-      lineSpacing,
-      zoom,
-      headerText,
-      footerText,
-      showPageNumbers,
-      watermark,
-      protectedDoc,
-      ...patch,
-    });
+function safeLocalStorageSet(key, val) {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(key, val);
+  } catch {
+    // ignore storage errors
   }
-
-  function command(cmd, arg) {
-    if (protectedDoc) return;
-    ref.current.focus();
-    document.execCommand(cmd, false, arg);
-    onChange(ref.current.innerHTML);
-  }
-
-  function insertTable() {
-    if (protectedDoc) return;
-    const html =
-      '<table style="width:100%;border-collapse:collapse;margin:12px 0;" border="1"><thead><tr><th style="padding:8px;text-align:left;">Column 1</th><th style="padding:8px;text-align:left;">Column 2</th><th style="padding:8px;text-align:left;">Column 3</th></tr></thead><tbody><tr><td style="padding:8px;">Item</td><td style="padding:8px;">Details</td><td style="padding:8px;">Notes</td></tr><tr><td style="padding:8px;">Item</td><td style="padding:8px;">Details</td><td style="padding:8px;">Notes</td></tr></tbody></table><p></p>';
-    command("insertHTML", html);
-  }
-
-  function insertChecklist() {
-    if (protectedDoc) return;
-    const html =
-      '<ul style="list-style:none;padding-left:4px;"><li><input type="checkbox" /> Action item</li><li><input type="checkbox" /> Next step</li></ul><p></p>';
-    command("insertHTML", html);
-  }
-
-  function image(e) {
-    if (protectedDoc) return;
-    const f = e.target.files[0];
-    if (!f) return;
-    if (f.size > 4 * 1024 * 1024) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = document.createElement("img");
-      img.src = reader.result;
-      img.alt = alt;
-      img.style.maxWidth = "100%";
-      img.style.width = "300px";
-      ref.current.appendChild(img);
-      onChange(ref.current.innerHTML);
-    };
-    reader.readAsDataURL(f);
-  }
-
-  const plainText = useMemo(
-    () =>
-      String(value || "")
-        .replace(/<[^>]*>/g, " ")
-        .replace(/\s+/g, " ")
-        .trim(),
-    [value],
-  );
-  const wordCount = plainText ? plainText.split(/\s+/).length : 0;
-  const charCount = plainText.length;
-  const headings = [...String(value || "").matchAll(/<h[123][^>]*>(.*?)<\/h[123]>/g)];
-  const marginPad =
-    margins === "Narrow" ? "24px" : margins === "Wide" ? "64px" : "42px";
-
-  return (
-    <>
-      <div className={`pw-editor-tools ${moreToolsOpen ? "expanded" : ""}`}>
-        <RichTools
-          onCommand={command}
-          onImage={image}
-          onInsertTable={insertTable}
-          onInsertChecklist={insertChecklist}
-          onInsertLink={() => setLinkModal(true)}
-          disabled={protectedDoc}
-        />
-        <Button
-          type="button"
-          className="pw-mobile-tools-toggle"
-          icon={SlidersHorizontal}
-          onClick={() => setMoreToolsOpen((v) => !v)}
-        >
-          {moreToolsOpen ? "Fewer tools" : "More tools"}
-        </Button>
-        <div className="pw-editor-extra-tools">
-        <IconButton
-          label="Find and replace"
-          onClick={() => setFinding(!finding)}
-        >
-          <Search size={17} />
-        </IconButton>
-        <IconButton
-          label={protectedDoc ? "Unlock document editing" : "Protect document (read-only)"}
-          onClick={() => {
-            const next = !protectedDoc;
-            setProtectedDoc(next);
-            syncMeta({ protectedDoc: next });
-          }}
-        >
-          {protectedDoc ? <Lock size={17} /> : <Unlock size={17} />}
-        </IconButton>
-        <IconButton label="Print document" onClick={() => window.print()}>
-          <Printer size={17} />
-        </IconButton>
-        {paged && (
-          <>
-            <select
-              aria-label="Page orientation"
-              value={orientation}
-              onChange={(e) => {
-                setOrientation(e.target.value);
-                syncMeta({ orientation: e.target.value });
-              }}
-            >
-              <option>Portrait</option>
-              <option>Landscape</option>
-            </select>
-            <select
-              aria-label="Page size"
-              value={pageSize}
-              onChange={(e) => {
-                setPageSize(e.target.value);
-                syncMeta({ pageSize: e.target.value });
-              }}
-            >
-              <option>A4</option>
-              <option>Letter</option>
-              <option>Legal</option>
-            </select>
-            <select
-              aria-label="Page margins"
-              value={margins}
-              onChange={(e) => {
-                setMargins(e.target.value);
-                syncMeta({ margins: e.target.value });
-              }}
-            >
-              <option value="Normal">Margins: Normal</option>
-              <option value="Narrow">Margins: Narrow</option>
-              <option value="Wide">Margins: Wide</option>
-            </select>
-            <select
-              aria-label="Line spacing"
-              value={lineSpacing}
-              onChange={(e) => {
-                setLineSpacing(e.target.value);
-                syncMeta({ lineSpacing: e.target.value });
-              }}
-            >
-              <option value="1.15">Spacing 1.15</option>
-              <option value="1.5">Spacing 1.5</option>
-              <option value="2.0">Spacing 2.0</option>
-            </select>
-            <select
-              aria-label="Page zoom"
-              value={zoom}
-              onChange={(e) => {
-                const z = Number(e.target.value);
-                setZoom(z);
-                syncMeta({ zoom: z });
-              }}
-            >
-              {[50, 75, 100, 125, 150, 200].map((n) => (
-                <option key={n} value={n}>
-                  {n}%
-                </option>
-              ))}
-            </select>
-            <Button
-              disabled={protectedDoc}
-              onClick={() =>
-                command(
-                  "insertHTML",
-                  "<hr><h2>New page</h2><p>Start writing here.</p>",
-                )
-              }
-            >
-              Page break
-            </Button>
-            <Button onClick={() => setLayoutOpen(!layoutOpen)}>
-              Header & Footer
-            </Button>
-          </>
-        )}
-        </div>
-      </div>
-      {layoutOpen && paged && (
-        <div className="pw-editor-tools">
-          <Field
-            label="Header text"
-            value={headerText}
-            onChange={(e) => {
-              setHeaderText(e.target.value);
-              syncMeta({ headerText: e.target.value });
-            }}
-          />
-          <Field
-            label="Footer text"
-            value={footerText}
-            onChange={(e) => {
-              setFooterText(e.target.value);
-              syncMeta({ footerText: e.target.value });
-            }}
-          />
-          <Field label="Watermark">
-            <select
-              aria-label="Watermark"
-              value={watermark}
-              onChange={(e) => {
-                setWatermark(e.target.value);
-                syncMeta({ watermark: e.target.value });
-              }}
-            >
-              {["None", "DRAFT", "CONFIDENTIAL", "FINAL"].map((w) => (
-                <option key={w}>{w}</option>
-              ))}
-            </select>
-          </Field>
-          <label className="pw-checkbox">
-            <input
-              type="checkbox"
-              checked={showPageNumbers}
-              onChange={(e) => {
-                setShowPageNumbers(e.target.checked);
-                syncMeta({ showPageNumbers: e.target.checked });
-              }}
-            />{" "}
-            Page numbers
-          </label>
-        </div>
-      )}
-      {finding && (
-        <div className="pw-editor-tools">
-          <Field
-            label="Find"
-            value={find}
-            onChange={(e) => setFind(e.target.value)}
-          />
-          <Field
-            label="Replace with"
-            value={replace}
-            onChange={(e) => setReplace(e.target.value)}
-          />
-          <Button
-            disabled={protectedDoc}
-            onClick={() => {
-              if (find) {
-                const nodes = document.createTreeWalker(
-                  ref.current,
-                  NodeFilter.SHOW_TEXT,
-                );
-                let node;
-                while ((node = nodes.nextNode()))
-                  node.textContent = node.textContent.replaceAll(find, replace);
-                onChange(ref.current.innerHTML);
-              }
-            }}
-          >
-            Replace all
-          </Button>
-        </div>
-      )}
-      {paged && (
-        <div className="pw-compatibility">
-          OOXML Document layout ({pageSize} · {orientation} · {margins} margins) · Export an HTML copy anytime; imported original files are preserved.
-        </div>
-      )}
-      <div className={`pw-rich-layout ${paged ? "paged" : ""}`}>
-        <aside className="pw-outline">
-          <strong>Outline & Navigation</strong>
-          <p>{headings.length ? `${headings.length} headings` : "Start with a heading or thought."}</p>
-          {headings.map((m, i) => (
-            <span key={i}>{m[1].replace(/<[^>]*>/g, "")}</span>
-          ))}
-          <Field
-            label="Image alternative text"
-            value={alt}
-            onChange={(e) => setAlt(e.target.value)}
-          />
-        </aside>
-        <div className="pw-page-ground">
-          <div
-            className={`pw-rich-paper ${orientation.toLowerCase()}`}
-            style={{
-              fontSize: `${zoom / 100}em`,
-              lineHeight: lineSpacing,
-              padding: paged ? marginPad : undefined,
-              position: "relative",
-            }}
-          >
-            {paged && watermark !== "None" && (
-              <div
-                aria-hidden="true"
-                style={{
-                  position: "absolute",
-                  inset: 0,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  fontSize: "3.2rem",
-                  fontWeight: 700,
-                  opacity: 0.07,
-                  pointerEvents: "none",
-                  transform: "rotate(-24deg)",
-                  letterSpacing: "0.18em",
-                }}
-              >
-                {watermark}
-              </div>
-            )}
-            {paged && headerText && (
-              <div className="pw-document-header">{headerText}</div>
-            )}
-            <div
-              className="pw-rich-content"
-              contentEditable={!protectedDoc}
-              suppressContentEditableWarning
-              ref={ref}
-              onInput={() => onChange(ref.current.innerHTML)}
-              role="textbox"
-              aria-label={
-                paged ? "Word document content" : "Personal note content"
-              }
-              aria-readonly={protectedDoc}
-              aria-multiline="true"
-              onKeyDown={(e) => {
-                if (e.key === "Tab" && !protectedDoc) {
-                  e.preventDefault();
-                  const sel = window.getSelection();
-                  const anchor = sel?.anchorNode;
-                  const inList =
-                    anchor &&
-                    (anchor.nodeType === 1 ? anchor : anchor.parentElement)?.closest("li");
-                  if (e.shiftKey) command("outdent");
-                  else if (inList) command("indent");
-                  else command("insertHTML", "&nbsp;&nbsp;&nbsp;&nbsp;");
-                }
-              }}
-            />
-            {paged && (footerText || showPageNumbers) && (
-              <footer>
-                {footerText}
-                {showPageNumbers ? " · Page 1" : ""}
-              </footer>
-            )}
-          </div>
-        </div>
-      </div>
-      <div className="pw-editor-footer">
-        {wordCount} words · {charCount} characters · {headings.length} headings{" "}
-        <span>
-          {protectedDoc
-            ? "Protected (Read-only)"
-            : paged
-              ? `${pageSize} ${orientation} · ${zoom}%`
-              : "Structured personal note"}
-        </span>
-      </div>
-      {linkModal && (
-        <Modal title="Insert hyperlink" onClose={() => setLinkModal(false)}>
-          <form
-            className="pw-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (linkUrl.trim()) {
-                const safeUrl = linkUrl.trim().replace(/"/g, "&quot;");
-                const label = (linkText.trim() || linkUrl.trim()).replace(
-                  /[<>&]/g,
-                  "",
-                );
-                command(
-                  "insertHTML",
-                  `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">${label}</a>`,
-                );
-              }
-              setLinkModal(false);
-              setLinkText("");
-              setLinkUrl("https://");
-            }}
-          >
-            <Field
-              label="Display text"
-              value={linkText}
-              onChange={(e) => setLinkText(e.target.value)}
-              placeholder="Optional link text"
-            />
-            <Field
-              label="URL"
-              value={linkUrl}
-              onChange={(e) => setLinkUrl(e.target.value)}
-              required
-            />
-            <div className="pw-form-actions">
-              <Button type="button" onClick={() => setLinkModal(false)}>
-                Cancel
-              </Button>
-              <Button kind="primary" type="submit">
-                Insert link
-              </Button>
-            </div>
-          </form>
-        </Modal>
-      )}
-    </>
-  );
 }
 
-function PlainTextEditor({ value, onChange }) {
-  const [wrap, setWrap] = useState(true);
-  const [lines, setLines] = useState(true);
-  const [find, setFind] = useState("");
-  const [replacement, setReplacement] = useState("");
-  const lineCount = value ? value.split("\n").length : 1;
-  return (
-    <>
-      <div className="pw-editor-tools">
-        <label className="pw-checkbox">
-          <input
-            type="checkbox"
-            checked={wrap}
-            onChange={(e) => setWrap(e.target.checked)}
-          />{" "}
-          Word wrap
-        </label>
-        <label className="pw-checkbox">
-          <input
-            type="checkbox"
-            checked={lines}
-            onChange={(e) => setLines(e.target.checked)}
-          />{" "}
-          Line numbers
-        </label>
-        <span className="pw-muted">UTF-8 · LF · {lineCount} lines</span>
-      </div>
-      <div className="pw-text-find">
-        <input
-          aria-label="Find text"
-          placeholder="Find text"
-          value={find}
-          onChange={(e) => setFind(e.target.value)}
-        />
-        <input
-          aria-label="Replace text"
-          placeholder="Replace with"
-          value={replacement}
-          onChange={(e) => setReplacement(e.target.value)}
-        />
-        <Button
-          onClick={() => find && onChange(value.replaceAll(find, replacement))}
-        >
-          Replace all
-        </Button>
-      </div>
-      <Source value={value} onChange={onChange} wrap={wrap} lines={lines} />
-      <div className="pw-editor-footer">
-        {value.trim() ? value.trim().split(/\s+/).length : 0} words ·{" "}
-        {value.length} characters · {lineCount} lines{" "}
-        <span>Plain text · formatting is not stored</span>
-      </div>
-    </>
-  );
-}
-
-function Source({
-  value,
-  onChange,
-  wrap = true,
-  lines = true,
-  label = "Source code",
-}) {
-  const taRef = useRef(null);
-
-  function applyTab(outdent = false) {
-    const el = taRef.current;
-    if (!el) return;
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    if (!outdent) {
-      onChange(value.slice(0, start) + "  " + value.slice(end));
-      requestAnimationFrame(() => {
-        el.focus();
-        el.selectionStart = el.selectionEnd = start + 2;
-      });
-      return;
-    }
-    const lineStart = value.lastIndexOf("\n", start - 1) + 1;
-    const linePrefix = value.slice(lineStart, lineStart + 2);
-    if (linePrefix === "  ") {
-      onChange(value.slice(0, lineStart) + value.slice(lineStart + 2));
-      requestAnimationFrame(() => {
-        el.focus();
-        const nextPos = Math.max(lineStart, start - 2);
-        el.selectionStart = el.selectionEnd = nextPos;
-      });
-    } else if (value[lineStart] === "\t" || value[lineStart] === " ") {
-      onChange(value.slice(0, lineStart) + value.slice(lineStart + 1));
-      requestAnimationFrame(() => {
-        el.focus();
-        const nextPos = Math.max(lineStart, start - 1);
-        el.selectionStart = el.selectionEnd = nextPos;
-      });
-    }
-  }
-
-  return (
-    <div className="pw-source-wrap">
-      <div className="pw-source-tabbar" role="toolbar" aria-label="Indentation controls">
-        <button
-          type="button"
-          className="pw-gdoc-mode-btn"
-          title="Indent (Tab)"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => applyTab(false)}
-        >
-          <IndentIncrease size={14} /> Tab
-        </button>
-        <button
-          type="button"
-          className="pw-gdoc-mode-btn"
-          title="Outdent (Shift+Tab)"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => applyTab(true)}
-        >
-          <IndentDecrease size={14} /> Outdent
-        </button>
-      </div>
-      <div className={`pw-source ${wrap ? "wrap" : ""}`}>
-        {lines && (
-          <pre aria-hidden="true">
-            {value
-              .split("\n")
-              .map((_, i) => i + 1)
-              .join("\n")}
-          </pre>
-        )}
-        <textarea
-          ref={taRef}
-          aria-label={label}
-          spellCheck={false}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          wrap={wrap ? "soft" : "off"}
-          onKeyDown={(e) => {
-            if (e.key === "Tab") {
-              e.preventDefault();
-              applyTab(e.shiftKey);
-            }
-          }}
-        />
-      </div>
-    </div>
-  );
-}
-
-function renderInlineMarkdown(text) {
-  const tokens = String(text || "").split(
-    /(\*\*.*?\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)]+\))/g,
-  );
-  return tokens.map((part, j) => {
-    if (part.startsWith("**") && part.endsWith("**")) {
-      return <strong key={j}>{part.slice(2, -2)}</strong>;
-    }
-    if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
-      return <em key={j}>{part.slice(1, -1)}</em>;
-    }
-    if (part.startsWith("`") && part.endsWith("`")) {
-      return <code key={j}>{part.slice(1, -1)}</code>;
-    }
-    const linkMatch = /^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/.exec(part);
-    if (linkMatch) {
-      return (
-        <a key={j} href={linkMatch[2]} target="_blank" rel="noreferrer">
-          {linkMatch[1]}
-        </a>
-      );
-    }
-    return part;
-  });
-}
-
-function MarkdownPreview({ value }) {
-  const rawLines = String(value || "").split("\n");
-  const blocks = [];
-  let inCode = false;
-  let codeLines = [];
-
-  rawLines.forEach((line, i) => {
-    if (line.trim().startsWith("```")) {
-      if (inCode) {
-        blocks.push(
-          <pre key={`code-${i}`} className="pw-md-code">
-            <code>{codeLines.join("\n")}</code>
-          </pre>,
-        );
-        codeLines = [];
-        inCode = false;
-      } else {
-        inCode = true;
-      }
-      return;
-    }
-    if (inCode) {
-      codeLines.push(line);
-      return;
-    }
-    if (line.startsWith("# ")) {
-      blocks.push(<h1 key={i}>{renderInlineMarkdown(line.slice(2))}</h1>);
-    } else if (line.startsWith("## ")) {
-      blocks.push(<h2 key={i}>{renderInlineMarkdown(line.slice(3))}</h2>);
-    } else if (line.startsWith("### ")) {
-      blocks.push(<h3 key={i}>{renderInlineMarkdown(line.slice(4))}</h3>);
-    } else if (line.startsWith("> ")) {
-      blocks.push(<blockquote key={i}>{renderInlineMarkdown(line.slice(2))}</blockquote>);
-    } else if (/^- \[[ xX]\] /.test(line)) {
-      const checked = /^- \[[xX]\] /.test(line);
-      blocks.push(
-        <div className="pw-md-bullet" key={i}>
-          <input type="checkbox" checked={checked} readOnly />{" "}
-          {renderInlineMarkdown(line.slice(6))}
-        </div>,
-      );
-    } else if (line.startsWith("- ")) {
-      blocks.push(
-        <div className="pw-md-bullet" key={i}>
-          • {renderInlineMarkdown(line.slice(2))}
-        </div>,
-      );
-    } else if (line.startsWith("|") && line.endsWith("|")) {
-      const cells = line
-        .slice(1, -1)
-        .split("|")
-        .map((c) => c.trim());
-      if (cells.every((c) => /^[-:]+$/.test(c))) return;
-      blocks.push(
-        <div
-          key={i}
-          style={{
-            display: "grid",
-            gridTemplateColumns: `repeat(${cells.length}, 1fr)`,
-            borderBottom: "1px solid var(--border, #e2e8f0)",
-            padding: "4px 0",
-          }}
-        >
-          {cells.map((c, j) => (
-            <span key={j}>{renderInlineMarkdown(c)}</span>
-          ))}
-        </div>,
-      );
-    } else {
-      blocks.push(<p key={i}>{renderInlineMarkdown(line)}</p>);
-    }
-  });
-
-  if (inCode && codeLines.length) {
-    blocks.push(
-      <pre key="code-unclosed" className="pw-md-code">
-        <code>{codeLines.join("\n")}</code>
-      </pre>,
-    );
-  }
-
-  return <div className="pw-markdown-preview">{blocks}</div>;
-}
-
-function MarkdownEditor({ value, onChange }) {
-  const [mode, setMode] = useState(() =>
-    window.innerWidth < 700 ? "Source" : "Split",
-  );
-  const words = value.trim() ? value.trim().split(/\s+/).length : 0;
-  return (
-    <>
-      <div className="pw-editor-tools">
-        <Segments
-          items={["Source", "Split", "Preview"]}
-          value={mode}
-          onChange={setMode}
-        />
-        <Button onClick={() => onChange(value + "\n## New heading\n")}>
-          Heading
-        </Button>
-        <Button onClick={() => onChange(value + "\n- New list item\n")}>
-          List item
-        </Button>
-        <Button onClick={() => onChange(value + "\n- [ ] Action item\n")}>
-          Checklist
-        </Button>
-        <Button
-          onClick={() =>
-            onChange(
-              value +
-                "\n| Column A | Column B |\n| --- | --- |\n| Value 1 | Value 2 |\n",
-            )
-          }
-        >
-          Table
-        </Button>
-        <Button onClick={() => onChange(value + "\n```\ncode\n```\n")}>
-          Code block
-        </Button>
-        <span className="pw-muted">Formatted Markdown view</span>
-      </div>
-      <div className={`pw-markdown ${mode.toLowerCase()}`}>
-        {mode !== "Preview" && <Source value={value} onChange={onChange} />}
-        {mode !== "Source" && <MarkdownPreview value={value} />}
-      </div>
-      <div className="pw-editor-footer">
-        {words} words · {value.length} characters{" "}
-        <span>Markdown ({mode} view)</span>
-      </div>
-    </>
-  );
+function triggerBinaryDownload(filename, uint8Array, mime) {
+  if (typeof document === "undefined") return;
+  const blob = new Blob([uint8Array], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function sortJsonKeys(val) {
@@ -948,661 +277,1105 @@ function sortJsonKeys(val) {
   return val;
 }
 
-function JsonEditor({ value, onChange }) {
-  const [result, setResult] = useState(null);
-  function validate(mode = "check") {
-    try {
-      const json = JSON.parse(value);
-      setResult({ valid: true, text: "Valid JSON." });
-      if (mode === "format") onChange(JSON.stringify(json, null, 2));
-      if (mode === "minify") onChange(JSON.stringify(json));
-      if (mode === "sort")
-        onChange(JSON.stringify(sortJsonKeys(json), null, 2));
-    } catch (e) {
-      setResult({ valid: false, text: e.message });
+/* --------------------------------------------------------------------------
+   CodeMirror 6 Host (.json, .txt/.srt/.vtt/.sub/.ass/.ssa, .md Source)
+   -------------------------------------------------------------------------- */
+function CodeMirrorHost({
+  value,
+  onChange,
+  language = "plain", // "json" | "markdown" | "plain"
+  wrap = true,
+  showLineNumbers = true,
+  label = "Code editor",
+  editorViewRef,
+}) {
+  const hostRef = useRef(null);
+  const viewRef = useRef(null);
+  const onChangeRef = useRef(onChange);
+  const externalSyncRef = useRef(false);
+  const wrapCompartmentRef = useRef(null);
+  const gutterCompartmentRef = useRef(null);
+  const langCompartmentRef = useRef(null);
+
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return undefined;
+
+    const wrapComp = new Compartment();
+    const gutterComp = new Compartment();
+    const langComp = new Compartment();
+    wrapCompartmentRef.current = wrapComp;
+    gutterCompartmentRef.current = gutterComp;
+    langCompartmentRef.current = langComp;
+
+    const langExt =
+      language === "json"
+        ? jsonLang()
+        : language === "markdown"
+          ? markdownLang()
+          : [];
+
+    const state = EditorState.create({
+      doc: String(value ?? ""),
+      extensions: [
+        gutterComp.of(showLineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
+        wrapComp.of(wrap ? EditorView.lineWrapping : []),
+        langComp.of(langExt),
+        cmHistory(),
+        drawSelection(),
+        highlightActiveLine(),
+        bracketMatching(),
+        syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+        search({ top: true }),
+        highlightSelectionMatches(),
+        keymap.of([
+          ...defaultKeymap,
+          ...historyKeymap,
+          ...searchKeymap,
+          indentWithTab,
+        ]),
+        EditorView.contentAttributes.of({ "aria-label": label }),
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged && !externalSyncRef.current) {
+            onChangeRef.current?.(update.state.doc.toString());
+          }
+        }),
+      ],
+    });
+
+    const view = new EditorView({ state, parent: el });
+    viewRef.current = view;
+    if (editorViewRef) editorViewRef.current = view;
+
+    return () => {
+      view.destroy();
+      viewRef.current = null;
+      if (editorViewRef) editorViewRef.current = null;
+    };
+    // Mount once per component key; dynamic props reconfigured below
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !wrapCompartmentRef.current) return;
+    view.dispatch({
+      effects: wrapCompartmentRef.current.reconfigure(
+        wrap ? EditorView.lineWrapping : [],
+      ),
+    });
+  }, [wrap]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !gutterCompartmentRef.current) return;
+    view.dispatch({
+      effects: gutterCompartmentRef.current.reconfigure(
+        showLineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : [],
+      ),
+    });
+  }, [showLineNumbers]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !langCompartmentRef.current) return;
+    const langExt =
+      language === "json"
+        ? jsonLang()
+        : language === "markdown"
+          ? markdownLang()
+          : [];
+    view.dispatch({
+      effects: langCompartmentRef.current.reconfigure(langExt),
+    });
+  }, [language]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const nextStr = String(value ?? "");
+    const curStr = view.state.doc.toString();
+    if (nextStr !== curStr) {
+      externalSyncRef.current = true;
+      try {
+        view.dispatch({
+          changes: { from: 0, to: curStr.length, insert: nextStr },
+        });
+      } finally {
+        externalSyncRef.current = false;
+      }
     }
-  }
-  return (
-    <>
-      <div className="pw-editor-tools">
-        <Badge>JSON</Badge>
-        <Button onClick={() => validate("check")}>Validate JSON</Button>
-        <Button onClick={() => validate("format")}>Format</Button>
-        <Button onClick={() => validate("minify")}>Minify</Button>
-        <Button onClick={() => validate("sort")}>Sort keys</Button>
-        <span className="pw-muted">UTF-8 · 2 spaces</span>
-      </div>
-      {result && (
-        <div
-          role="status"
-          className={result.valid ? "pw-success" : "pw-error-banner"}
-        >
-          {result.text}
-        </div>
-      )}
-      <Source value={value} onChange={onChange} label="JSON source" />
-      <div className="pw-editor-footer">
-        {value.split("\n").length} lines · {value.length} bytes{" "}
-        <span>Structured JSON / Code</span>
-      </div>
-    </>
-  );
+  }, [value]);
+
+  return <div className="pw-cm-host" ref={hostRef} />;
 }
 
-// eslint-disable-next-line react-refresh/only-export-components
-export function parseWorkbook(value, csv, delimiter = ",") {
-  if (csv) {
-    const rows = String(value || "")
-      .split("\n")
-      .filter(Boolean)
-      .map((l) => l.split(delimiter));
-    return {
-      sheets: {
-        "Sheet 1": rows.length
-          ? rows
-          : [
-              ["Column A", "Column B"],
-              ["", ""],
-            ],
-      },
-      activeSheet: "Sheet 1",
-    };
-  }
+/* --------------------------------------------------------------------------
+   Shared Tiptap Floating Selection Bubble & Slash Command Menu
+   -------------------------------------------------------------------------- */
+function SelectionBubble({ editor, onOpenLink }) {
+  if (!editor) return null;
+  const { from, to, empty } = editor.state.selection;
+  if (empty || from === to || typeof window === "undefined") return null;
+
+  let left;
+  let top;
   try {
-    const parsed = JSON.parse(value);
-    if (Array.isArray(parsed)) {
-      return {
-        sheets: {
-          "Sheet 1": parsed.length
-            ? parsed
-            : [
-                ["Column A", "Column B"],
-                ["", ""],
-              ],
-        },
-        activeSheet: "Sheet 1",
-      };
-    }
-    if (parsed && typeof parsed === "object" && parsed.sheets) {
-      const names = Object.keys(parsed.sheets);
-      const first = names[0] || "Sheet 1";
-      return {
-        sheets: parsed.sheets,
-        activeSheet: parsed.activeSheet || first,
-      };
-    }
+    const start = editor.view.coordsAtPos(from);
+    const end = editor.view.coordsAtPos(to);
+    left = Math.max(
+      140,
+      Math.min(window.innerWidth - 140, (start.left + end.left) / 2),
+    );
+    top = Math.max(56, Math.min(start.top, end.top));
   } catch {
-    // Fallback below
+    return null;
   }
-  return {
-    sheets: {
-      "Sheet 1": [
-        ["Column A", "Column B"],
-        ["", ""],
-      ],
-    },
-    activeSheet: "Sheet 1",
-  };
+
+  return (
+    <div
+      className="pw-selection-bubble"
+      style={{ left, top }}
+      role="toolbar"
+      aria-label="Selection formatting"
+      onMouseDown={(e) => e.preventDefault()}
+    >
+      <button
+        type="button"
+        title="Bold"
+        className={editor.isActive("bold") ? "active" : ""}
+        onClick={() => editor.chain().focus().toggleBold().run()}
+      >
+        <Bold size={13} />
+      </button>
+      <button
+        type="button"
+        title="Italic"
+        className={editor.isActive("italic") ? "active" : ""}
+        onClick={() => editor.chain().focus().toggleItalic().run()}
+      >
+        <Italic size={13} />
+      </button>
+      <button
+        type="button"
+        title="Underline"
+        className={editor.isActive("underline") ? "active" : ""}
+        onClick={() => editor.chain().focus().toggleUnderline().run()}
+      >
+        <Underline size={13} />
+      </button>
+      <button
+        type="button"
+        title="Strikethrough"
+        className={editor.isActive("strike") ? "active" : ""}
+        onClick={() => editor.chain().focus().toggleStrike().run()}
+      >
+        <Strikethrough size={13} />
+      </button>
+      <button
+        type="button"
+        title="Inline code"
+        className={editor.isActive("code") ? "active" : ""}
+        onClick={() => editor.chain().focus().toggleCode().run()}
+      >
+        <Code size={13} />
+      </button>
+      <button
+        type="button"
+        title="Highlight"
+        className={editor.isActive("highlight") ? "active" : ""}
+        onClick={() => editor.chain().focus().toggleHighlight().run()}
+      >
+        <Highlighter size={13} />
+      </button>
+      <button
+        type="button"
+        title="Link"
+        className={editor.isActive("link") ? "active" : ""}
+        onClick={onOpenLink}
+      >
+        <Link2 size={13} />
+      </button>
+      <button
+        type="button"
+        title="Heading 1"
+        className={editor.isActive("heading", { level: 1 }) ? "active" : ""}
+        onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
+      >
+        H1
+      </button>
+      <button
+        type="button"
+        title="Heading 2"
+        className={editor.isActive("heading", { level: 2 }) ? "active" : ""}
+        onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+      >
+        H2
+      </button>
+      <button
+        type="button"
+        title="Body paragraph"
+        className={editor.isActive("paragraph") ? "active" : ""}
+        onClick={() => editor.chain().focus().setParagraph().run()}
+      >
+        P
+      </button>
+    </div>
+  );
 }
 
-function parseRows(value, csv, delimiter = ",") {
-  const wb = parseWorkbook(value, csv, delimiter);
-  return wb.sheets[wb.activeSheet] || Object.values(wb.sheets)[0];
-}
+/* --------------------------------------------------------------------------
+   Apple Notes Rich Editor (.note)
+   -------------------------------------------------------------------------- */
+function NoteStudio({
+  value,
+  onChange,
+  onReadyApi,
+}) {
+  const imageInputRef = useRef(null);
+  const lastEmittedRef = useRef(value || "");
+  const [linkModal, setLinkModal] = useState(false);
+  const [linkUrl, setLinkUrl] = useState("https://");
+  const [linkLabel, setLinkLabel] = useState("");
+  const [, setSelectionTick] = useState(0);
+  const [slashState, setSlashState] = useState(null); // { query, range: { from, to }, left, top, index }
+  const slashStateRef = useRef(null);
+  const runSlashItemRef = useRef(null);
 
-// eslint-disable-next-line react-refresh/only-export-components
-export function evaluateFormula(v, rows) {
-  if (typeof v !== "string" || !v.startsWith("=")) return v;
-  const expr = v.trim().slice(1).trim();
-
-  const getCellVal = (colLetter, rowNum) => {
-    const colIdx = colLetter.toUpperCase().charCodeAt(0) - 65;
-    const rowIdx = Number(rowNum) - 1;
-    const raw = rows[rowIdx]?.[colIdx] ?? "";
-    if (typeof raw === "string" && raw.startsWith("=") && raw !== v) {
-      return evaluateFormula(raw, rows);
-    }
-    return raw;
-  };
-
-  const getRangeValues = (c1, r1, c2, r2) => {
-    const vals = [];
-    const startR = Math.min(Number(r1), Number(r2)) - 1;
-    const endR = Math.max(Number(r1), Number(r2)) - 1;
-    const startC = Math.min(
-      c1.toUpperCase().charCodeAt(0) - 65,
-      c2.toUpperCase().charCodeAt(0) - 65,
+  const filteredSlashItems = useMemo(() => {
+    if (!slashState) return [];
+    const q = slashState.query.toLowerCase();
+    return SLASH_ITEMS.filter(
+      (item) =>
+        !q ||
+        item.label.toLowerCase().includes(q) ||
+        item.hint.toLowerCase().includes(q),
     );
-    const endC = Math.max(
-      c1.toUpperCase().charCodeAt(0) - 65,
-      c2.toUpperCase().charCodeAt(0) - 65,
-    );
-    for (let a = startR; a <= endR; a++) {
-      for (let b = startC; b <= endC; b++) {
-        const raw = rows[a]?.[b] ?? "";
-        const resolved =
-          typeof raw === "string" && raw.startsWith("=") && raw !== v
-            ? evaluateFormula(raw, rows)
-            : raw;
-        vals.push(resolved);
-      }
-    }
-    return vals;
-  };
+  }, [slashState]);
 
-  // Range aggregate functions: SUM, AVERAGE, AVG, MIN, MAX, COUNT, COUNTA, MEDIAN, PRODUCT
-  const rangeFn = expr.match(
-    /^(SUM|AVERAGE|AVG|MIN|MAX|COUNT|COUNTA|MEDIAN|PRODUCT)\(\s*([A-Z])(\d+)\s*:\s*([A-Z])(\d+)\s*\)$/i,
-  );
-  if (rangeFn) {
-    const fn = rangeFn[1].toUpperCase();
-    const rawVals = getRangeValues(
-      rangeFn[2],
-      rangeFn[3],
-      rangeFn[4],
-      rangeFn[5],
-    );
-    const nums = rawVals
-      .filter((x) => x !== "" && x !== null && !Number.isNaN(Number(x)))
-      .map(Number);
-
-    if (fn === "SUM") return nums.reduce((a, b) => a + b, 0);
-    if (fn === "AVERAGE" || fn === "AVG")
-      return nums.length
-        ? Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 100) /
-            100
-        : 0;
-    if (fn === "MIN") return nums.length ? Math.min(...nums) : 0;
-    if (fn === "MAX") return nums.length ? Math.max(...nums) : 0;
-    if (fn === "COUNT") return nums.length;
-    if (fn === "COUNTA")
-      return rawVals.filter((x) => String(x).trim() !== "").length;
-    if (fn === "PRODUCT")
-      return nums.length ? nums.reduce((a, b) => a * b, 1) : 0;
-    if (fn === "MEDIAN") {
-      if (!nums.length) return 0;
-      const sorted = [...nums].sort((a, b) => a - b);
-      const mid = Math.floor(sorted.length / 2);
-      return sorted.length % 2
-        ? sorted[mid]
-        : (sorted[mid - 1] + sorted[mid]) / 2;
-    }
-  }
-
-  // TODAY() / NOW()
-  if (/^TODAY\(\)$/i.test(expr)) return TODAY;
-  if (/^NOW\(\)$/i.test(expr)) return new Date().toISOString().slice(0, 16).replace("T", " ");
-
-  // Single-argument functions: UPPER, LOWER, LEN, ABS, ROUND
-  const singleFn = expr.match(/^(UPPER|LOWER|LEN|ABS|ROUND)\((.+)\)$/i);
-  if (singleFn) {
-    const fn = singleFn[1].toUpperCase();
-    const args = singleFn[2].split(",").map((s) => s.trim());
-    const resolveArg = (arg) => {
-      const cellRef = arg.match(/^([A-Z])(\d+)$/i);
-      if (cellRef) return getCellVal(cellRef[1], cellRef[2]);
-      return arg.replace(/^["']|["']$/g, "");
-    };
-    const firstVal = resolveArg(args[0]);
-    if (fn === "UPPER") return String(firstVal).toUpperCase();
-    if (fn === "LOWER") return String(firstVal).toLowerCase();
-    if (fn === "LEN") return String(firstVal).length;
-    if (fn === "ABS") return Math.abs(Number(firstVal) || 0);
-    if (fn === "ROUND") {
-      const digits = Number(args[1] || 0);
-      const factor = 10 ** digits;
-      return Math.round((Number(firstVal) || 0) * factor) / factor;
-    }
-  }
-
-  // CONCAT(A1, B1, ...)
-  const concatMatch = expr.match(/^CONCAT\((.+)\)$/i);
-  if (concatMatch) {
-    return concatMatch[1]
-      .split(",")
-      .map((s) => {
-        const t = s.trim();
-        const ref = t.match(/^([A-Z])(\d+)$/i);
-        if (ref) return String(getCellVal(ref[1], ref[2]) ?? "");
-        return t.replace(/^["']|["']$/g, "");
-      })
-      .join("");
-  }
-
-  // IF(A2>100, "Over", "OK")
-  const ifMatch = expr.match(
-    /^IF\(\s*([A-Z]\d+|\d+(?:\.\d+)?)\s*(>=|<=|=|>|<)\s*([A-Z]\d+|\d+(?:\.\d+)?)\s*,\s*([^,]+)\s*,\s*(.+)\s*\)$/i,
-  );
-  if (ifMatch) {
-    const resolveNum = (tok) => {
-      const ref = tok.match(/^([A-Z])(\d+)$/i);
-      return ref ? Number(getCellVal(ref[1], ref[2])) || 0 : Number(tok) || 0;
-    };
-    const left = resolveNum(ifMatch[1]);
-    const op = ifMatch[2];
-    const right = resolveNum(ifMatch[3]);
-    const tVal = ifMatch[4].trim().replace(/^["']|["']$/g, "");
-    const fVal = ifMatch[5].trim().replace(/^["']|["']$/g, "");
-    const cond =
-      op === ">"
-        ? left > right
-        : op === "<"
-          ? left < right
-          : op === ">="
-            ? left >= right
-            : op === "<="
-              ? left <= right
-              : left === right;
-    return cond ? tVal : fVal;
-  }
-
-  // Safe arithmetic expression with cell references: e.g. =A2+B2, =(B2-C2)*2
-  if (/^[A-Z0-9+\-*/().\s]+$/i.test(expr)) {
-    try {
-      const substituted = expr.replace(/([A-Z])(\d+)/gi, (_, col, row) => {
-        const val = Number(getCellVal(col, row));
-        return Number.isNaN(val) ? "0" : String(val);
-      });
-      if (/^[0-9+\-*/().\s]+$/.test(substituted)) {
-        const result = Function(`"use strict"; return (${substituted});`)();
-        if (!Number.isFinite(result)) return "#DIV/0!";
-        return Math.round(result * 10000) / 10000;
-      }
-    } catch {
-      return "#ERROR";
-    }
-  }
-
-  return "#UNSUPPORTED";
-}
-
-function SpreadsheetEditor({ value, onChange, csv = false }) {
-  const [delimiter, setDelimiter] = useState(",");
-  const wb = useMemo(
-    () => parseWorkbook(value, csv, delimiter),
-    [value, csv, delimiter],
-  );
-  const sheets = Object.keys(wb.sheets);
-  const [sheet, setSheet] = useState(wb.activeSheet || sheets[0] || "Sheet 1");
-  const activeSheetName = wb.sheets[sheet] ? sheet : sheets[0] || "Sheet 1";
-  const rows = useMemo(
-    () =>
-      wb.sheets[activeSheetName] || [
-        ["Column A", "Column B"],
-        ["", ""],
-      ],
-    [wb, activeSheetName],
-  );
-
-  const [active, setActive] = useState([
-    Math.min(1, rows.length - 1),
-    Math.min(1, (rows[0]?.length || 1) - 1),
-  ]);
-  const [filter, setFilter] = useState("");
-  const [freeze, setFreeze] = useState(false);
-  const [r, c] = active;
-  const cell = rows[r]?.[c] || "";
-
-  const serialize = (nextRows, targetSheet = activeSheetName, nextSheetsMap = wb.sheets) => {
-    if (csv) {
-      onChange(nextRows.map((row) => row.join(delimiter)).join("\n"));
+  const detectSlashCommand = useCallback((ed) => {
+    if (!ed || typeof window === "undefined") {
+      slashStateRef.current = null;
+      setSlashState(null);
       return;
     }
-    const updatedMap = { ...nextSheetsMap, [targetSheet]: nextRows };
-    const names = Object.keys(updatedMap);
-    // Keep backwards-compatible 2D JSON array when single sheet "Sheet 1"
-    if (names.length === 1 && names[0] === "Sheet 1") {
-      onChange(JSON.stringify(nextRows));
-    } else {
-      onChange(
-        JSON.stringify({
-          sheets: updatedMap,
-          activeSheet: targetSheet,
-        }),
-      );
+    const { selection } = ed.state;
+    if (!selection.empty) {
+      slashStateRef.current = null;
+      setSlashState(null);
+      return;
     }
-  };
+    const { $from } = selection;
+    const textBefore = $from.parent.textBetween(0, $from.parentOffset, undefined, "\ufffc");
+    const match = /(?:^|\s)\/([a-zA-Z0-9]*)$/.exec(textBefore);
+    if (!match) {
+      slashStateRef.current = null;
+      setSlashState(null);
+      return;
+    }
+    const query = match[1] || "";
+    const from = selection.from - query.length - 1;
+    const to = selection.from;
+    try {
+      const coords = ed.view.coordsAtPos(selection.from);
+      const next = {
+        query,
+        range: { from, to },
+        left: Math.max(16, Math.min(window.innerWidth - 276, coords.left)),
+        top: Math.min(window.innerHeight - 280, coords.bottom + 6),
+        index: 0,
+      };
+      slashStateRef.current = next;
+      setSlashState(next);
+    } catch {
+      slashStateRef.current = null;
+      setSlashState(null);
+    }
+  }, []);
 
-  const setCell = (row, col, text) => {
-    const next = rows.map((x) => [...x]);
-    while (next.length <= row) next.push(Array(rows[0]?.length || 3).fill(""));
-    next[row][col] = text;
-    serialize(next);
-  };
+  const editor = useEditor({
+    immediatelyRender: false,
+    extensions: [
+      StarterKit.configure({
+        heading: { levels: [1, 2, 3] },
+        link: { openOnClick: false },
+      }),
+      Highlight.configure({ multicolor: true }),
+      TextAlign.configure({ types: ["heading", "paragraph"] }),
+      Image.configure({ allowBase64: true }),
+      TiptapTable.configure({ resizable: false }),
+      TableRow,
+      TableCell,
+      TableHeader,
+      TaskList,
+      TaskItem.configure({ nested: true }),
+      Placeholder.configure({
+        placeholder: "Start writing, or type / to insert blocks…",
+      }),
+      CharacterCount,
+      Typography,
+    ],
+    content: value || "",
+    onUpdate({ editor: ed }) {
+      const html = ed.getHTML();
+      lastEmittedRef.current = html;
+      onChange(html);
+      detectSlashCommand(ed);
+    },
+    onSelectionUpdate({ editor: ed }) {
+      setSelectionTick((n) => n + 1);
+      detectSlashCommand(ed);
+    },
+    onBlur() {
+      setTimeout(() => {
+        setSelectionTick((n) => n + 1);
+      }, 120);
+    },
+    editorProps: {
+      handleKeyDown(_view, event) {
+        const cur = slashStateRef.current;
+        if (!cur) return false;
+        const q = cur.query.toLowerCase();
+        const list = SLASH_ITEMS.filter(
+          (item) =>
+            !q ||
+            item.label.toLowerCase().includes(q) ||
+            item.hint.toLowerCase().includes(q),
+        );
+        if (!list.length) return false;
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          const next = { ...cur, index: (cur.index + 1) % list.length };
+          slashStateRef.current = next;
+          setSlashState(next);
+          return true;
+        }
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          const next = {
+            ...cur,
+            index: (cur.index - 1 + list.length) % list.length,
+          };
+          slashStateRef.current = next;
+          setSlashState(next);
+          return true;
+        }
+        if (event.key === "Enter") {
+          event.preventDefault();
+          const chosen = list[Math.min(cur.index, list.length - 1)];
+          if (chosen) runSlashItemRef.current?.(chosen, cur.range);
+          return true;
+        }
+        if (event.key === "Escape") {
+          event.preventDefault();
+          slashStateRef.current = null;
+          setSlashState(null);
+          return true;
+        }
+        return false;
+      },
+    },
+  });
 
-  function switchSheet(nextName) {
-    setSheet(nextName);
-    setActive([0, 0]);
+  const runSlashItem = useCallback(
+    (item, range) => {
+      if (!editor) return;
+      editor.chain().focus().deleteRange(range).run();
+      slashStateRef.current = null;
+      setSlashState(null);
+      if (item.needsImagePicker) {
+        imageInputRef.current?.click();
+      } else {
+        item.run(editor);
+      }
+    },
+    [editor],
+  );
+
+  useEffect(() => {
+    runSlashItemRef.current = runSlashItem;
+  }, [runSlashItem]);
+
+  useEffect(() => {
+    if (!editor) return;
+    if (value === lastEmittedRef.current) return;
+    lastEmittedRef.current = value || "";
+    editor.commands.setContent(value || "", { emitUpdate: false });
+  }, [editor, value]);
+
+  const wordCount = editor ? editor.storage.characterCount.words() : 0;
+  const charCount = editor ? editor.storage.characterCount.characters() : 0;
+
+  useEffect(() => {
+    onReadyApi?.({
+      editor,
+      wordCount,
+      charCount,
+      openImagePicker: () => imageInputRef.current?.click(),
+      openLinkModal: () => setLinkModal(true),
+    });
+  }, [editor, wordCount, charCount, onReadyApi]);
+
+  function handleImagePicked(e) {
+    const picked = e.target.files?.[0];
+    e.target.value = "";
+    if (!picked || picked.size > 4 * 1024 * 1024 || !editor) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      editor
+        .chain()
+        .focus()
+        .setImage({ src: String(reader.result || ""), alt: picked.name })
+        .run();
+    };
+    reader.readAsDataURL(picked);
   }
 
-  // Compute ONLYOFFICE-style live statusbar aggregates for numeric values in the active sheet
-  const sheetStats = useMemo(() => {
-    const nums = [];
-    rows.slice(1).forEach((row) =>
-      row.forEach((raw) => {
-        const v = csv ? raw : evaluateFormula(raw, rows);
-        if (v !== "" && v !== null && !Number.isNaN(Number(v))) {
-          nums.push(Number(v));
-        }
+  return (
+    <>
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/*"
+        hidden
+        onChange={handleImagePicked}
+      />
+
+      <div className="pw-editor-tools">
+        <div className="pw-studio-pillbar" role="toolbar" aria-label="Note formatting">
+          <button
+            type="button"
+            className="pw-studio-tool"
+            title="Undo"
+            disabled={!editor?.can().undo()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor?.chain().focus().undo().run()}
+          >
+            <Undo2 size={15} />
+          </button>
+          <button
+            type="button"
+            className="pw-studio-tool"
+            title="Redo"
+            disabled={!editor?.can().redo()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor?.chain().focus().redo().run()}
+          >
+            <Redo2 size={15} />
+          </button>
+          <span className="pw-studio-sep" />
+          <select
+            className="pw-studio-select"
+            aria-label="Block style"
+            value={
+              editor?.isActive("heading", { level: 1 })
+                ? "h1"
+                : editor?.isActive("heading", { level: 2 })
+                  ? "h2"
+                  : editor?.isActive("heading", { level: 3 })
+                    ? "h3"
+                    : "p"
+            }
+            onChange={(e) => {
+              const v = e.target.value;
+              if (!editor) return;
+              if (v === "p") editor.chain().focus().setParagraph().run();
+              else editor.chain().focus().toggleHeading({ level: Number(v.slice(1)) }).run();
+            }}
+          >
+            <option value="p">Body</option>
+            <option value="h1">Heading 1</option>
+            <option value="h2">Heading 2</option>
+            <option value="h3">Heading 3</option>
+          </select>
+          <span className="pw-studio-sep" />
+          <button
+            type="button"
+            className={`pw-studio-tool ${editor?.isActive("bold") ? "active" : ""}`}
+            title="Bold"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor?.chain().focus().toggleBold().run()}
+          >
+            <Bold size={15} />
+          </button>
+          <button
+            type="button"
+            className={`pw-studio-tool ${editor?.isActive("italic") ? "active" : ""}`}
+            title="Italic"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor?.chain().focus().toggleItalic().run()}
+          >
+            <Italic size={15} />
+          </button>
+          <button
+            type="button"
+            className={`pw-studio-tool ${editor?.isActive("underline") ? "active" : ""}`}
+            title="Underline"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor?.chain().focus().toggleUnderline().run()}
+          >
+            <Underline size={15} />
+          </button>
+          <button
+            type="button"
+            className={`pw-studio-tool ${editor?.isActive("strike") ? "active" : ""}`}
+            title="Strikethrough"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor?.chain().focus().toggleStrike().run()}
+          >
+            <Strikethrough size={15} />
+          </button>
+          <button
+            type="button"
+            className={`pw-studio-tool ${editor?.isActive("highlight") ? "active" : ""}`}
+            title="Highlight"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor?.chain().focus().toggleHighlight().run()}
+          >
+            <Highlighter size={15} />
+          </button>
+          <span className="pw-studio-sep" />
+          <button
+            type="button"
+            className={`pw-studio-tool ${editor?.isActive("bulletList") ? "active" : ""}`}
+            title="Bullet list"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor?.chain().focus().toggleBulletList().run()}
+          >
+            <List size={15} />
+          </button>
+          <button
+            type="button"
+            className={`pw-studio-tool ${editor?.isActive("orderedList") ? "active" : ""}`}
+            title="Numbered list"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor?.chain().focus().toggleOrderedList().run()}
+          >
+            <ListOrdered size={15} />
+          </button>
+          <button
+            type="button"
+            className={`pw-studio-tool ${editor?.isActive("taskList") ? "active" : ""}`}
+            title="Checklist"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor?.chain().focus().toggleTaskList().run()}
+          >
+            <CheckSquare size={15} />
+          </button>
+          <button
+            type="button"
+            className="pw-studio-tool"
+            title="Insert table"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() =>
+              editor
+                ?.chain()
+                .focus()
+                .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+                .run()
+            }
+          >
+            <Table size={15} />
+          </button>
+          <button
+            type="button"
+            className="pw-studio-tool"
+            title="Insert link"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setLinkModal(true)}
+          >
+            <Link2 size={15} />
+          </button>
+          <button
+            type="button"
+            className="pw-studio-tool"
+            title="Insert image"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => imageInputRef.current?.click()}
+          >
+            <ImagePlus size={15} />
+          </button>
+        </div>
+      </div>
+
+      <div className="pw-page-ground">
+        <div className="pw-note-canvas">
+          <div className="pw-tiptap-editor">
+            <EditorContent editor={editor} />
+          </div>
+        </div>
+      </div>
+
+      <SelectionBubble editor={editor} onOpenLink={() => setLinkModal(true)} />
+
+      {slashState && filteredSlashItems.length > 0 && (
+        <div
+          className="pw-slash-menu"
+          style={{ left: slashState.left, top: slashState.top }}
+          role="listbox"
+          aria-label="Insert block"
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          {filteredSlashItems.map((item, idx) => {
+            const Glyph = item.icon;
+            const activeIdx = Math.min(slashState.index, filteredSlashItems.length - 1);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="option"
+                aria-selected={idx === activeIdx}
+                className={`pw-slash-item ${idx === activeIdx ? "active" : ""}`}
+                onClick={() => runSlashItem(item, slashState.range)}
+              >
+                <span className="pw-slash-item-icon" aria-hidden="true">
+                  <Glyph size={14} />
+                </span>
+                <span className="pw-slash-item-copy">
+                  <strong>{item.label}</strong>
+                  <small>{item.hint}</small>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="pw-editor-footer">
+        <span className="pw-tabular">
+          {wordCount} {wordCount === 1 ? "word" : "words"} · {charCount} characters
+        </span>
+        <span>Type / to insert blocks · Note</span>
+      </div>
+
+      {linkModal && (
+        <Modal title="Insert link" onClose={() => setLinkModal(false)}>
+          <form
+            className="pw-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const safeUrl = linkUrl.trim();
+              if (safeUrl && editor) {
+                if (editor.state.selection.empty && linkLabel.trim()) {
+                  editor
+                    .chain()
+                    .focus()
+                    .insertContent({
+                      type: "text",
+                      text: linkLabel.trim(),
+                      marks: [{ type: "link", attrs: { href: safeUrl } }],
+                    })
+                    .run();
+                } else {
+                  editor
+                    .chain()
+                    .focus()
+                    .extendMarkRange("link")
+                    .setLink({ href: safeUrl })
+                    .run();
+                }
+              }
+              setLinkModal(false);
+              setLinkLabel("");
+              setLinkUrl("https://");
+            }}
+          >
+            <Field
+              label="Display text (optional if text selected)"
+              value={linkLabel}
+              onChange={(e) => setLinkLabel(e.target.value)}
+              placeholder="Link label"
+            />
+            <Field
+              label="URL"
+              value={linkUrl}
+              onChange={(e) => setLinkUrl(e.target.value)}
+              required
+              autoFocus
+            />
+            <div className="pw-form-actions">
+              <Button type="button" onClick={() => setLinkModal(false)}>
+                Cancel
+              </Button>
+              <Button kind="primary" type="submit">
+                Apply link
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+/* --------------------------------------------------------------------------
+   Bidirectional Markdown Studio (.md — Tiptap v3 + CodeMirror 6)
+   -------------------------------------------------------------------------- */
+function MarkdownStudio({ value, onChange, onReadyApi }) {
+  const [mode, setMode] = useState(() =>
+    typeof window !== "undefined" && window.innerWidth < 760 ? "Rich" : "Split",
+  );
+  const lastEmittedMdRef = useRef(String(value ?? ""));
+  const cmViewRef = useRef(null);
+  const [linkModal, setLinkModal] = useState(false);
+  const [linkUrl, setLinkUrl] = useState("https://");
+  const [, setSelectionTick] = useState(0);
+
+  const editor = useEditor({
+    immediatelyRender: false,
+    extensions: [
+      StarterKit.configure({
+        heading: { levels: [1, 2, 3] },
+        link: { openOnClick: false },
       }),
-    );
-    const sum = nums.reduce((a, b) => a + b, 0);
-    const avg = nums.length ? Math.round((sum / nums.length) * 100) / 100 : 0;
-    return {
-      count: nums.length,
-      sum: Math.round(sum * 100) / 100,
-      avg,
-      min: nums.length ? Math.min(...nums) : 0,
-      max: nums.length ? Math.max(...nums) : 0,
-    };
-  }, [rows, csv]);
+      Highlight.configure({ multicolor: true }),
+      TiptapTable.configure({ resizable: false }),
+      TableRow,
+      TableCell,
+      TableHeader,
+      TaskList,
+      TaskItem.configure({ nested: true }),
+      Placeholder.configure({
+        placeholder: "Write Markdown notes…",
+      }),
+      CharacterCount,
+      Typography,
+    ],
+    content: markdownToHtml(String(value ?? "")),
+    onUpdate({ editor: ed }) {
+      const nextMd = htmlToMarkdown(ed.getHTML());
+      lastEmittedMdRef.current = nextMd;
+      onChange(nextMd);
+    },
+    onSelectionUpdate() {
+      setSelectionTick((n) => n + 1);
+    },
+  });
+
+  // Sync external Markdown updates (Source pane typing, Version History restore, Quick inserts)
+  useEffect(() => {
+    if (!editor) return;
+    const normalized = String(value ?? "");
+    if (normalized === lastEmittedMdRef.current) return;
+    lastEmittedMdRef.current = normalized;
+    editor.commands.setContent(markdownToHtml(normalized), { emitUpdate: false });
+  }, [editor, value]);
+
+  const mdText = String(value ?? "");
+  const words = mdText.trim() ? mdText.trim().split(/\s+/).length : 0;
+
+  useEffect(() => {
+    onReadyApi?.({
+      mode,
+      setMode,
+      editor,
+      words,
+      chars: mdText.length,
+    });
+  }, [mode, editor, words, mdText.length, onReadyApi]);
+
+  function insertSnippet(snippet) {
+    const next = mdText ? `${mdText.replace(/\n+$/, "")}\n\n${snippet}\n` : `${snippet}\n`;
+    onChange(next);
+  }
 
   return (
     <>
       <div className="pw-editor-tools">
-        <Badge>{csv ? "CSV / TSV" : "XLSX"}</Badge>
+        <Segments
+          items={["Rich", "Split", "Source"]}
+          value={mode}
+          onChange={setMode}
+        />
+        <span className="pw-studio-sep" />
+        <Button onClick={() => insertSnippet("## New heading")}>Heading</Button>
+        <Button onClick={() => insertSnippet("- List item")}>List</Button>
+        <Button onClick={() => insertSnippet("- [ ] Action item")}>Checklist</Button>
         <Button
           onClick={() =>
-            serialize([...rows, Array(rows[0]?.length || 3).fill("")])
+            insertSnippet("| Column A | Column B |\n| --- | --- |\n| Value 1 | Value 2 |")
           }
         >
-          Insert row
+          Table
         </Button>
-        <Button onClick={() => serialize(rows.map((row) => [...row, ""]))}>
-          Insert column
-        </Button>
-        <Button
-          onClick={() => serialize(rows.filter((_, i) => i !== r))}
-          disabled={rows.length < 2}
-        >
-          Delete row
-        </Button>
-        <Button
-          onClick={() =>
-            serialize(rows.map((row) => row.filter((_, j) => j !== c)))
-          }
-          disabled={(rows[0]?.length || 0) < 2}
-        >
-          Delete column
-        </Button>
-        <Button
-          onClick={() =>
-            serialize([
-              rows[0],
-              ...rows
-                .slice(1)
-                .sort((a, b) =>
-                  String(a[c] || "").localeCompare(String(b[c] || "")),
-                ),
-            ])
-          }
-        >
-          Sort A–Z
-        </Button>
-        <Button
-          onClick={() =>
-            serialize([
-              rows[0],
-              ...rows
-                .slice(1)
-                .sort((a, b) =>
-                  String(b[c] || "").localeCompare(String(a[c] || "")),
-                ),
-            ])
-          }
-        >
-          Sort Z–A
-        </Button>
-        <Button
-          onClick={() => {
-            const seen = new Set();
-            const deduped = rows.filter((row, idx) => {
-              if (idx === 0) return true;
-              const key = JSON.stringify(row);
-              if (seen.has(key)) return false;
-              seen.add(key);
-              return true;
-            });
-            serialize(deduped);
-          }}
-        >
-          Remove duplicates
-        </Button>
-        {!csv && (
-          <select
-            aria-label="Insert formula function"
-            value=""
-            onChange={(e) => {
-              const fn = e.target.value;
-              if (!fn) return;
-              const colChar = String.fromCharCode(65 + c);
-              const endRow = Math.max(2, r);
-              const tpl =
-                fn === "IF"
-                  ? `=IF(${colChar}2>0, "Yes", "No")`
-                  : `=${fn}(${colChar}2:${colChar}${endRow})`;
-              setCell(r, c, tpl);
+        <Button onClick={() => insertSnippet("```\ncode\n```")}>Code block</Button>
+        {mode !== "Rich" && (
+          <Button
+            icon={Search}
+            onClick={() => {
+              if (cmViewRef.current) openSearchPanel(cmViewRef.current);
             }}
           >
-            <option value="">fx Insert function…</option>
-            <option value="SUM">SUM (Range total)</option>
-            <option value="AVERAGE">AVERAGE (Range mean)</option>
-            <option value="MIN">MIN (Smallest value)</option>
-            <option value="MAX">MAX (Largest value)</option>
-            <option value="COUNT">COUNT (Numeric cells)</option>
-            <option value="MEDIAN">MEDIAN (Middle value)</option>
-            <option value="IF">IF (Conditional check)</option>
-          </select>
-        )}
-        {csv ? (
-          <select
-            aria-label="Delimiter"
-            value={delimiter}
-            onChange={(e) => {
-              const next = e.target.value;
-              onChange(rows.map((row) => row.join(next)).join("\n"));
-              setDelimiter(next);
-            }}
-          >
-            <option value=",">Comma</option>
-            <option value={"\t"}>Tab</option>
-            <option value=";">Semicolon</option>
-          </select>
-        ) : (
-          <Button onClick={() => setFreeze(!freeze)}>
-            {freeze ? "Unfreeze" : "Freeze"} header
+            Find
           </Button>
         )}
-        <input
-          aria-label="Filter table rows"
-          placeholder="Filter rows…"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        />
       </div>
-      <div className="pw-compatibility">
-        {csv
-          ? "Single-table values editor. Export or save your delimiter-separated values anytime."
-          : "Workbook editor · Supports SUM, AVERAGE, MIN, MAX, COUNT, COUNTA, MEDIAN, PRODUCT, IF, ROUND, CONCAT, cell arithmetic, and persisted multi-sheet tabs."}
+
+      <div className={`pw-markdown ${mode.toLowerCase()}`}>
+        {mode !== "Rich" && (
+          <CodeMirrorHost
+            value={mdText}
+            onChange={(nextMd) => {
+              // Explicitly differ from lastEmittedMdRef so Tiptap updates if in Split/Rich
+              lastEmittedMdRef.current = "__source_update__";
+              onChange(nextMd);
+            }}
+            language="markdown"
+            wrap
+            showLineNumbers={mode === "Source"}
+            label="Markdown source"
+            editorViewRef={cmViewRef}
+          />
+        )}
+        {mode !== "Source" && (
+          <div className="pw-markdown-preview">
+            <div className="pw-tiptap-editor">
+              <EditorContent editor={editor} />
+            </div>
+          </div>
+        )}
       </div>
-      <div className="pw-formula-bar">
-        <span>
-          {String.fromCharCode(65 + c)}
-          {r + 1}
+
+      {mode !== "Source" && (
+        <SelectionBubble editor={editor} onOpenLink={() => setLinkModal(true)} />
+      )}
+
+      <div className="pw-editor-footer">
+        <span className="pw-tabular">
+          {words} {words === 1 ? "word" : "words"} · {mdText.length} characters
         </span>
-        {!csv && <strong>fx</strong>}
-        <input
-          aria-label="Active cell value"
-          value={cell}
-          onChange={(e) => setCell(r, c, e.target.value)}
-        />
-        <button
-          type="button"
-          className="pw-gdoc-tool"
-          title="Next cell (Tab)"
-          aria-label="Next cell"
-          onClick={() => {
-            const colCount = rows[0]?.length || 1;
-            let nextRow = r;
-            let nextCol = c + 1;
-            if (nextCol >= colCount) {
-              nextCol = 0;
-              nextRow = Math.min(rows.length - 1, r + 1);
-            }
-            setActive([nextRow, nextCol]);
-            document
-              .querySelector(`.pw-spreadsheet input[data-cell="${nextRow}-${nextCol}"]`)
-              ?.focus();
-          }}
-        >
-          <ArrowRightToLine size={15} />
-        </button>
+        <span>Markdown ({mode} mode · persists .md)</span>
       </div>
-      <div className={`pw-spreadsheet-scroll ${freeze ? "freeze" : ""}`}>
-        <table className="pw-spreadsheet">
-          <thead>
-            <tr>
-              <th />
-              <>
-                {Array.from(
-                  { length: Math.max(...rows.map((x) => x.length), 3) },
-                  (_, i) => (
-                    <th key={i}>{String.fromCharCode(65 + i)}</th>
-                  ),
-                )}
-              </>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row, i) =>
-              filter &&
-              i > 0 &&
-              !row
-                .join(" ")
-                .toLowerCase()
-                .includes(filter.toLowerCase()) ? null : (
-                <tr key={i}>
-                  <th>{i + 1}</th>
-                  {row.map((v, j) => (
-                    <td key={j} className={i === r && j === c ? "active" : ""}>
-                      <input
-                        aria-label={`Cell ${String.fromCharCode(65 + j)}${i + 1}`}
-                        data-cell={`${i}-${j}`}
-                        value={
-                          i === r && j === c
-                            ? v
-                            : csv
-                              ? v
-                              : evaluateFormula(v, rows)
-                        }
-                        onFocus={() => setActive([i, j])}
-                        onChange={(e) => setCell(i, j, e.target.value)}
-                        onKeyDown={(e) => {
-                          let nextRow = i;
-                          let nextCol = j;
-                          const colCount = rows[0]?.length || 1;
-                          if (e.key === "Tab") {
-                            e.preventDefault();
-                            if (e.shiftKey) {
-                              nextCol = j - 1;
-                              if (nextCol < 0) {
-                                nextCol = colCount - 1;
-                                nextRow = Math.max(0, i - 1);
-                              }
-                            } else {
-                              nextCol = j + 1;
-                              if (nextCol >= colCount) {
-                                nextCol = 0;
-                                nextRow = Math.min(rows.length - 1, i + 1);
-                              }
-                            }
-                          } else if (e.key === "Enter" || e.key === "ArrowDown") {
-                            e.preventDefault();
-                            nextRow = Math.min(rows.length - 1, i + 1);
-                          } else if (e.key === "ArrowUp") {
-                            e.preventDefault();
-                            nextRow = Math.max(0, i - 1);
-                          } else {
-                            return;
-                          }
-                          setActive([nextRow, nextCol]);
-                          const target = e.currentTarget
-                            .closest("table")
-                            ?.querySelector(`input[data-cell="${nextRow}-${nextCol}"]`);
-                          target?.focus();
-                        }}
-                      />
-                    </td>
-                  ))}
-                </tr>
-              ),
-            )}
-          </tbody>
-        </table>
-      </div>
-      {!csv && (
-        <div className="pw-sheet-tabs">
-          {sheets.map((s) => (
-            <button
-              className={activeSheetName === s ? "active" : ""}
-              onClick={() => switchSheet(s)}
-              key={s}
-            >
-              {s}
-            </button>
-          ))}
-          <IconButton
-            label="Add worksheet"
-            onClick={() => {
-              const nextName = `Sheet ${sheets.length + 1}`;
-              const initialRows = [
-                ["Column A", "Column B"],
-                ["", ""],
-              ];
-              serialize(initialRows, nextName, {
-                ...wb.sheets,
-                [nextName]: initialRows,
-              });
-              switchSheet(nextName);
+
+      {linkModal && (
+        <Modal title="Insert link" onClose={() => setLinkModal(false)}>
+          <form
+            className="pw-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (linkUrl.trim() && editor) {
+                editor.chain().focus().extendMarkRange("link").setLink({ href: linkUrl.trim() }).run();
+              }
+              setLinkModal(false);
+              setLinkUrl("https://");
             }}
           >
-            <Plus size={16} />
-          </IconButton>
-          {sheets.length > 1 && (
-            <IconButton
-              label={`Remove ${activeSheetName}`}
-              onClick={() => {
-                const copy = { ...wb.sheets };
-                delete copy[activeSheetName];
-                const nextActive = Object.keys(copy)[0];
-                serialize(copy[nextActive], nextActive, copy);
-                switchSheet(nextActive);
-              }}
-            >
-              <Trash2 size={15} />
-            </IconButton>
-          )}
-          <span className="pw-muted">
-            {sheets.length} {sheets.length === 1 ? "worksheet" : "worksheets"} persisted in workbook
-          </span>
-        </div>
+            <Field
+              label="URL"
+              value={linkUrl}
+              onChange={(e) => setLinkUrl(e.target.value)}
+              required
+              autoFocus
+            />
+            <div className="pw-form-actions">
+              <Button type="button" onClick={() => setLinkModal(false)}>
+                Cancel
+              </Button>
+              <Button kind="primary" type="submit">
+                Apply link
+              </Button>
+            </div>
+          </form>
+        </Modal>
       )}
+    </>
+  );
+}
+
+/* --------------------------------------------------------------------------
+   JSON Studio (.json — CodeMirror 6 + Live Validation)
+   -------------------------------------------------------------------------- */
+function JsonStudio({ value, onChange, onReadyApi }) {
+  const [wrap, setWrap] = useState(true);
+  const [lines, setLines] = useState(true);
+  const cmViewRef = useRef(null);
+  const text = String(value ?? "");
+
+  const validation = useMemo(() => {
+    try {
+      JSON.parse(text);
+      return { valid: true, text: "Valid JSON" };
+    } catch (err) {
+      return { valid: false, text: err?.message || "Invalid JSON syntax" };
+    }
+  }, [text]);
+
+  const applyTransform = useCallback(
+    (mode) => {
+      try {
+        const parsed = JSON.parse(text);
+        if (mode === "format") onChange(JSON.stringify(parsed, null, 2));
+        else if (mode === "minify") onChange(JSON.stringify(parsed));
+        else if (mode === "sort") onChange(JSON.stringify(sortJsonKeys(parsed), null, 2));
+      } catch {
+        // Invalid JSON cannot be formatted until fixed
+      }
+    },
+    [text, onChange],
+  );
+
+  useEffect(() => {
+    onReadyApi?.({
+      validation,
+      wrap,
+      setWrap,
+      lines,
+      setLines,
+      applyTransform,
+      openFind: () => cmViewRef.current && openSearchPanel(cmViewRef.current),
+    });
+  }, [validation, wrap, lines, applyTransform, onReadyApi]);
+
+  const lineCount = text ? text.split("\n").length : 1;
+
+  return (
+    <>
+      <div className="pw-editor-tools">
+        <span
+          role="status"
+          className={`pw-json-status ${validation.valid ? "valid" : "invalid"}`}
+        >
+          {validation.valid ? (
+            <CheckCircle2 size={13} />
+          ) : (
+            <AlertTriangle size={13} />
+          )}
+          <span>{validation.text}</span>
+        </span>
+        <span className="pw-studio-sep" />
+        <Button disabled={!validation.valid} onClick={() => applyTransform("format")}>
+          Format
+        </Button>
+        <Button disabled={!validation.valid} onClick={() => applyTransform("minify")}>
+          Minify
+        </Button>
+        <Button disabled={!validation.valid} onClick={() => applyTransform("sort")}>
+          Sort keys
+        </Button>
+        <Button
+          icon={Search}
+          onClick={() => cmViewRef.current && openSearchPanel(cmViewRef.current)}
+        >
+          Find & Replace
+        </Button>
+        <Button
+          kind={wrap ? "selected" : ""}
+          icon={WrapText}
+          onClick={() => setWrap((v) => !v)}
+        >
+          Wrap
+        </Button>
+        <Button
+          kind={lines ? "selected" : ""}
+          icon={Hash}
+          onClick={() => setLines((v) => !v)}
+        >
+          Lines
+        </Button>
+      </div>
+      <CodeMirrorHost
+        value={text}
+        onChange={onChange}
+        language="json"
+        wrap={wrap}
+        showLineNumbers={lines}
+        label="JSON source"
+        editorViewRef={cmViewRef}
+      />
       <div className="pw-editor-footer">
-        {rows.length} rows · {rows[0]?.length || 0} columns{" "}
-        {sheetStats.count > 0 && (
-          <span>
-            <Calculator size={13} /> Sum: {sheetStats.sum} · Avg:{" "}
-            {sheetStats.avg} · Min: {sheetStats.min} · Max: {sheetStats.max} ·
-            Count: {sheetStats.count}
-          </span>
-        )}
-        <span>{csv ? "Values only" : `${activeSheetName} · Workbook`}</span>
+        <span className="pw-tabular">
+          {lineCount} lines · {text.length} bytes
+        </span>
+        <span>UTF-8 · JSON</span>
       </div>
     </>
   );
 }
 
-function PDFEditor({ file, annotations = {}, onAnnotate, serverConnected = true }) {
+/* --------------------------------------------------------------------------
+   Plain Text / Subtitles Studio (.txt, .srt, .vtt, .sub, .ass, .ssa)
+   -------------------------------------------------------------------------- */
+function PlainTextStudio({ fileType, value, onChange, onReadyApi }) {
+  const [wrap, setWrap] = useState(true);
+  const [lines, setLines] = useState(true);
+  const cmViewRef = useRef(null);
+  const text = String(value ?? "");
+  const lineCount = text ? text.split("\n").length : 1;
+  const wordCount = text.trim() ? text.trim().split(/\s+/).length : 0;
+
+  useEffect(() => {
+    onReadyApi?.({
+      wrap,
+      setWrap,
+      lines,
+      setLines,
+      openFind: () => cmViewRef.current && openSearchPanel(cmViewRef.current),
+      lineCount,
+      wordCount,
+      charCount: text.length,
+    });
+  }, [wrap, lines, lineCount, wordCount, text.length, onReadyApi]);
+
+  return (
+    <>
+      <div className="pw-editor-tools">
+        <Button
+          kind={wrap ? "selected" : ""}
+          icon={WrapText}
+          onClick={() => setWrap((v) => !v)}
+        >
+          Word wrap
+        </Button>
+        <Button
+          kind={lines ? "selected" : ""}
+          icon={Hash}
+          onClick={() => setLines((v) => !v)}
+        >
+          Line numbers
+        </Button>
+        <Button
+          icon={Search}
+          onClick={() => cmViewRef.current && openSearchPanel(cmViewRef.current)}
+        >
+          Find & Replace
+        </Button>
+        <span className="pw-muted pw-tabular">
+          UTF-8 · LF · {lineCount} lines
+        </span>
+      </div>
+      <CodeMirrorHost
+        value={text}
+        onChange={onChange}
+        language="plain"
+        wrap={wrap}
+        showLineNumbers={lines}
+        label="Plain text source"
+        editorViewRef={cmViewRef}
+      />
+      <div className="pw-editor-footer">
+        <span className="pw-tabular">
+          {wordCount} words · {text.length} characters · {lineCount} lines
+        </span>
+        <span>{String(fileType || "txt").toUpperCase()} · Plain text</span>
+      </div>
+    </>
+  );
+}
+
+/* --------------------------------------------------------------------------
+   PDF Studio (.pdf)
+   -------------------------------------------------------------------------- */
+function PDFStudio({
+  file,
+  annotations = {},
+  onAnnotate,
+  serverConnected = true,
+  onReadyApi,
+}) {
   const [zoom, setZoom] = useState(annotations.zoom || 100);
   const [comment, setComment] = useState("");
   const [comments, setComments] = useState(annotations.comments || []);
@@ -1610,31 +1383,65 @@ function PDFEditor({ file, annotations = {}, onAnnotate, serverConnected = true 
   const [stamp, setStamp] = useState(annotations.stamp || "None");
   const [signature, setSignature] = useState(annotations.signature || "");
   const [signing, setSigning] = useState(false);
-  const [sigInput, setSigInput] = useState("");
+  const [sigInput, setSigInput] = useState(annotations.signature || "");
   const [notesSheetOpen, setNotesSheetOpen] = useState(false);
-  const [checkedItems, setCheckedItems] = useState(
-    annotations.checkedItems || {},
-  );
-  const resolvedPdfUrl =
-    file.url || (file.storageKey && serverConnected ? `/api/v1/files/${file.id}/stream` : "");
+  const [checkedItems, setCheckedItems] = useState(annotations.checkedItems || {});
 
-  function syncPdfAnnotations(patch) {
-    onAnnotate?.({
-      ...annotations,
+  const resolvedPdfUrl =
+    file.url ||
+    (file.storageKey && serverConnected ? `/api/v1/files/${file.id}/stream` : "");
+
+  const syncPdfAnnotations = useCallback(
+    (patch) => {
+      onAnnotate?.({
+        ...annotations,
+        zoom,
+        comments,
+        highlight,
+        stamp,
+        signature,
+        checkedItems,
+        ...patch,
+      });
+    },
+    [annotations, zoom, comments, highlight, stamp, signature, checkedItems, onAnnotate],
+  );
+
+  useEffect(() => {
+    onReadyApi?.({
       zoom,
-      comments,
+      setZoom: (z) => {
+        setZoom(z);
+        syncPdfAnnotations({ zoom: z });
+      },
       highlight,
+      toggleHighlight: () => {
+        const next = !highlight;
+        setHighlight(next);
+        syncPdfAnnotations({ highlight: next });
+      },
       stamp,
+      setStamp: (s) => {
+        setStamp(s);
+        syncPdfAnnotations({ stamp: s });
+      },
       signature,
-      checkedItems,
-      ...patch,
+      openSigning: () => setSigning(true),
+      comments,
+      addComment: (text) => {
+        const clean = String(text || "").trim();
+        if (!clean) return;
+        const next = [...comments, clean];
+        setComments(next);
+        syncPdfAnnotations({ comments: next });
+      },
     });
-  }
+  }, [zoom, highlight, stamp, signature, comments, syncPdfAnnotations, onReadyApi]);
 
   return (
     <>
       <div className="pw-editor-tools">
-        <Badge>PDF viewer & annotations</Badge>
+        <Badge>PDF Annotations</Badge>
         {!resolvedPdfUrl && (
           <>
             <IconButton
@@ -1645,9 +1452,9 @@ function PDFEditor({ file, annotations = {}, onAnnotate, serverConnected = true 
                 syncPdfAnnotations({ zoom: z });
               }}
             >
-              <ZoomOut size={18} />
+              <ZoomOut size={17} />
             </IconButton>
-            <span>{zoom}%</span>
+            <span className="pw-tabular">{zoom}%</span>
             <IconButton
               label="Zoom in"
               onClick={() => {
@@ -1656,9 +1463,10 @@ function PDFEditor({ file, annotations = {}, onAnnotate, serverConnected = true 
                 syncPdfAnnotations({ zoom: z });
               }}
             >
-              <ZoomIn size={18} />
+              <ZoomIn size={17} />
             </IconButton>
             <Button
+              kind={highlight ? "selected" : ""}
               icon={Highlighter}
               onClick={() => {
                 const next = !highlight;
@@ -1666,9 +1474,10 @@ function PDFEditor({ file, annotations = {}, onAnnotate, serverConnected = true 
                 syncPdfAnnotations({ highlight: next });
               }}
             >
-              {highlight ? "Remove highlight" : "Highlight page"}
+              {highlight ? "Highlighted" : "Highlight"}
             </Button>
             <select
+              className="pw-studio-select"
               aria-label="PDF Stamp"
               value={stamp}
               onChange={(e) => {
@@ -1703,13 +1512,7 @@ function PDFEditor({ file, annotations = {}, onAnnotate, serverConnected = true 
             download(
               file.name + "-annotations.json",
               JSON.stringify(
-                {
-                  comments,
-                  highlight,
-                  stamp,
-                  signature,
-                  checkedItems,
-                },
+                { comments, highlight, stamp, signature, checkedItems },
                 null,
                 2,
               ),
@@ -1717,14 +1520,10 @@ function PDFEditor({ file, annotations = {}, onAnnotate, serverConnected = true 
             )
           }
         >
-          Export annotation notes
+          Export annotations
         </Button>
       </div>
-      <div className="pw-compatibility">
-        {resolvedPdfUrl
-          ? "Original PDF viewer. Annotation notes are saved separately; the original PDF bytes remain unchanged."
-          : "PDF reader, form & checklist studio. Annotations, stamps, and signatures are saved with your workspace document."}
-      </div>
+
       <div className="pw-pdf-layout">
         {!resolvedPdfUrl && (
           <aside className="pw-pdf-thumbs">
@@ -1755,19 +1554,22 @@ function PDFEditor({ file, annotations = {}, onAnnotate, serverConnected = true 
                     position: "absolute",
                     top: "18px",
                     right: "22px",
-                    border: "2px solid #1d9a96",
-                    color: "#1d9a96",
+                    border: "2px solid var(--teal)",
+                    color: "var(--teal)",
                     padding: "4px 12px",
                     borderRadius: "6px",
                     fontWeight: 700,
                     letterSpacing: "0.08em",
                     fontSize: "0.8rem",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
                   }}
                 >
                   <Stamp size={13} /> {stamp}
                 </div>
               )}
-              <small>PERSONAL WORKSPACE · PDF DOCUMENT</small>
+              <small>FOLIO · PDF DOCUMENT</small>
               <h1>{file.name}</h1>
               {String(file.content || "Checklist item")
                 .split("\n")
@@ -1795,7 +1597,7 @@ function PDFEditor({ file, annotations = {}, onAnnotate, serverConnected = true 
                   style={{
                     marginTop: "28px",
                     paddingTop: "12px",
-                    borderTop: "1px dashed #94a3b8",
+                    borderTop: "1px dashed var(--border-strong)",
                     fontStyle: "italic",
                   }}
                 >
@@ -1837,8 +1639,12 @@ function PDFEditor({ file, annotations = {}, onAnnotate, serverConnected = true 
           </form>
         </aside>
       </div>
+
       {notesSheetOpen && (
-        <Modal title={`Notes & annotations (${comments.length})`} onClose={() => setNotesSheetOpen(false)}>
+        <Modal
+          title={`Notes & annotations (${comments.length})`}
+          onClose={() => setNotesSheetOpen(false)}
+        >
           <div className="pw-form">
             {comments.length ? (
               comments.map((c, i) => (
@@ -1870,11 +1676,14 @@ function PDFEditor({ file, annotations = {}, onAnnotate, serverConnected = true 
                   required
                 />
               </Field>
-              <Button kind="primary" icon={MessageSquare} type="submit">Add note</Button>
+              <Button kind="primary" icon={MessageSquare} type="submit">
+                Add note
+              </Button>
             </form>
           </div>
         </Modal>
       )}
+
       {signing && (
         <Modal title="Electronic signature" onClose={() => setSigning(false)}>
           <form
@@ -1890,7 +1699,7 @@ function PDFEditor({ file, annotations = {}, onAnnotate, serverConnected = true 
               label="Signer full name"
               value={sigInput}
               onChange={(e) => setSigInput(e.target.value)}
-              placeholder="Jon Vincent Din"
+              placeholder="Full name"
               required
             />
             <div className="pw-form-actions">
@@ -1908,7 +1717,16 @@ function PDFEditor({ file, annotations = {}, onAnnotate, serverConnected = true 
   );
 }
 
-function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = true }) {
+/* --------------------------------------------------------------------------
+   Image Studio (.image)
+   -------------------------------------------------------------------------- */
+function ImageStudio({
+  file,
+  annotations = {},
+  onAnnotate,
+  serverConnected = true,
+  onReadyApi,
+}) {
   const [rotation, setRotation] = useState(annotations.rotation || 0);
   const [zoom, setZoom] = useState(annotations.zoom || 100);
   const [compareMode, setCompareMode] = useState(false);
@@ -1948,51 +1766,67 @@ function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = tru
     cropRect.bottom > 0 ||
     cropRect.left > 0;
 
-  function syncImg(patch) {
-    onAnnotate?.({
-      ...annotations,
-      rotation,
-      zoom,
-      cropRect,
-      crop: hasCrop,
-      grayscale,
-      brightness,
-      annotation,
-      ...patch,
-    });
-  }
+  const syncImg = useCallback(
+    (patch) => {
+      onAnnotate?.({
+        ...annotations,
+        rotation,
+        zoom,
+        cropRect,
+        crop: hasCrop,
+        grayscale,
+        brightness,
+        annotation,
+        ...patch,
+      });
+    },
+    [annotations, rotation, zoom, cropRect, hasCrop, grayscale, brightness, annotation, onAnnotate],
+  );
 
-  function updateCrop(next) {
-    const clamped = {
-      top: Math.max(0, Math.min(45, Number(next.top) || 0)),
-      right: Math.max(0, Math.min(45, Number(next.right) || 0)),
-      bottom: Math.max(0, Math.min(45, Number(next.bottom) || 0)),
-      left: Math.max(0, Math.min(45, Number(next.left) || 0)),
-    };
-    setCropRect(clamped);
+  const updateCrop = useCallback(
+    (next) => {
+      const clamped = {
+        top: Math.max(0, Math.min(45, Number(next.top) || 0)),
+        right: Math.max(0, Math.min(45, Number(next.right) || 0)),
+        bottom: Math.max(0, Math.min(45, Number(next.bottom) || 0)),
+        left: Math.max(0, Math.min(45, Number(next.left) || 0)),
+      };
+      setCropRect(clamped);
+      syncImg({
+        cropRect: clamped,
+        crop:
+          clamped.top > 0 ||
+          clamped.right > 0 ||
+          clamped.bottom > 0 ||
+          clamped.left > 0,
+      });
+    },
+    [syncImg],
+  );
+
+  const resetAll = useCallback(() => {
+    const emptyRect = { top: 0, right: 0, bottom: 0, left: 0 };
+    setRotation(0);
+    setZoom(100);
+    setCropRect(emptyRect);
+    setGrayscale(false);
+    setBrightness(100);
+    setAnnotation("");
     syncImg({
-      cropRect: clamped,
-      crop:
-        clamped.top > 0 ||
-        clamped.right > 0 ||
-        clamped.bottom > 0 ||
-        clamped.left > 0,
+      rotation: 0,
+      zoom: 100,
+      crop: false,
+      cropRect: emptyRect,
+      grayscale: false,
+      brightness: 100,
+      annotation: "",
     });
-  }
+  }, [syncImg]);
 
-  function handleSplitPointer(e) {
-    const el = compareRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (!rect.width) return;
-    const pct = ((e.clientX - rect.left) / rect.width) * 100;
-    setSplitPos(Math.max(2, Math.min(98, Math.round(pct * 10) / 10)));
-  }
-
-  async function downloadEditedImage() {
-    if (!resolvedImageUrl) return;
+  const downloadEditedImage = useCallback(async () => {
+    if (!resolvedImageUrl || typeof document === "undefined") return;
     try {
-      const imgEl = new Image();
+      const imgEl = new window.Image();
       imgEl.crossOrigin = "anonymous";
       await new Promise((resolve, reject) => {
         imgEl.onload = resolve;
@@ -2031,12 +1865,71 @@ function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = tru
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } catch {
-      // Fallback: direct download of original URL
       const a = document.createElement("a");
       a.href = resolvedImageUrl;
       a.download = file.originalName || file.name + ".png";
       a.click();
     }
+  }, [resolvedImageUrl, cropRect, rotation, grayscale, brightness, file.name, file.originalName]);
+
+  useEffect(() => {
+    onReadyApi?.({
+      rotation,
+      rotate90: () => {
+        const r = (rotation + 90) % 360;
+        setRotation(r);
+        syncImg({ rotation: r });
+      },
+      zoom,
+      setZoom: (z) => {
+        setZoom(z);
+        syncImg({ zoom: z });
+      },
+      grayscale,
+      toggleGrayscale: () => {
+        const next = !grayscale;
+        setGrayscale(next);
+        syncImg({ grayscale: next });
+      },
+      brightness,
+      setBrightness: (b) => {
+        setBrightness(b);
+        syncImg({ brightness: b });
+      },
+      cropRect,
+      updateCrop,
+      compareMode,
+      setCompareMode,
+      annotation,
+      setAnnotation: (val) => {
+        setAnnotation(val);
+        syncImg({ annotation: val });
+      },
+      resetAll,
+      downloadEditedImage,
+    });
+  }, [
+    rotation,
+    zoom,
+    grayscale,
+    brightness,
+    cropRect,
+    compareMode,
+    annotation,
+    syncImg,
+    updateCrop,
+    resetAll,
+    downloadEditedImage,
+    onReadyApi,
+  ]);
+
+  function handleSplitPointer(e) {
+    const el = compareRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (!rect.width) return;
+    const pct = ((e.clientX - rect.left) / rect.width) * 100;
+    setSplitPos(Math.max(2, Math.min(98, Math.round(pct * 10) / 10)));
   }
 
   const editedStyle = {
@@ -2059,9 +1952,9 @@ function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = tru
             syncImg({ zoom: z });
           }}
         >
-          <ZoomOut size={18} />
+          <ZoomOut size={17} />
         </IconButton>
-        <span>{zoom}%</span>
+        <span className="pw-tabular">{zoom}%</span>
         <IconButton
           label="Zoom in"
           onClick={() => {
@@ -2070,7 +1963,7 @@ function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = tru
             syncImg({ zoom: z });
           }}
         >
-          <ZoomIn size={18} />
+          <ZoomIn size={17} />
         </IconButton>
         <Button
           icon={RotateCw}
@@ -2100,6 +1993,7 @@ function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = tru
           {grayscale ? "Color" : "Grayscale"}
         </Button>
         <select
+          className="pw-studio-select"
           aria-label="Brightness"
           value={brightness}
           onChange={(e) => {
@@ -2120,29 +2014,11 @@ function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = tru
         >
           {compareMode ? "Exit compare" : "Compare original"}
         </Button>
-        <Button
-          icon={Undo2}
-          onClick={() => {
-            setRotation(0);
-            setZoom(100);
-            setCropRect({ top: 0, right: 0, bottom: 0, left: 0 });
-            setGrayscale(false);
-            setBrightness(100);
-            setAnnotation("");
-            syncImg({
-              rotation: 0,
-              zoom: 100,
-              crop: false,
-              cropRect: { top: 0, right: 0, bottom: 0, left: 0 },
-              grayscale: false,
-              brightness: 100,
-              annotation: "",
-            });
-          }}
-        >
+        <Button icon={Undo2} onClick={resetAll}>
           Reset
         </Button>
       </div>
+
       {cropOpen && (
         <div className="pw-image-crop-panel">
           <div className="pw-row-wrap" style={{ marginBottom: 8 }}>
@@ -2189,6 +2065,7 @@ function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = tru
           </div>
         </div>
       )}
+
       <div className="pw-image-ground">
         {!resolvedImageUrl ? (
           <div className="pw-notice">
@@ -2215,14 +2092,12 @@ function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = tru
               draggingSplit.current = false;
             }}
           >
-            {/* Right side: Original image */}
             <img
               className="pw-compare-img pw-compare-original"
               src={resolvedImageUrl}
               alt={`${file.name} (original)`}
               draggable={false}
             />
-            {/* Left side: Edited image clipped to splitPos% */}
             <div
               className="pw-compare-edited-layer"
               style={{ clipPath: `inset(0 ${100 - splitPos}% 0 0)` }}
@@ -2259,17 +2134,14 @@ function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = tru
           </div>
         ) : (
           <div className="pw-image-preview">
-            <img
-              src={resolvedImageUrl}
-              alt={file.name}
-              style={editedStyle}
-            />
+            <img src={resolvedImageUrl} alt={file.name} style={editedStyle} />
             {annotation && (
               <span className="pw-image-annotation">{annotation}</span>
             )}
           </div>
         )}
       </div>
+
       <div className="pw-editor-tools">
         <Field
           label="Annotation text"
@@ -2296,6 +2168,9 @@ function ImageEditor({ file, annotations = {}, onAnnotate, serverConnected = tru
   );
 }
 
+/* --------------------------------------------------------------------------
+   Video Studio (.video) — Preserves 100% of OPFS, Drive, Subtitles & Bookmarks
+   -------------------------------------------------------------------------- */
 function assTimeToVtt(t) {
   const m = /^(\d+):(\d{2}):(\d{2})\.(\d{2,3})$/.exec(String(t || "").trim());
   if (!m) return null;
@@ -2350,8 +2225,8 @@ function VideoPlayer({
   const filePickerRef = useRef(null);
   const subtitlePickerRef = useRef(null);
   const [videoUrl, setVideoUrl] = useState(file.url || "");
-  const [playbackMode, setPlaybackMode] = useState("native"); // native | iframe
-  const [sourceKind, setSourceKind] = useState("loading"); // loading | opfs | local | server | drive | direct | iframe | needs-permission | missing
+  const [playbackMode, setPlaybackMode] = useState("native");
+  const [sourceKind, setSourceKind] = useState("loading");
   const [savedOffline, setSavedOffline] = useState(() =>
     isVideoSavedOffline(file.id),
   );
@@ -2369,7 +2244,11 @@ function VideoPlayer({
 
   const folderVideos = useMemo(() => {
     const list = [file, ...(siblingFiles || []).filter((f) => f.type === "video")];
-    return list.sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), undefined, { numeric: true }));
+    return list.sort((a, b) =>
+      String(a.name || "").localeCompare(String(b.name || ""), undefined, {
+        numeric: true,
+      }),
+    );
   }, [file, siblingFiles]);
   const currentVideoIdx = folderVideos.findIndex((v) => v.id === file.id);
   const prevVideo = currentVideoIdx > 0 ? folderVideos[currentVideoIdx - 1] : null;
@@ -2379,6 +2258,9 @@ function VideoPlayer({
       : null;
 
   const externalSubtitles = useMemo(() => {
+    if (typeof Blob === "undefined" || typeof URL === "undefined") {
+      return [...manualSubtitles];
+    }
     const fromFolder = (siblingFiles || [])
       .filter((f) => isSubtitleFile(f))
       .map((f) => {
@@ -2411,18 +2293,14 @@ function VideoPlayer({
 
   const driveFileId = annotations?.driveFileId || "";
   const driveAccountKey = annotations?.driveAccountKey;
-  const driveStreamUrl = `/api/v1/drive/files/${driveFileId}/stream${driveAccountKey
-    ? `?account=${encodeURIComponent(driveAccountKey)}`
-    : ""}`;
+  const driveStreamUrl = `/api/v1/drive/files/${driveFileId}/stream${
+    driveAccountKey ? `?account=${encodeURIComponent(driveAccountKey)}` : ""
+  }`;
   const cloudUrl = annotations?.cloudUrl || "";
   const drivePreviewUrl =
     annotations?.previewUrl ||
-    (driveFileId
-      ? `https://drive.google.com/file/d/${driveFileId}/preview`
-      : "");
-  const isDirectVideoUrl = Boolean(
-    cloudUrl && !/drive\.google\.com/i.test(cloudUrl),
-  );
+    (driveFileId ? `https://drive.google.com/file/d/${driveFileId}/preview` : "");
+  const isDirectVideoUrl = Boolean(cloudUrl && !/drive\.google\.com/i.test(cloudUrl));
   const downloadableStreamUrl =
     driveFileId && driveConnected && serverConnected && !offline
       ? driveStreamUrl
@@ -2437,6 +2315,7 @@ function VideoPlayer({
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
+    if (typeof document === "undefined") return undefined;
     const onFsChange = () => {
       const active = Boolean(document.fullscreenElement);
       setIsFullscreen(active);
@@ -2457,14 +2336,18 @@ function VideoPlayer({
     setFsOrientation(mode);
     const stageEl = stageRef.current || videoRef.current;
     try {
-      if (!document.fullscreenElement && stageEl?.requestFullscreen) {
+      if (
+        typeof document !== "undefined" &&
+        !document.fullscreenElement &&
+        stageEl?.requestFullscreen
+      ) {
         await stageEl.requestFullscreen();
       }
-      if (window.screen?.orientation?.lock) {
+      if (typeof window !== "undefined" && window.screen?.orientation?.lock) {
         await window.screen.orientation.lock(mode).catch(() => {});
       }
     } catch {
-      // Fallback CSS rotation handles devices that do not support screen.orientation.lock
+      // Fallback CSS rotation handles devices without screen.orientation.lock
     }
   }
 
@@ -2472,12 +2355,8 @@ function VideoPlayer({
     ? annotations.bookmarks
     : [];
   const savedResume = (() => {
-    try {
-      const local = Number(localStorage.getItem(`pw-video-pos-${file.id}`) || 0);
-      return Math.max(local, Number(annotations.resumeSeconds || 0));
-    } catch {
-      return Number(annotations.resumeSeconds || 0);
-    }
+    const local = Number(safeLocalStorageGet(`pw-video-pos-${file.id}`) || 0);
+    return Math.max(local, Number(annotations.resumeSeconds || 0));
   })();
 
   useEffect(() => {
@@ -2557,7 +2436,9 @@ function VideoPlayer({
       return;
     }
     const siblingSubtitles = (siblingFiles || []).filter(isSubtitleFile);
-    notify(`Downloading “${file.name}” in background. You can navigate away anytime.`);
+    notify(
+      `Downloading “${file.name}” in background. You can navigate away anytime.`,
+    );
     try {
       const saved = startBackgroundFileDownload
         ? await startBackgroundFileDownload({
@@ -2640,7 +2521,10 @@ function VideoPlayer({
   function skip(delta) {
     const el = videoRef.current;
     if (!el) return;
-    el.currentTime = Math.max(0, Math.min(el.duration || Infinity, el.currentTime + delta));
+    el.currentTime = Math.max(
+      0,
+      Math.min(el.duration || Infinity, el.currentTime + delta),
+    );
   }
 
   function applySpeed(next) {
@@ -2652,10 +2536,9 @@ function VideoPlayer({
     e.preventDefault();
     const t = Math.floor(videoRef.current?.currentTime || currentTime || 0);
     const label = bookmarkNote.trim() || `Moment at ${formatTimestamp(t)}`;
-    const next = [
-      ...bookmarks,
-      { id: uid(), time: t, label },
-    ].sort((a, b) => a.time - b.time);
+    const next = [...bookmarks, { id: uid(), time: t, label }].sort(
+      (a, b) => a.time - b.time,
+    );
     onAnnotate({ ...annotations, bookmarks: next, resumeSeconds: t });
     setBookmarkNote("");
   }
@@ -2684,7 +2567,7 @@ function VideoPlayer({
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!ready || playbackMode !== "native" || !video) return;
+    if (!ready || playbackMode !== "native" || !video) return undefined;
     const controller = new AbortController();
     function updateTracks(update) {
       if (controller.signal.aborted) return;
@@ -2697,13 +2580,19 @@ function VideoPlayer({
     void import("../lib/videoEmbeddedTracks")
       .then(({ attachEmbeddedVideoTracks }) => {
         if (!controller.signal.aborted) {
-          return attachEmbeddedVideoTracks(video, videoUrl, controller.signal, updateTracks);
+          return attachEmbeddedVideoTracks(
+            video,
+            videoUrl,
+            controller.signal,
+            updateTracks,
+          );
         }
       })
       .catch(() => {
         updateTracks({
           audioScanned: true,
-          trackError: "Embedded tracks could not be read. Standard playback is still available.",
+          trackError:
+            "Embedded tracks could not be read. Standard playback is still available.",
         });
       });
     return () => controller.abort();
@@ -2711,10 +2600,19 @@ function VideoPlayer({
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !ready || playbackMode !== "native") return;
+    if (!video || !ready || playbackMode !== "native" || typeof window === "undefined") {
+      return undefined;
+    }
     function onKeyDown(e) {
       const tag = e.target?.tagName?.toLowerCase();
-      if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;
+      if (
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        e.target?.isContentEditable
+      ) {
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.code === "Space") {
         e.preventDefault();
@@ -2725,7 +2623,10 @@ function VideoPlayer({
         video.currentTime = Math.max(0, (video.currentTime || 0) - 10);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        video.currentTime = Math.min(video.duration || Infinity, (video.currentTime || 0) + 10);
+        video.currentTime = Math.min(
+          video.duration || Infinity,
+          (video.currentTime || 0) + 10,
+        );
       } else if (e.key.toLowerCase() === "m") {
         e.preventDefault();
         if (audioControls) audioControls.toggleMute();
@@ -2801,7 +2702,11 @@ function VideoPlayer({
           e.target.value = "";
         }}
       />
-      <section className={`pw-video-watch${ready ? " is-ready" : ""}`} aria-label="Video playback">
+
+      <section
+        className={`pw-video-watch${ready ? " is-ready" : ""}`}
+        aria-label="Video playback"
+      >
         <div
           ref={stageRef}
           className={`pw-video-stage${
@@ -2813,7 +2718,11 @@ function VideoPlayer({
           }`}
         >
           {isFullscreen && (
-            <div className="pw-video-fs-orient-bar" role="group" aria-label="Fullscreen orientation">
+            <div
+              className="pw-video-fs-orient-bar"
+              role="group"
+              aria-label="Fullscreen orientation"
+            >
               <button
                 type="button"
                 className={fsOrientation === "portrait" ? "active" : ""}
@@ -2853,15 +2762,21 @@ function VideoPlayer({
               controls
               playsInline
               preload="metadata"
-              onError={(event) => setNativePlaybackError({
-                url: videoUrl,
-                code: event.currentTarget.error?.code,
-              })}
+              onError={(event) =>
+                setNativePlaybackError({
+                  url: videoUrl,
+                  code: event.currentTarget.error?.code,
+                })
+              }
               onLoadedMetadata={(e) => {
                 setNativePlaybackError(null);
                 const el = e.currentTarget;
                 el.playbackRate = speed;
-                if (!restoredRef.current && savedResume > 5 && savedResume < (el.duration || 0) - 5) {
+                if (
+                  !restoredRef.current &&
+                  savedResume > 5 &&
+                  savedResume < (el.duration || 0) - 5
+                ) {
                   el.currentTime = savedResume;
                   restoredRef.current = true;
                 }
@@ -2870,20 +2785,12 @@ function VideoPlayer({
                 const t = Math.floor(e.currentTarget.currentTime || 0);
                 setCurrentTime(t);
                 if (t % 5 === 0) {
-                  try {
-                    localStorage.setItem(`pw-video-pos-${file.id}`, String(t));
-                  } catch {
-                    // ignore storage errors
-                  }
+                  safeLocalStorageSet(`pw-video-pos-${file.id}`, String(t));
                 }
               }}
               onPause={(e) => {
                 const t = Math.floor(e.currentTarget.currentTime || 0);
-                try {
-                  localStorage.setItem(`pw-video-pos-${file.id}`, String(t));
-                } catch {
-                  // ignore
-                }
+                safeLocalStorageSet(`pw-video-pos-${file.id}`, String(t));
                 if (t > 0 && Math.abs(t - Number(annotations.resumeSeconds || 0)) >= 5) {
                   onAnnotate({ ...annotations, resumeSeconds: t });
                 }
@@ -2936,16 +2843,40 @@ function VideoPlayer({
 
         {ready && playbackMode === "native" && (
           <div className="pw-video-controls">
-            <div className="pw-video-skip" role="group" aria-label="Skip through video">
+            <div
+              className="pw-video-skip"
+              role="group"
+              aria-label="Skip through video"
+            >
               {prevVideo && onNavigateVideo && (
-                <Button type="button" onClick={() => onNavigateVideo(prevVideo.id)} title={prevVideo.name}>
+                <Button
+                  type="button"
+                  onClick={() => onNavigateVideo(prevVideo.id)}
+                  title={prevVideo.name}
+                >
                   Prev
                 </Button>
               )}
-              <Button type="button" aria-label="Back 10 seconds" onClick={() => skip(-10)}>-10s</Button>
-              <Button type="button" aria-label="Forward 10 seconds" onClick={() => skip(10)}>+10s</Button>
+              <Button
+                type="button"
+                aria-label="Back 10 seconds"
+                onClick={() => skip(-10)}
+              >
+                -10s
+              </Button>
+              <Button
+                type="button"
+                aria-label="Forward 10 seconds"
+                onClick={() => skip(10)}
+              >
+                +10s
+              </Button>
               {nextVideo && onNavigateVideo && (
-                <Button type="button" onClick={() => onNavigateVideo(nextVideo.id)} title={nextVideo.name}>
+                <Button
+                  type="button"
+                  onClick={() => onNavigateVideo(nextVideo.id)}
+                  title={nextVideo.name}
+                >
                   Next
                 </Button>
               )}
@@ -2953,10 +2884,14 @@ function VideoPlayer({
             <Select
               label="Speed"
               value={String(speed)}
-              options={[0.75, 1, 1.25, 1.5, 2].map((rate) => ({ value: String(rate), label: `${rate}×` }))}
+              options={[0.75, 1, 1.25, 1.5, 2].map((rate) => ({
+                value: String(rate),
+                label: `${rate}×`,
+              }))}
               onChange={(event) => applySpeed(Number(event.target.value))}
             />
-            {(videoTracks?.subtitles?.options.some((track) => track.supported) || externalSubtitles.length > 0) && (
+            {(videoTracks?.subtitles?.options.some((track) => track.supported) ||
+              externalSubtitles.length > 0) && (
               <Select
                 label="Subtitles"
                 value={
@@ -2968,7 +2903,10 @@ function VideoPlayer({
                   { value: "-1", label: "Off" },
                   ...(videoTracks?.subtitles?.options || [])
                     .filter((track) => track.supported)
-                    .map((track) => ({ value: String(track.index), label: track.label })),
+                    .map((track) => ({
+                      value: String(track.index),
+                      label: track.label,
+                    })),
                   ...externalSubtitles.map((sub) => ({
                     value: `ext:${sub.id}`,
                     label: `${sub.name} (file)`,
@@ -2980,21 +2918,38 @@ function VideoPlayer({
                     const extId = raw.slice(4);
                     videoTracks?.subtitles?.select(-1);
                     setEmbeddedTracks((current) =>
-                      current ? { ...current, subtitleIndex: -1, subtitlesLoading: false, subtitleError: "" } : current,
+                      current
+                        ? {
+                            ...current,
+                            subtitleIndex: -1,
+                            subtitlesLoading: false,
+                            subtitleError: "",
+                          }
+                        : current,
                     );
                     applyExternalSubtitleSelection(extId);
                   } else {
                     const subtitleIndex = Number(raw);
                     applyExternalSubtitleSelection("");
                     setEmbeddedTracks((current) =>
-                      current ? { ...current, subtitleIndex, subtitlesLoading: false, subtitleError: "" } : current,
+                      current
+                        ? {
+                            ...current,
+                            subtitleIndex,
+                            subtitlesLoading: false,
+                            subtitleError: "",
+                          }
+                        : current,
                     );
                     videoTracks?.subtitles?.select(subtitleIndex);
                   }
                 }}
               />
             )}
-            <Button type="button" onClick={() => subtitlePickerRef.current?.click()}>
+            <Button
+              type="button"
+              onClick={() => subtitlePickerRef.current?.click()}
+            >
               Load subtitle
             </Button>
             <Button
@@ -3012,13 +2967,21 @@ function VideoPlayer({
               Vertical FS
             </Button>
             {audioControls && audioVolume && (
-              <div className="pw-video-volume" role="group" aria-label="Audio controls">
+              <div
+                className="pw-video-volume"
+                role="group"
+                aria-label="Audio controls"
+              >
                 <IconButton
                   type="button"
                   label={audioVolume.muted ? "Unmute audio" : "Mute audio"}
                   onClick={audioControls.toggleMute}
                 >
-                  {audioVolume.muted ? <VolumeX size={18} aria-hidden="true" /> : <Volume2 size={18} aria-hidden="true" />}
+                  {audioVolume.muted ? (
+                    <VolumeX size={18} aria-hidden="true" />
+                  ) : (
+                    <Volume2 size={18} aria-hidden="true" />
+                  )}
                 </IconButton>
                 <label>
                   <span>Volume</span>
@@ -3026,63 +2989,101 @@ function VideoPlayer({
                     type="range"
                     min="0"
                     max="100"
-                    value={audioVolume.muted ? 0 : Math.round(audioVolume.level * 100)}
-                    onChange={(event) => audioControls.setVolume(Number(event.target.value) / 100)}
+                    value={
+                      audioVolume.muted ? 0 : Math.round(audioVolume.level * 100)
+                    }
+                    onChange={(event) =>
+                      audioControls.setVolume(Number(event.target.value) / 100)
+                    }
                   />
                 </label>
               </div>
             )}
-            {videoTracks?.resumeAudio && ["needs-gesture", "error"].includes(videoTracks.audioStatus) && (
-              <Button type="button" onClick={videoTracks.resumeAudio}>
-                {videoTracks.audioStatus === "error" ? "Retry audio" : "Enable audio"}
-              </Button>
-            )}
+            {videoTracks?.resumeAudio &&
+              ["needs-gesture", "error"].includes(videoTracks.audioStatus) && (
+                <Button type="button" onClick={videoTracks.resumeAudio}>
+                  {videoTracks.audioStatus === "error"
+                    ? "Retry audio"
+                    : "Enable audio"}
+                </Button>
+              )}
           </div>
         )}
 
-        {ready && playbackMode === "native" && (
-          (videoError || !videoTracks?.audioScanned || videoTracks?.subtitleScanning || videoTracks?.subtitlesLoading || videoTracks?.trackError || videoTracks?.audioError || videoTracks?.subtitleError || videoTracks?.subtitles?.options.some((track) => !track.supported)) && (
+        {ready &&
+          playbackMode === "native" &&
+          (videoError ||
+            !videoTracks?.audioScanned ||
+            videoTracks?.subtitleScanning ||
+            videoTracks?.subtitlesLoading ||
+            videoTracks?.trackError ||
+            videoTracks?.audioError ||
+            videoTracks?.subtitleError ||
+            videoTracks?.subtitles?.options.some((track) => !track.supported)) && (
             <div className="pw-video-feedback">
-            {videoError && (
-              <p className="pw-error" role="alert">
-                {videoError.code === 4
-                  ? "This browser could not play the video format."
-                  : "The video stream stopped. Reload the video to try again."}
-              </p>
-            )}
-            {(!videoTracks?.audioScanned || videoTracks?.subtitleScanning) && (
-              <p className="pw-muted" role="status">Checking embedded audio and subtitles…</p>
-            )}
-            {videoTracks?.subtitlesLoading && <p className="pw-muted" role="status">Reading subtitles…</p>}
-            {videoTracks?.subtitleError && videoTracks.subtitles && videoTracks.subtitleIndex >= 0 && (
-              <Button type="button" onClick={() => videoTracks.subtitles.select(videoTracks.subtitleIndex)}>
-                Retry subtitles
-              </Button>
-            )}
-            {videoTracks?.subtitles?.options.some((track) => !track.supported) && (
-              <p className="pw-muted">Some embedded subtitle tracks use an unsupported format.</p>
-            )}
-            {(videoTracks?.trackError || videoTracks?.audioError || videoTracks?.subtitleError) && (
-              <p className="pw-muted" role="status">
-                {videoTracks.trackError || videoTracks.audioError || videoTracks.subtitleError}
-              </p>
-            )}
+              {videoError && (
+                <p className="pw-error" role="alert">
+                  {videoError.code === 4
+                    ? "This browser could not play the video format."
+                    : "The video stream stopped. Reload the video to try again."}
+                </p>
+              )}
+              {(!videoTracks?.audioScanned || videoTracks?.subtitleScanning) && (
+                <p className="pw-muted" role="status">
+                  Checking embedded audio and subtitles…
+                </p>
+              )}
+              {videoTracks?.subtitlesLoading && (
+                <p className="pw-muted" role="status">
+                  Reading subtitles…
+                </p>
+              )}
+              {videoTracks?.subtitleError &&
+                videoTracks.subtitles &&
+                videoTracks.subtitleIndex >= 0 && (
+                  <Button
+                    type="button"
+                    onClick={() =>
+                      videoTracks.subtitles.select(videoTracks.subtitleIndex)
+                    }
+                  >
+                    Retry subtitles
+                  </Button>
+                )}
+              {videoTracks?.subtitles?.options.some((track) => !track.supported) && (
+                <p className="pw-muted">
+                  Some embedded subtitle tracks use an unsupported format.
+                </p>
+              )}
+              {(videoTracks?.trackError ||
+                videoTracks?.audioError ||
+                videoTracks?.subtitleError) && (
+                <p className="pw-muted" role="status">
+                  {videoTracks.trackError ||
+                    videoTracks.audioError ||
+                    videoTracks.subtitleError}
+                </p>
+              )}
             </div>
-          )
-        )}
+          )}
       </section>
+
       <div className="pw-video-source">
         <div className="pw-video-source-label">
           <HardDrive size={16} aria-hidden="true" />
-          <span>{{
-            opfs: "Offline copy",
-            drive: "Google Drive",
-            iframe: "Google Drive preview",
-            local: "Device file",
-            server: "App Drive",
-            direct: "Online video",
-          }[sourceKind] || "Video source"}</span>
-          {file.sizeBytes > 0 && <span>{formatFileSize(file.sizeBytes)}</span>}
+          <span>
+            {{
+              opfs: "Offline copy",
+              drive: "Google Drive",
+              iframe: "Google Drive preview",
+              local: "Device file",
+              server: "Library",
+              direct: "Online video",
+            }[sourceKind] || "Video source"}
+          </span>
+          {file.sizeBytes > 0 && (
+            <span className="pw-tabular">{formatFileSize(file.sizeBytes)}</span>
+          )}
         </div>
         <div className="pw-row-wrap">
           {activeDownload ? (
@@ -3117,7 +3118,9 @@ function VideoPlayer({
             </Button>
           ) : null}
           {ready && playbackMode === "native" && (
-            <Button type="button" icon={FolderOpen} onClick={relinkLocalFile}>Relink file</Button>
+            <Button type="button" icon={FolderOpen} onClick={relinkLocalFile}>
+              Relink file
+            </Button>
           )}
         </div>
       </div>
@@ -3167,6 +3170,371 @@ function VideoPlayer({
   );
 }
 
+/* --------------------------------------------------------------------------
+   Inline Editable Document Title (reset cleanly via key={file.id})
+   -------------------------------------------------------------------------- */
+function StudioTitleInput({ name, onRename }) {
+  const [draft, setDraft] = useState(name || "");
+  return (
+    <input
+      className="pw-studio-title-input"
+      aria-label="Document title"
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        const clean = draft.trim();
+        if (clean && clean !== name) {
+          onRename?.(clean);
+        } else {
+          setDraft(name || "");
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.currentTarget.blur();
+        } else if (e.key === "Escape") {
+          setDraft(name || "");
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
+/* --------------------------------------------------------------------------
+   Format Inspector Content for Non-DOCX/XLSX Formats
+   -------------------------------------------------------------------------- */
+function FormatInspectorBody({
+  file,
+  value,
+  annotations,
+  noteApi,
+  mdApi,
+  jsonApi,
+  textApi,
+  pdfApi,
+  imageApi,
+}) {
+  if (file.type === "note") {
+    const ed = noteApi?.editor;
+    return (
+      <>
+        <InspectorSection title="Text Style">
+          <div className="pw-row-wrap">
+            <Button
+              kind={ed?.isActive("heading", { level: 1 }) ? "primary" : ""}
+              onClick={() => ed?.chain().focus().toggleHeading({ level: 1 }).run()}
+            >
+              H1
+            </Button>
+            <Button
+              kind={ed?.isActive("heading", { level: 2 }) ? "primary" : ""}
+              onClick={() => ed?.chain().focus().toggleHeading({ level: 2 }).run()}
+            >
+              H2
+            </Button>
+            <Button
+              kind={ed?.isActive("heading", { level: 3 }) ? "primary" : ""}
+              onClick={() => ed?.chain().focus().toggleHeading({ level: 3 }).run()}
+            >
+              H3
+            </Button>
+            <Button
+              kind={ed?.isActive("paragraph") ? "primary" : ""}
+              onClick={() => ed?.chain().focus().setParagraph().run()}
+            >
+              Body
+            </Button>
+          </div>
+          <div className="pw-row-wrap" style={{ marginTop: 8 }}>
+            <IconButton
+              label="Align left"
+              onClick={() => ed?.chain().focus().setTextAlign("left").run()}
+            >
+              <AlignLeft size={15} />
+            </IconButton>
+            <IconButton
+              label="Align center"
+              onClick={() => ed?.chain().focus().setTextAlign("center").run()}
+            >
+              <AlignCenter size={15} />
+            </IconButton>
+            <IconButton
+              label="Align right"
+              onClick={() => ed?.chain().focus().setTextAlign("right").run()}
+            >
+              <AlignRight size={15} />
+            </IconButton>
+          </div>
+        </InspectorSection>
+        <InspectorSection title="Insert Blocks">
+          <div className="pw-row-wrap">
+            <Button
+              icon={CheckSquare}
+              onClick={() => ed?.chain().focus().toggleTaskList().run()}
+            >
+              Checklist
+            </Button>
+            <Button
+              icon={Table}
+              onClick={() =>
+                ed
+                  ?.chain()
+                  .focus()
+                  .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+                  .run()
+              }
+            >
+              Table
+            </Button>
+            <Button
+              icon={Quote}
+              onClick={() => ed?.chain().focus().toggleBlockquote().run()}
+            >
+              Quote
+            </Button>
+            <Button
+              icon={ImagePlus}
+              onClick={() => noteApi?.openImagePicker?.()}
+            >
+              Image
+            </Button>
+            <Button
+              icon={Link2}
+              onClick={() => noteApi?.openLinkModal?.()}
+            >
+              Link
+            </Button>
+          </div>
+        </InspectorSection>
+        <InspectorSection title="Document Info">
+          <p className="pw-muted pw-tabular">
+            {noteApi?.wordCount ?? 0} words · {noteApi?.charCount ?? 0} characters
+          </p>
+          <p className="pw-muted">
+            Folder: {file.folder || "Library"} · Modified {file.modified || TODAY}
+          </p>
+        </InspectorSection>
+      </>
+    );
+  }
+
+  if (file.type === "md") {
+    return (
+      <>
+        <InspectorSection title="Markdown Mode">
+          <Segments
+            items={["Rich", "Split", "Source"]}
+            value={mdApi?.mode || "Split"}
+            onChange={(m) => mdApi?.setMode?.(m)}
+          />
+        </InspectorSection>
+        <InspectorSection title="Document Info">
+          <p className="pw-muted pw-tabular">
+            {mdApi?.words ?? 0} words · {mdApi?.chars ?? String(value || "").length} characters
+          </p>
+          <p className="pw-muted">
+            Persists raw Markdown (.md) across Rich, Split, and Source views.
+          </p>
+        </InspectorSection>
+      </>
+    );
+  }
+
+  if (file.type === "json") {
+    return (
+      <>
+        <InspectorSection title="JSON Validation">
+          <p className="pw-muted">
+            {jsonApi?.validation?.valid
+              ? "Valid JSON structure."
+              : jsonApi?.validation?.text || "Syntax error."}
+          </p>
+          <div className="pw-row-wrap" style={{ marginTop: 8 }}>
+            <Button
+              disabled={!jsonApi?.validation?.valid}
+              onClick={() => jsonApi?.applyTransform?.("format")}
+            >
+              Format (2 spaces)
+            </Button>
+            <Button
+              disabled={!jsonApi?.validation?.valid}
+              onClick={() => jsonApi?.applyTransform?.("minify")}
+            >
+              Minify
+            </Button>
+            <Button
+              disabled={!jsonApi?.validation?.valid}
+              onClick={() => jsonApi?.applyTransform?.("sort")}
+            >
+              Sort keys
+            </Button>
+          </div>
+        </InspectorSection>
+        <InspectorSection title="Editor Options">
+          <div className="pw-row-wrap">
+            <Button
+              kind={jsonApi?.wrap ? "primary" : ""}
+              onClick={() => jsonApi?.setWrap?.((v) => !v)}
+            >
+              Word wrap
+            </Button>
+            <Button
+              kind={jsonApi?.lines ? "primary" : ""}
+              onClick={() => jsonApi?.setLines?.((v) => !v)}
+            >
+              Line numbers
+            </Button>
+            <Button icon={Search} onClick={() => jsonApi?.openFind?.()}>
+              Find & Replace
+            </Button>
+          </div>
+        </InspectorSection>
+      </>
+    );
+  }
+
+  if (["txt", "srt", "vtt", "sub", "ass", "ssa"].includes(file.type)) {
+    return (
+      <>
+        <InspectorSection title="Editor Options">
+          <div className="pw-row-wrap">
+            <Button
+              kind={textApi?.wrap ? "primary" : ""}
+              onClick={() => textApi?.setWrap?.((v) => !v)}
+            >
+              Word wrap
+            </Button>
+            <Button
+              kind={textApi?.lines ? "primary" : ""}
+              onClick={() => textApi?.setLines?.((v) => !v)}
+            >
+              Line numbers
+            </Button>
+            <Button icon={Search} onClick={() => textApi?.openFind?.()}>
+              Find & Replace
+            </Button>
+          </div>
+        </InspectorSection>
+        <InspectorSection title="Document Info">
+          <p className="pw-muted pw-tabular">
+            {textApi?.lineCount ?? 1} lines · {textApi?.wordCount ?? 0} words ·{" "}
+            {textApi?.charCount ?? 0} chars
+          </p>
+        </InspectorSection>
+      </>
+    );
+  }
+
+  if (file.type === "pdf") {
+    return (
+      <>
+        <InspectorSection title="Page & Annotations">
+          <div className="pw-row-wrap">
+            <Button onClick={() => pdfApi?.toggleHighlight?.()}>
+              {pdfApi?.highlight ? "Remove highlight" : "Highlight page"}
+            </Button>
+            <Button icon={PenTool} onClick={() => pdfApi?.openSigning?.()}>
+              {pdfApi?.signature ? "Update signature" : "Sign PDF"}
+            </Button>
+          </div>
+          <Select
+            label="Stamp"
+            value={pdfApi?.stamp || "None"}
+            options={["None", "APPROVED", "DRAFT", "CONFIDENTIAL", "REVIEWED", "FINAL"]}
+            onChange={(e) => pdfApi?.setStamp?.(e.target.value)}
+          />
+          <Select
+            label="Zoom"
+            value={String(pdfApi?.zoom || 100)}
+            options={[50, 75, 100, 125, 150, 200].map((z) => ({
+              value: String(z),
+              label: `${z}%`,
+            }))}
+            onChange={(e) => pdfApi?.setZoom?.(Number(e.target.value))}
+          />
+        </InspectorSection>
+        <InspectorSection title={`Notes (${pdfApi?.comments?.length || 0})`}>
+          {(pdfApi?.comments || []).length === 0 ? (
+            <p className="pw-muted">No annotations yet.</p>
+          ) : (
+            (pdfApi?.comments || []).map((c, idx) => (
+              <div key={idx} className="pw-pdf-comment">
+                <span>Page 1</span>
+                <p>{c}</p>
+              </div>
+            ))
+          )}
+        </InspectorSection>
+      </>
+    );
+  }
+
+  if (file.type === "image") {
+    return (
+      <>
+        <InspectorSection title="Adjustments">
+          <div className="pw-row-wrap">
+            <Button icon={RotateCw} onClick={() => imageApi?.rotate90?.()}>
+              Rotate 90°
+            </Button>
+            <Button
+              kind={imageApi?.grayscale ? "primary" : ""}
+              onClick={() => imageApi?.toggleGrayscale?.()}
+            >
+              {imageApi?.grayscale ? "Color" : "Grayscale"}
+            </Button>
+            <Button
+              kind={imageApi?.compareMode ? "primary" : ""}
+              onClick={() => imageApi?.setCompareMode?.((v) => !v)}
+            >
+              Compare
+            </Button>
+            <Button icon={Undo2} onClick={() => imageApi?.resetAll?.()}>
+              Reset
+            </Button>
+          </div>
+          <Select
+            label="Brightness"
+            value={String(imageApi?.brightness || 100)}
+            options={[75, 90, 100, 110, 125].map((b) => ({
+              value: String(b),
+              label: `${b}%`,
+            }))}
+            onChange={(e) => imageApi?.setBrightness?.(Number(e.target.value))}
+          />
+        </InspectorSection>
+        <InspectorSection title="Caption">
+          <Field
+            label="Annotation text"
+            value={imageApi?.annotation || ""}
+            onChange={(e) => imageApi?.setAnnotation?.(e.target.value)}
+          />
+          <Button kind="primary" onClick={() => imageApi?.downloadEditedImage?.()}>
+            Download edited image
+          </Button>
+        </InspectorSection>
+      </>
+    );
+  }
+
+  return (
+    <InspectorSection title="File Details">
+      <p className="pw-muted">
+        Format: {String(file.type || "file").toUpperCase()} · Folder:{" "}
+        {file.folder || "Library"}
+      </p>
+      <p className="pw-muted">
+        Bookmarks: {Array.isArray(annotations?.bookmarks) ? annotations.bookmarks.length : 0}
+      </p>
+    </InspectorSection>
+  );
+}
+
+/* --------------------------------------------------------------------------
+   Main Unified Editors Studio Shell
+   -------------------------------------------------------------------------- */
 export default function Editors({ fullscreen = false }) {
   const { id } = useParams();
   const {
@@ -3179,27 +3547,141 @@ export default function Editors({ fullscreen = false }) {
     notify,
     update,
     serverConnected,
+    assistant,
+    setAssistant,
     bringDocumentsToAssistant,
     backgroundDownloads,
     startBackgroundFileDownload,
     cancelBackgroundDownload,
   } = useStore();
   const navigate = useNavigate();
-  const file = data.files.find((f) => f.id === id && !f.deleted);
+  const file = (data?.files || []).find((f) => f.id === id && !f.deleted);
+
   const [closing, setClosing] = useState(null);
   const [conflict, setConflict] = useState(false);
   const [history, setHistory] = useState(false);
   const [annotationDrafts, setAnnotationDrafts] = useState({});
 
+  // Single unified right-hand inspector state coordinated with Store.assistant (⌘J / Escape / mobile nav)
+  const [formatOpen, setFormatOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+
+  // Child studio API handles for Format Inspector bindings
+  const [noteApi, setNoteApi] = useState(null);
+  const [mdApi, setMdApi] = useState(null);
+  const [jsonApi, setJsonApi] = useState(null);
+  const [textApi, setTextApi] = useState(null);
+  const [pdfApi, setPdfApi] = useState(null);
+  const [imageApi, setImageApi] = useState(null);
+
+  const inspectorOpen = formatOpen;
+  const assistantOpen = Boolean(assistant);
+
+  const openInspector = useCallback(() => {
+    setFormatOpen(true);
+  }, []);
+
+  const closeInspector = useCallback(() => {
+    setFormatOpen(false);
+  }, []);
+
+  const toggleAssistant = useCallback(() => {
+    if (assistant) {
+      setAssistant(null);
+    } else if (file) {
+      bringDocumentsToAssistant([file.id], "max");
+    } else {
+      setAssistant("max");
+    }
+  }, [assistant, file, bringDocumentsToAssistant, setAssistant]);
+
   useEffect(() => {
-    if (file)
+    if (file) {
       setOpenDocs((prev) =>
         prev.includes(file.id) ? prev : [...prev, file.id],
       );
+    }
   }, [file, setOpenDocs]);
 
   useEffect(() => {
-    if (!file) return;
+    if (typeof window === "undefined") return undefined;
+    const onInspectorSync = () => setFormatOpen(false);
+    const onEscape = (e) => {
+      if (e.key === "Escape") {
+        setFormatOpen(false);
+        setExportMenuOpen(false);
+        setMoreMenuOpen(false);
+      }
+    };
+    const onDocClick = () => {
+      setExportMenuOpen(false);
+      setMoreMenuOpen(false);
+    };
+    window.addEventListener("pw:editor-inspector-sync", onInspectorSync);
+    window.addEventListener("keydown", onEscape);
+    window.addEventListener("click", onDocClick);
+    return () => {
+      window.removeEventListener("pw:editor-inspector-sync", onInspectorSync);
+      window.removeEventListener("keydown", onEscape);
+      window.removeEventListener("click", onDocClick);
+    };
+  }, []);
+
+  const save = useCallback(
+    (doc = file) => {
+      if (!doc) return;
+      const content = drafts[doc.id] ?? doc.content;
+      const annotations = annotationDrafts[doc.id] ?? doc.annotations ?? {};
+      update(
+        "files",
+        doc.id,
+        {
+          content,
+          annotations,
+          modified: TODAY,
+          lastOpenedAt: new Date().toISOString(),
+          versions: [
+            ...(doc.versions || []).slice(-9),
+            {
+              content: doc.content,
+              annotations: doc.annotations,
+              time: new Date().toLocaleString(),
+            },
+          ],
+        },
+        serverConnected &&
+          data.settings?.syncEnabled &&
+          !data.settings?.offline &&
+          data.settings?.mode === "Automatic"
+          ? "Document saved to Neon workspace"
+          : "Document saved on this device",
+        "/workspace/editor/" + doc.id,
+      );
+      setDrafts((prev) => {
+        const next = { ...prev };
+        delete next[doc.id];
+        return next;
+      });
+      setAnnotationDrafts((prev) => {
+        const next = { ...prev };
+        delete next[doc.id];
+        return next;
+      });
+    },
+    [
+      file,
+      drafts,
+      annotationDrafts,
+      update,
+      serverConnected,
+      data.settings,
+      setDrafts,
+    ],
+  );
+
+  useEffect(() => {
+    if (!file || typeof window === "undefined") return undefined;
     function onKeyDown(e) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
@@ -3212,30 +3694,44 @@ export default function Editors({ fullscreen = false }) {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, [file, drafts, annotationDrafts, save, notify]);
 
-  if (!file)
+  if (!file) {
     return (
       <Empty
         title="This document isn’t available."
         text="It may have been removed or was only available in a previous session."
       >
         <Button onClick={() => navigate("/workspace/app-drive")}>
-          Back to App Drive
+          Back to Library
         </Button>
       </Empty>
     );
+  }
 
   if (file.type === "drive-link") {
     return (
       <Empty title={file.name} text="This file is linked from Google Drive.">
-        <a className="pw-btn" href={`https://drive.google.com/open?id=${encodeURIComponent(file.annotations?.driveFileId || "")}`} target="_blank" rel="noreferrer">
+        <a
+          className="pw-btn"
+          href={`https://drive.google.com/open?id=${encodeURIComponent(
+            file.annotations?.driveFileId || "",
+          )}`}
+          target="_blank"
+          rel="noreferrer"
+        >
           Open in Google Drive
         </a>
-        <Button onClick={() => {
-          const folder = file.folder ? `?${new URLSearchParams({ folder: file.folder })}` : "";
-          navigate(`/workspace/app-drive${folder}`);
-        }}>Back to App Drive</Button>
+        <Button
+          onClick={() => {
+            const folder = file.folder
+              ? `?${new URLSearchParams({ folder: file.folder })}`
+              : "";
+            navigate(`/workspace/app-drive${folder}`);
+          }}
+        >
+          Back to Library
+        </Button>
       </Empty>
     );
   }
@@ -3252,46 +3748,6 @@ export default function Editors({ fullscreen = false }) {
 
   function changeAnnotations(nextAnnot) {
     setAnnotationDrafts((prev) => ({ ...prev, [id]: nextAnnot }));
-  }
-
-  function save(doc = file) {
-    const content = drafts[doc.id] ?? doc.content;
-    const annotations = annotationDrafts[doc.id] ?? doc.annotations ?? {};
-    update(
-      "files",
-      doc.id,
-      {
-        content,
-        annotations,
-        modified: TODAY,
-        lastOpenedAt: new Date().toISOString(),
-        versions: [
-          ...(doc.versions || []).slice(-9),
-          {
-            content: doc.content,
-            annotations: doc.annotations,
-            time: new Date().toLocaleString(),
-          },
-        ],
-      },
-      serverConnected &&
-        data.settings.syncEnabled &&
-        !data.settings.offline &&
-        data.settings.mode === "Automatic"
-        ? "Document saved to Neon workspace"
-        : "Document saved on this device",
-      "/workspace/editor/" + doc.id,
-    );
-    setDrafts((prev) => {
-      const next = { ...prev };
-      delete next[doc.id];
-      return next;
-    });
-    setAnnotationDrafts((prev) => {
-      const next = { ...prev };
-      delete next[doc.id];
-      return next;
-    });
   }
 
   function closeDoc(docId, discard = false) {
@@ -3315,57 +3771,125 @@ export default function Editors({ fullscreen = false }) {
       delete n[docId];
       return n;
     });
-    if (id === docId)
+    if (id === docId) {
       navigate(
-        next.length
-          ? "/workspace/editor/" + next.at(-1)
-          : "/workspace/all-documents",
+        next.length ? "/workspace/editor/" + next.at(-1) : "/workspace/app-drive",
       );
+    }
     setClosing(null);
   }
 
-  function exportFile() {
-    if (file.type === "docx" || file.type === "note")
-      download(
-        file.name + ".html",
-        `<!doctype html><meta charset="utf-8"><title>${file.name.replace(/[<>]/g, "")}</title>${value}`,
-        "text/html",
+  function handleExport(format) {
+    if (format === "print") {
+      if (typeof window !== "undefined") window.print();
+      return;
+    }
+    const baseName = String(file.name || "document").replace(/\.[^.]+$/, "");
+    if (
+      format === "docx" ||
+      (file.type === "docx" && !format)
+    ) {
+      if (format === "docx") {
+        const html =
+          file.type === "md" ? markdownToHtml(String(value || "")) : String(value || "");
+        const buf = exportDocxBuffer({
+          html,
+          title: file.name,
+          pageSetup: activeAnnotations,
+        });
+        triggerBinaryDownload(
+          `${baseName}.docx`,
+          buf,
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        );
+        notify("Exported DOCX downloaded");
+        return;
+      }
+      const htmlDoc = exportHtmlDocument({
+        html: String(value || ""),
+        title: file.name,
+        pageSetup: activeAnnotations,
+      });
+      download(`${baseName}.html`, htmlDoc, "text/html");
+      notify("Exported HTML downloaded");
+      return;
+    }
+
+    if (format === "xlsx") {
+      const buf = exportXlsxBuffer(value, evaluateFormula);
+      triggerBinaryDownload(
+        `${baseName}.xlsx`,
+        buf,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       );
-    else if (file.type === "xlsx") {
-      const rows = parseRows(value, false);
-      download(
-        file.name + ".csv",
-        rows
-          .map((r) =>
-            r
-              .map((v) => '"' + String(evaluateFormula(v, rows)).replaceAll('"', '""') + '"')
-              .join(","),
-          )
-          .join("\n"),
-        "text/csv",
+      notify("Exported XLSX downloaded");
+      return;
+    }
+
+    if (
+      format === "csv" ||
+      ((file.type === "xlsx" || file.type === "csv") && !format)
+    ) {
+      const wb = parseWorkbook(value, file.type === "csv");
+      const rows = wb.sheets[wb.activeSheet] || Object.values(wb.sheets)[0] || [];
+      const evaluated = rows.map((r) =>
+        r.map((cell) => String(evaluateFormula(cell, rows) ?? "")),
       );
-    } else if (file.type === "image" || file.type === "pdf" || file.type === "video") {
-      if (file.url) {
+      download(`${baseName}.csv`, serializeCsv(evaluated), "text/csv");
+      notify("Exported CSV downloaded");
+      return;
+    }
+
+    if (format === "html" || (file.type === "note" && !format)) {
+      const htmlBody =
+        file.type === "md" ? markdownToHtml(String(value || "")) : String(value || "");
+      const htmlDoc = exportHtmlDocument({
+        html: htmlBody,
+        title: file.name,
+        pageSetup: activeAnnotations,
+      });
+      download(`${baseName}.html`, htmlDoc, "text/html");
+      notify("Exported HTML downloaded");
+      return;
+    }
+
+    if (file.type === "image" || file.type === "pdf" || file.type === "video") {
+      if (format === "annotations") {
+        download(
+          `${baseName}-annotations.json`,
+          JSON.stringify(activeAnnotations, null, 2),
+          "application/json",
+        );
+        notify("Annotations exported");
+        return;
+      }
+      if (file.url && typeof document !== "undefined") {
         const a = document.createElement("a");
         a.href = file.url;
         a.download = file.originalName || file.name;
         a.click();
-      } else if (file.storageKey && serverConnected) {
+      } else if (file.storageKey && serverConnected && typeof window !== "undefined") {
         window.open(`/api/v1/files/${file.id}/download`, "_blank");
-      } else
+      } else {
         download(
-          file.name + "-annotations.json",
+          `${baseName}-annotations.json`,
           JSON.stringify(activeAnnotations, null, 2),
           "application/json",
         );
-    } else download(file.name + "." + file.type, value);
+      }
+      notify("Exported copy downloaded");
+      return;
+    }
+
+    download(`${baseName}.${file.type || "txt"}`, String(value ?? ""));
     notify("Exported copy downloaded");
   }
 
   const isVideo = file.type === "video";
-  const isDocsStudio = file.type === "docx" || file.type === "xlsx";
+  const isDocsStudio =
+    file.type === "docx" || file.type === "xlsx" || file.type === "csv";
   const syncLabel =
-    serverConnected && !data.settings.offline
+    serverConnected && !data.settings?.offline
       ? "Saved to Neon"
       : "Saved on this device";
 
@@ -3392,7 +3916,9 @@ export default function Editors({ fullscreen = false }) {
       (d) => ({ ...d, files: [...d.files, copy] }),
       "/workspace/editor/" + copy.id,
     );
-    navigate((fullscreen ? "/workspace/fullscreen/" : "/workspace/editor/") + copy.id);
+    navigate(
+      (fullscreen ? "/workspace/fullscreen/" : "/workspace/editor/") + copy.id,
+    );
   }
 
   function handleBack() {
@@ -3400,32 +3926,66 @@ export default function Editors({ fullscreen = false }) {
     else navigate("/workspace/app-drive");
   }
 
-  const fileActions = (
-    <>
-        <Button kind="text" onClick={() => setHistory(true)}>
-          Version history ({file.versions?.length || 0})
-        </Button>
-        <Button kind="text" onClick={() => setConflict(true)}>
-          Compare versions
-        </Button>
-        <Button
-          kind="text"
-          className={isVideo ? "" : "pw-mobile-only"}
-          icon={Download}
-          onClick={exportFile}
-        >
-          Export copy
-        </Button>
-        <Button kind="text" icon={Copy} onClick={handleDuplicate}>
-          Save a copy
-        </Button>
-    </>
-  );
+  function handleRename(nextName) {
+    update("files", file.id, { name: nextName }, "Document renamed");
+  }
+
+  function handleToggleFavorite() {
+    update(
+      "files",
+      file.id,
+      { favorite: !file.favorite },
+      file.favorite ? "Favorite removed" : "Document favorited",
+    );
+  }
+
+  function handleTrash() {
+    update("files", file.id, { deleted: true }, "Moved to Trash");
+    navigate("/workspace/app-drive");
+  }
+
+  const delegatedProps = {
+    file,
+    value,
+    onChange: change,
+    annotations: activeAnnotations,
+    onAnnotate: changeAnnotations,
+    csv: file.type === "csv",
+    parseWorkbook,
+    evaluateFormula,
+    dirty,
+    syncLabel,
+    fullscreen,
+    onToggleFullscreen: toggleFullscreen,
+    onBack: handleBack,
+    onSave: () => save(),
+    onRename: handleRename,
+    onToggleFavorite: handleToggleFavorite,
+    onOpenHistory: () => setHistory(true),
+    onOpenCompare: () => setConflict(true),
+    onExport: handleExport,
+    onDuplicate: handleDuplicate,
+    onTrash: handleTrash,
+    inspectorOpen,
+    assistantOpen,
+    onOpenInspector: openInspector,
+    onCloseInspector: closeInspector,
+    onToggleAssistant: toggleAssistant,
+    onAskMax: toggleAssistant,
+  };
 
   return (
-    <div className={`pw-editor${isVideo ? " pw-editor-video" : ""}${isDocsStudio ? " pw-editor-studio" : ""}${fullscreen ? " focus" : ""}`}>
+    <div
+      className={`pw-studio-shell${isVideo ? " pw-editor-video" : ""}${
+        isDocsStudio ? " pw-editor-studio" : ""
+      }${fullscreen ? " is-fullscreen focus" : ""}`}
+    >
       {!fullscreen && openDocs.length > 1 && (
-        <div className="pw-doc-tabs" role="group" aria-label="Open documents">
+        <div
+          className="pw-studio-tabs pw-doc-tabs"
+          role="group"
+          aria-label="Open documents"
+        >
           {openDocs.map((docId) => {
             const doc = data.files.find((f) => f.id === docId);
             if (!doc) return null;
@@ -3433,7 +3993,10 @@ export default function Editors({ fullscreen = false }) {
               (drafts[docId] !== undefined && drafts[docId] !== doc.content) ||
               annotationDrafts[docId] !== undefined;
             return (
-              <div className={docId === id ? "active" : ""} key={docId}>
+              <div
+                className={`pw-studio-tab ${docId === id ? "active" : ""}`}
+                key={docId}
+              >
                 <button
                   type="button"
                   className="pw-doc-tab-open"
@@ -3442,82 +4005,60 @@ export default function Editors({ fullscreen = false }) {
                   onClick={() => navigate("/workspace/editor/" + docId)}
                 >
                   <span className="pw-doc-tab-name">{doc.name}</span>
-                  <small>{doc.type.toUpperCase()}</small>
-                  {isDirty && <span className="pw-doc-tab-dirty" role="img" aria-label="Unsaved changes" />}
+                  <small>{String(doc.type || "note").toUpperCase()}</small>
+                  {isDirty && (
+                    <span
+                      className="pw-doc-tab-dirty"
+                      role="img"
+                      aria-label="Unsaved changes"
+                    />
+                  )}
                 </button>
                 <IconButton
                   type="button"
-                  className="pw-doc-tab-close"
+                  className="pw-studio-tab-close pw-doc-tab-close"
                   label={`Close ${doc.name}`}
                   onClick={() => closeDoc(docId)}
                 >
-                  <X size={14} />
+                  <X size={13} />
                 </IconButton>
               </div>
             );
           })}
         </div>
       )}
+
       {!isDocsStudio && (
-        <div className="pw-editor-heading">
-          <div className="pw-row-wrap">
-            <IconButton label="Back to App Drive" onClick={handleBack}>
-              <ArrowLeft size={19} />
+        <header className="pw-studio-topbar">
+          <div className="pw-studio-topbar-left">
+            <IconButton label="Back to Library" onClick={handleBack}>
+              <ArrowLeft size={17} />
             </IconButton>
-            <div>
-              <h1 title={isVideo ? file.name : undefined}>{file.name}</h1>
-              <p>
-                {isVideo ? "Video" : `${file.type.toUpperCase()} · ${file.source}`} ·{" "}
-                {dirty ? "Unsaved changes" : syncLabel}
-                {data.settings.offline ? " · Offline draft" : ""}
-              </p>
-            </div>
+            <span className="pw-studio-format-badge">
+              {String(file.type || "note").toUpperCase()}
+            </span>
+            <StudioTitleInput
+              key={`${file.id}:${file.name}`}
+              name={file.name}
+              onRename={handleRename}
+            />
+            <IconButton
+              label={file.favorite ? "Remove favorite" : "Favorite document"}
+              className={file.favorite ? "pw-star-active" : ""}
+              onClick={handleToggleFavorite}
+            >
+              <Star size={15} fill={file.favorite ? "currentColor" : "none"} />
+            </IconButton>
+            <span className="pw-studio-save-pill" title={syncLabel}>
+              <span
+                className={`pw-studio-save-dot${dirty ? " dirty" : ""}`}
+                aria-hidden="true"
+              />
+              <span>{dirty ? "Unsaved" : syncLabel}</span>
+            </span>
           </div>
-          <div className="pw-row-wrap pw-editor-head-actions">
-            {isVideo ? (
-              <>
-                <IconButton
-                  label={fullscreen ? "Exit full screen" : "Maximize full screen"}
-                  onClick={toggleFullscreen}
-                >
-                  {fullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
-                </IconButton>
-                <details className="pw-video-file-options">
-                  <summary className="pw-btn"><SlidersHorizontal size={16} aria-hidden="true" /> File options</summary>
-                  <div className="pw-video-file-menu">
-                    <Button kind="text" icon={fullscreen ? Minimize2 : Maximize2} onClick={toggleFullscreen}>
-                      {fullscreen ? "Exit full screen" : "Maximize full screen"}
-                    </Button>
-                    <Button kind="text" icon={Sparkles} onClick={() => bringDocumentsToAssistant([file.id], "max")}>
-                      Ask Max
-                    </Button>
-                    {fileActions}
-                  </div>
-                </details>
-              </>
-            ) : (
-              <>
-                <IconButton
-                  label={fullscreen ? "Exit full screen" : "Maximize full screen"}
-                  onClick={toggleFullscreen}
-                >
-                  {fullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
-                </IconButton>
-                <Button
-                  icon={Sparkles}
-                  onClick={() => bringDocumentsToAssistant([file.id], "max")}
-                >
-                  Max
-                </Button>
-                <Button
-                  className="pw-desktop-only"
-                  icon={Download}
-                  onClick={exportFile}
-                >
-                  Export copy
-                </Button>
-              </>
-            )}
+
+          <div className="pw-studio-topbar-right">
             <Button
               kind="primary"
               icon={Save}
@@ -3526,131 +4067,361 @@ export default function Editors({ fullscreen = false }) {
             >
               Save
             </Button>
+
+            <div className="pw-studio-more-wrap">
+              <Button
+                icon={Download}
+                aria-expanded={exportMenuOpen}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setExportMenuOpen((v) => !v);
+                  setMoreMenuOpen(false);
+                }}
+              >
+                Export
+              </Button>
+              {exportMenuOpen && (
+                <div
+                  className="pw-studio-menu-pop"
+                  role="menu"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {(file.type === "note" || file.type === "md") && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="pw-studio-menu-item"
+                        onClick={() => {
+                          setExportMenuOpen(false);
+                          handleExport("html");
+                        }}
+                      >
+                        Export HTML (.html)
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="pw-studio-menu-item"
+                        onClick={() => {
+                          setExportMenuOpen(false);
+                          handleExport("docx");
+                        }}
+                      >
+                        Export DOCX (.docx)
+                      </button>
+                      {file.type === "md" && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="pw-studio-menu-item"
+                          onClick={() => {
+                            setExportMenuOpen(false);
+                            handleExport("md");
+                          }}
+                        >
+                          Export Markdown (.md)
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {!["note", "md"].includes(file.type) && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="pw-studio-menu-item"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        handleExport();
+                      }}
+                    >
+                      Download .{file.type}
+                    </button>
+                  )}
+                  {(file.type === "pdf" || file.type === "image") && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="pw-studio-menu-item"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        handleExport("annotations");
+                      }}
+                    >
+                      Export annotations (.json)
+                    </button>
+                  )}
+                  <hr className="pw-gdoc-menu-div" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pw-studio-menu-item"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleExport("print");
+                    }}
+                  >
+                    <span className="pw-gdoc-menu-item-left">
+                      <Printer size={14} aria-hidden="true" />
+                      <span>Print / PDF</span>
+                    </span>
+                    <kbd>⌘P</kbd>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="pw-studio-more-wrap">
+              <IconButton
+                label="More document options"
+                aria-expanded={moreMenuOpen}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMoreMenuOpen((v) => !v);
+                  setExportMenuOpen(false);
+                }}
+              >
+                <MoreHorizontal size={17} />
+              </IconButton>
+              {moreMenuOpen && (
+                <div
+                  className="pw-studio-menu-pop"
+                  role="menu"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pw-studio-menu-item"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setHistory(true);
+                    }}
+                  >
+                    <span className="pw-gdoc-menu-item-left">
+                      <Clock size={14} aria-hidden="true" />
+                      <span>
+                        Version history ({file.versions?.length || 0})
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pw-studio-menu-item"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setConflict(true);
+                    }}
+                  >
+                    <span className="pw-gdoc-menu-item-left">
+                      <SlidersHorizontal size={14} aria-hidden="true" />
+                      <span>Compare versions</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pw-studio-menu-item"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      handleDuplicate();
+                    }}
+                  >
+                    <span className="pw-gdoc-menu-item-left">
+                      <Copy size={14} aria-hidden="true" />
+                      <span>Duplicate</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pw-studio-menu-item"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      toggleFullscreen();
+                    }}
+                  >
+                    <span className="pw-gdoc-menu-item-left">
+                      {fullscreen ? (
+                        <Minimize2 size={14} aria-hidden="true" />
+                      ) : (
+                        <Maximize2 size={14} aria-hidden="true" />
+                      )}
+                      <span>{fullscreen ? "Exit Fullscreen" : "Fullscreen"}</span>
+                    </span>
+                  </button>
+                  <hr className="pw-gdoc-menu-div" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pw-studio-menu-item danger"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      handleTrash();
+                    }}
+                  >
+                    <span className="pw-gdoc-menu-item-left">
+                      <Trash2 size={14} aria-hidden="true" />
+                      <span>Move to Trash</span>
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div
+              className="pw-studio-inspector-tabs"
+              role="group"
+              aria-label="Inspector and Folio AI controls"
+            >
+              <button
+                type="button"
+                className={`pw-studio-inspector-tab ${
+                  inspectorOpen ? "active" : ""
+                }`}
+                onClick={() =>
+                  inspectorOpen ? closeInspector() : openInspector()
+                }
+              >
+                Format
+              </button>
+              <button
+                type="button"
+                className={`pw-studio-inspector-tab ${
+                  assistantOpen ? "active" : ""
+                }`}
+                onClick={toggleAssistant}
+              >
+                <Sparkles size={13} />
+                <span>Folio AI</span>
+                <kbd className="pw-kbd">⌘J</kbd>
+              </button>
+            </div>
           </div>
+        </header>
+      )}
+
+      {file.type === "docx" ? (
+        <DocxDocsEditor key={id} {...delegatedProps} />
+      ) : file.type === "xlsx" || file.type === "csv" ? (
+        <XlsxSheetsEditor key={id} {...delegatedProps} />
+      ) : (
+        <div className="pw-studio-workspace">
+          <div className="pw-studio-canvas">
+            {file.type === "note" ? (
+              <NoteStudio
+                key={id}
+                value={value}
+                onChange={change}
+                onReadyApi={setNoteApi}
+              />
+            ) : file.type === "md" ? (
+              <MarkdownStudio
+                key={id}
+                value={value}
+                onChange={change}
+                onReadyApi={setMdApi}
+              />
+            ) : file.type === "json" ? (
+              <JsonStudio
+                key={id}
+                value={value}
+                onChange={change}
+                onReadyApi={setJsonApi}
+              />
+            ) : ["txt", "srt", "vtt", "sub", "ass", "ssa"].includes(file.type) ? (
+              <PlainTextStudio
+                key={id}
+                fileType={file.type}
+                value={value}
+                onChange={change}
+                onReadyApi={setTextApi}
+              />
+            ) : file.type === "pdf" ? (
+              <PDFStudio
+                key={id}
+                file={file}
+                annotations={activeAnnotations}
+                onAnnotate={changeAnnotations}
+                serverConnected={serverConnected}
+                onReadyApi={setPdfApi}
+              />
+            ) : file.type === "video" ? (
+              <VideoPlayer
+                key={id}
+                file={file}
+                annotations={activeAnnotations}
+                onAnnotate={changeAnnotations}
+                serverConnected={serverConnected}
+                offline={data.settings?.offline}
+                driveConnected={
+                  file.annotations?.driveAccountKey
+                    ? Boolean(data.connections?.[file.annotations.driveAccountKey])
+                    : Boolean(data.connections?.drive)
+                }
+                notify={notify}
+                siblingFiles={(data.files || []).filter(
+                  (f) => !f.deleted && f.folder === file.folder && f.id !== file.id,
+                )}
+                backgroundDownloads={backgroundDownloads}
+                startBackgroundFileDownload={startBackgroundFileDownload}
+                cancelBackgroundDownload={cancelBackgroundDownload}
+                onSubtitleSaved={(subId, text) =>
+                  update("files", subId, { content: text }, "")
+                }
+                onNavigateVideo={(targetId) =>
+                  navigate(`/workspace/editor/${targetId}`)
+                }
+              />
+            ) : (
+              <ImageStudio
+                key={id}
+                file={file}
+                annotations={activeAnnotations}
+                onAnnotate={changeAnnotations}
+                serverConnected={serverConnected}
+                onReadyApi={setImageApi}
+              />
+            )}
+          </div>
+
+          {inspectorOpen && (
+            <>
+              <div
+                className="pw-studio-inspector-backdrop"
+                onClick={closeInspector}
+                aria-hidden="true"
+              />
+              <aside
+                className="pw-studio-inspector"
+                aria-label="Studio Inspector"
+              >
+                <div className="pw-studio-inspector-head">
+                  <strong style={{ fontSize: "13px", fontWeight: 600 }}>Format</strong>
+                  <IconButton label="Close inspector" onClick={closeInspector}>
+                    <X size={16} />
+                  </IconButton>
+                </div>
+                <div className="pw-studio-inspector-body">
+                  <FormatInspectorBody
+                    file={file}
+                    value={value}
+                    annotations={activeAnnotations}
+                    noteApi={noteApi}
+                    mdApi={mdApi}
+                    jsonApi={jsonApi}
+                    textApi={textApi}
+                    pdfApi={pdfApi}
+                    imageApi={imageApi}
+                  />
+                </div>
+              </aside>
+            </>
+          )}
         </div>
       )}
-      {!isVideo && !isDocsStudio && <div className="pw-editor-secondary">{fileActions}</div>}
-      {file.type === "note" ? (
-        <RichCanvas
-          key={id}
-          file={file}
-          value={value}
-          onChange={change}
-          annotations={activeAnnotations}
-          onAnnotate={changeAnnotations}
-        />
-      ) : file.type === "docx" ? (
-        <DocxDocsEditor
-          key={id}
-          file={file}
-          value={value}
-          onChange={change}
-          annotations={activeAnnotations}
-          onAnnotate={changeAnnotations}
-          dirty={dirty}
-          syncLabel={syncLabel}
-          fullscreen={fullscreen}
-          onToggleFullscreen={toggleFullscreen}
-          onBack={handleBack}
-          onSave={() => save()}
-          onRename={(nextName) => update("files", file.id, { name: nextName }, "Document renamed")}
-          onToggleFavorite={() =>
-            update(
-              "files",
-              file.id,
-              { favorite: !file.favorite },
-              file.favorite ? "Favorite removed" : "Document favorited",
-            )
-          }
-          onOpenHistory={() => setHistory(true)}
-          onOpenCompare={() => setConflict(true)}
-          onExport={exportFile}
-          onDuplicate={handleDuplicate}
-          onTrash={() => {
-            update("files", file.id, { deleted: true }, "Moved to Trash");
-            navigate("/workspace/all-documents");
-          }}
-          onAskMax={() => bringDocumentsToAssistant([file.id], "max")}
-        />
-      ) : file.type === "xlsx" ? (
-        <XlsxSheetsEditor
-          key={id}
-          file={file}
-          value={value}
-          onChange={change}
-          parseWorkbook={parseWorkbook}
-          evaluateFormula={evaluateFormula}
-          dirty={dirty}
-          syncLabel={syncLabel}
-          fullscreen={fullscreen}
-          onToggleFullscreen={toggleFullscreen}
-          onBack={handleBack}
-          onSave={() => save()}
-          onRename={(nextName) => update("files", file.id, { name: nextName }, "Workbook renamed")}
-          onToggleFavorite={() =>
-            update(
-              "files",
-              file.id,
-              { favorite: !file.favorite },
-              file.favorite ? "Favorite removed" : "Workbook favorited",
-            )
-          }
-          onOpenHistory={() => setHistory(true)}
-          onOpenCompare={() => setConflict(true)}
-          onExport={exportFile}
-          onDuplicate={handleDuplicate}
-          onTrash={() => {
-            update("files", file.id, { deleted: true }, "Moved to Trash");
-            navigate("/workspace/all-documents");
-          }}
-          onAskMax={() => bringDocumentsToAssistant([file.id], "max")}
-        />
-      ) : file.type === "csv" ? (
-        <SpreadsheetEditor key={id} value={value} onChange={change} csv />
-      ) : ["txt", "srt", "vtt", "sub", "ass", "ssa"].includes(file.type) ? (
-        <PlainTextEditor key={id} value={value} onChange={change} />
-      ) : file.type === "md" ? (
-        <MarkdownEditor key={id} value={value} onChange={change} />
-      ) : file.type === "json" ? (
-        <JsonEditor key={id} value={value} onChange={change} />
-      ) : file.type === "pdf" ? (
-        <PDFEditor
-          key={id}
-          file={file}
-          annotations={activeAnnotations}
-          onAnnotate={changeAnnotations}
-          serverConnected={serverConnected}
-        />
-      ) : file.type === "video" ? (
-        <VideoPlayer
-          key={id}
-          file={file}
-          annotations={activeAnnotations}
-          onAnnotate={changeAnnotations}
-          serverConnected={serverConnected}
-          offline={data.settings.offline}
-          driveConnected={file.annotations?.driveAccountKey
-            ? Boolean(data.connections?.[file.annotations.driveAccountKey])
-            : Boolean(data.connections?.drive)}
-          notify={notify}
-          siblingFiles={data.files.filter(
-            (f) => !f.deleted && f.folder === file.folder && f.id !== file.id,
-          )}
-          backgroundDownloads={backgroundDownloads}
-          startBackgroundFileDownload={startBackgroundFileDownload}
-          cancelBackgroundDownload={cancelBackgroundDownload}
-          onSubtitleSaved={(subId, text) => update("files", subId, { content: text }, "")}
-          onNavigateVideo={(targetId) => navigate(`/workspace/editor/${targetId}`)}
-        />
-      ) : (
-        <ImageEditor
-          key={id}
-          file={file}
-          annotations={activeAnnotations}
-          onAnnotate={changeAnnotations}
-          serverConnected={serverConnected}
-        />
-      )}
+
       {closing && (
         <Modal title="Keep your changes?" onClose={() => setClosing(null)}>
           <p>
@@ -3659,9 +4430,7 @@ export default function Editors({ fullscreen = false }) {
           </p>
           <div className="pw-form-actions">
             <Button onClick={() => setClosing(null)}>Cancel</Button>
-            <Button onClick={() => closeDoc(closing, true)}>
-              Discard draft
-            </Button>
+            <Button onClick={() => closeDoc(closing, true)}>Discard draft</Button>
             <Button
               kind="primary"
               onClick={() => {
@@ -3674,6 +4443,7 @@ export default function Editors({ fullscreen = false }) {
           </div>
         </Modal>
       )}
+
       {conflict && (
         <Modal
           title="Compare versions"
@@ -3686,11 +4456,11 @@ export default function Editors({ fullscreen = false }) {
           <div className="pw-conflict-grid">
             <section>
               <h3>Saved version</h3>
-              <pre>{file.content.slice(0, 1500)}</pre>
+              <pre>{String(file.content || "").slice(0, 1500)}</pre>
             </section>
             <section>
               <h3>Current draft</h3>
-              <pre>{value.slice(0, 1500)}</pre>
+              <pre>{String(value || "").slice(0, 1500)}</pre>
             </section>
           </div>
           <div className="pw-form-actions">
@@ -3742,6 +4512,7 @@ export default function Editors({ fullscreen = false }) {
           </div>
         </Modal>
       )}
+
       {history && (
         <Modal title="Version history" onClose={() => setHistory(false)}>
           {file.versions?.length ? (

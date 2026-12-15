@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { motion } from "motion/react";
 import {
   X,
   Plus,
@@ -32,12 +33,15 @@ import {
   Paperclip,
   Circle,
   ChevronDown,
+  Sparkles,
 } from "lucide-react";
+import { SPRING_SNAPPY } from "../lib/motion";
 
 const icons = {
   Plan: CalendarDays,
   Goals: Target,
   Workspace: Folder,
+  Library: Folder,
   Lifestyle: Heart,
   Inbox: Mail,
   Calendar: CalendarDays,
@@ -69,11 +73,14 @@ const icons = {
   "Gmail Account 2": Mail,
   Unread: Circle,
   Attachments: Paperclip,
+  Assistant: Sparkles,
 };
+
 export function Icon({ name, ...props }) {
   const I = icons[name] || FileText;
-  return <I size={18} strokeWidth={1.7} {...props} />;
+  return <I size={17} strokeWidth={1.75} {...props} />;
 }
+
 export function Button({
   children,
   kind = "",
@@ -82,12 +89,13 @@ export function Button({
   ...props
 }) {
   return (
-    <button className={`pw-btn ${kind} ${className}`} {...props}>
-      {Glyph && <Glyph size={16} />}
+    <button className={`pw-btn ${kind} ${className}`.trim()} {...props}>
+      {Glyph && <Glyph size={15} strokeWidth={1.8} />}
       <span>{children}</span>
     </button>
   );
 }
+
 export function IconButton({ label, children, className = "", ...props }) {
   return (
     <button
@@ -100,9 +108,11 @@ export function IconButton({ label, children, className = "", ...props }) {
     </button>
   );
 }
+
 export function Badge({ children, tone = "" }) {
-  return <span className={`pw-badge ${tone}`}>{children}</span>;
+  return <span className={`pw-badge ${tone}`.trim()}>{children}</span>;
 }
+
 export function Field({ label, children, hint, ...props }) {
   return (
     <label className="pw-field">
@@ -112,6 +122,7 @@ export function Field({ label, children, hint, ...props }) {
     </label>
   );
 }
+
 export function Select({ label, options, ...props }) {
   return (
     <Field label={label}>
@@ -128,22 +139,37 @@ export function Select({ label, options, ...props }) {
     </Field>
   );
 }
+
 export function Segments({ items, value, onChange }) {
+  const groupId = useId();
   return (
     <div className="pw-segments" role="group" aria-label="View options">
-      {items.map((item) => (
-        <button
-          key={item}
-          className={value === item ? "active" : ""}
-          onClick={() => onChange(item)}
-          aria-pressed={value === item}
-        >
-          {item}
-        </button>
-      ))}
+      {items.map((item) => {
+        const active = value === item;
+        return (
+          <button
+            key={item}
+            type="button"
+            className={active ? "active" : ""}
+            onClick={() => onChange(item)}
+            aria-pressed={active}
+          >
+            {active && (
+              <motion.span
+                layoutId={`pw-seg-${groupId}`}
+                className="pw-segment-pill"
+                transition={SPRING_SNAPPY}
+                aria-hidden="true"
+              />
+            )}
+            <span>{item}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }
+
 export function PageTitle({ title, description, children }) {
   return (
     <header className="pw-page-title">
@@ -155,10 +181,11 @@ export function PageTitle({ title, description, children }) {
     </header>
   );
 }
+
 export function SearchField({ value, onChange, placeholder = "Search…" }) {
   return (
     <label className="pw-search">
-      <Search size={17} />
+      <Search size={15} strokeWidth={1.8} />
       <input
         aria-label={placeholder}
         value={value}
@@ -168,23 +195,20 @@ export function SearchField({ value, onChange, placeholder = "Search…" }) {
     </label>
   );
 }
+
 export function Empty({
-  title = "A little breathing room",
-  text = "Nothing here just yet.",
-  mascot,
-  mascotAlt = "Companion helper",
+  title = "Nothing here yet",
+  text = "Items you add will appear here.",
+  icon: CustomIcon,
   helperAction,
   children,
 }) {
+  const Glyph = CustomIcon || Circle;
   return (
     <div className="pw-empty">
-      {mascot ? (
-        <div className="pw-empty-mascot">
-          <Mascot path={mascot} alt={mascotAlt} />
-        </div>
-      ) : (
-        <Circle size={28} />
-      )}
+      <div className="pw-empty-icon" aria-hidden="true">
+        <Glyph size={18} strokeWidth={1.7} />
+      </div>
       <h3>{title}</h3>
       <p>{text}</p>
       {(children || helperAction) && (
@@ -204,9 +228,8 @@ export function Empty({
     </div>
   );
 }
-export function HelperCard({
-  dog = "max",
-  mascot,
+
+export function InlineBanner({
   title,
   text,
   actions = [],
@@ -222,26 +245,19 @@ export function HelperCard({
     }
   });
   if (quiet || dismissed) return null;
-  const mascotPath =
-    mascot || `${dog}/launchers/${dog}_launcher_ready_01.png`;
   return (
-    <aside className={`pw-helper-card dog-${dog}`} aria-label={`${dog === "badi" ? "Badi" : "Max"} helper`}>
-      <div className="pw-helper-art">
-        <Mascot
-          path={mascotPath}
-          alt={dog === "badi" ? "Badi helper" : "Max helper"}
-        />
-      </div>
-      <div className="pw-helper-body">
-        <strong>{title}</strong>
-        <p>{text}</p>
+    <aside className="pw-inline-banner" aria-label={title || "Suggestion"}>
+      <div className="pw-inline-banner-body">
+        {title && <strong>{title}</strong>}
+        {text && <p>{text}</p>}
         {actions.length > 0 && (
-          <div className="pw-helper-actions">
+          <div className="pw-inline-banner-actions">
             {actions.map((action, idx) => (
               <Button
                 key={action.label}
                 type="button"
-                kind={action.kind || (idx === 0 ? "primary" : "")}
+                kind={action.kind || (idx === 0 ? "primary" : "ghost")}
+                className="sm"
                 icon={action.icon}
                 onClick={action.onClick}
               >
@@ -253,23 +269,68 @@ export function HelperCard({
       </div>
       {dismissKey && (
         <IconButton
-          label="Hide helper tip"
-          className="pw-helper-close"
+          label="Dismiss"
           onClick={() => {
             setDismissed(true);
             try {
               sessionStorage.setItem(`pw-helper-hide-${dismissKey}`, "1");
             } catch {
-              // ignore storage failures
+              // Ignore storage failures
             }
           }}
         >
-          <X size={16} />
+          <X size={15} />
         </IconButton>
       )}
     </aside>
   );
 }
+
+/**
+ * Legacy alias for HelperCard — renders calm mascot-free InlineBanner.
+ */
+export function HelperCard({ title, text, actions, dismissKey, quiet }) {
+  return (
+    <InlineBanner
+      title={title}
+      text={text}
+      actions={actions}
+      dismissKey={dismissKey}
+      quiet={quiet}
+    />
+  );
+}
+
+export function Toolbar({ children, className = "", ...props }) {
+  return (
+    <div className={`pw-toolbar ${className}`.trim()} {...props}>
+      {children}
+    </div>
+  );
+}
+
+export function InspectorSection({ title, children, className = "" }) {
+  return (
+    <section className={`pw-inspector-section ${className}`.trim()}>
+      {title && <h4 className="pw-inspector-section-title">{title}</h4>}
+      {children}
+    </section>
+  );
+}
+
+export function ContextPill({ label, icon: Glyph, className = "" }) {
+  return (
+    <span className={`pw-context-pill ${className}`.trim()}>
+      {Glyph ? (
+        <Glyph size={13} strokeWidth={1.8} />
+      ) : (
+        <span className="pw-context-pill-dot" aria-hidden="true" />
+      )}
+      <span>{label}</span>
+    </span>
+  );
+}
+
 export function Modal({ title, children, onClose, wide = false }) {
   const ref = useRef(null);
   const closeRef = useRef(onClose);
@@ -302,13 +363,14 @@ export function Modal({ title, children, onClose, wide = false }) {
       <div className="pw-modal-head">
         <h2>{title}</h2>
         <IconButton label="Close dialog" onClick={onClose}>
-          <X size={20} />
+          <X size={18} />
         </IconButton>
       </div>
       <div className="pw-modal-body">{children}</div>
     </dialog>
   );
 }
+
 export function Confirm({ title, text, onConfirm, onClose, danger = false }) {
   return (
     <Modal title={title} onClose={onClose}>
@@ -328,6 +390,7 @@ export function Confirm({ title, text, onConfirm, onClose, danger = false }) {
     </Modal>
   );
 }
+
 export function Toggle({
   label,
   description,
@@ -351,74 +414,43 @@ export function Toggle({
     </label>
   );
 }
+
+export const Switch = Toggle;
+
 export function Progress({ value, label }) {
   return (
     <div className="pw-progress-wrap">
       {label && (
         <div className="pw-row-between">
           <span>{label}</span>
-          <span>{Math.round(value)}%</span>
+          <span className="pw-tabular">{Math.round(value)}%</span>
         </div>
       )}
       <progress max="100" value={value} aria-label={label || "Progress"} />
     </div>
   );
 }
-const MASCOT_URLS = import.meta.glob("../assets/**/*.{png,webp,gif}", {
-  eager: true,
-  query: "?url",
-  import: "default",
-});
 
-export function Mascot({ path, alt, className = "", reducedPath, style }) {
-  const [failedSrc, setFailedSrc] = useState("");
-  const primarySrc = MASCOT_URLS[`../assets/${path}`];
-  const fallbackKey = String(path || "").startsWith("badi/")
-    ? "../assets/badi/views/badi_view_front_01.png"
-    : String(path || "").startsWith("max/")
-      ? "../assets/max/views/max_view_front_01.png"
-      : "../assets/duo/duo_welcome_01.png";
-  const fallbackSrc = MASCOT_URLS[fallbackKey] || "";
-  const src = primarySrc && failedSrc !== primarySrc ? primarySrc : fallbackSrc;
-  const reducedSrc = reducedPath ? MASCOT_URLS[`../assets/${reducedPath}`] : "";
-
-  if (!src) {
-    return <span className="pw-missing">Missing original asset: {path}</span>;
-  }
-  return reducedSrc && src === primarySrc ? (
-    <picture>
-      <source media="(prefers-reduced-motion: reduce)" srcSet={reducedSrc} />
-      <img
-        src={src}
-        alt={alt}
-        className={`pw-mascot ${className}`.trim()}
-        style={style}
-        onError={() => setFailedSrc(src)}
-      />
-    </picture>
-  ) : (
-    <img
-      src={src}
-      alt={alt}
-      className={`pw-mascot ${className}`.trim()}
-      style={style}
-      onError={() => {
-        if (src !== fallbackSrc) setFailedSrc(src);
-      }}
-    />
-  );
+/**
+ * Mascot artwork is retired per DESIGN.md.
+ * Kept as a safe no-op export until all legacy call sites are cleaned up in Phases 2–4.
+ */
+export function Mascot() {
+  return null;
 }
+
 export function Disclosure({ title, children, open = false }) {
   return (
     <details className="pw-disclosure" open={open || undefined}>
       <summary>
         {title}
-        <ChevronDown size={16} />
+        <ChevronDown size={15} />
       </summary>
       <div>{children}</div>
     </details>
   );
 }
+
 export function InlineAdd({ placeholder, onAdd }) {
   const [value, setValue] = useState("");
   const add = () => {
@@ -429,7 +461,7 @@ export function InlineAdd({ placeholder, onAdd }) {
   };
   return (
     <div className="pw-inline-add">
-      <Plus size={18} />
+      <Plus size={16} />
       <input
         aria-label={placeholder}
         placeholder={placeholder}
@@ -443,11 +475,12 @@ export function InlineAdd({ placeholder, onAdd }) {
         }}
       />
       <IconButton label="Add" type="button" onClick={add}>
-        <ArrowRight size={18} />
+        <ArrowRight size={16} />
       </IconButton>
     </div>
   );
 }
+
 // eslint-disable-next-line react-refresh/only-export-components
 export function download(name, content, mime = "text/plain") {
   const url = URL.createObjectURL(new Blob([content], { type: mime }));

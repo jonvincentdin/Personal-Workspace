@@ -1,66 +1,106 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EditorContent, Extension, Node, useEditor } from "@tiptap/react";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import StarterKit from "@tiptap/starter-kit";
+import { TextStyle } from "@tiptap/extension-text-style/text-style";
+import Color from "@tiptap/extension-text-style/color";
+import FontFamily from "@tiptap/extension-text-style/font-family";
+import FontSize from "@tiptap/extension-text-style/font-size";
+import LineHeight from "@tiptap/extension-text-style/line-height";
+import TextAlign from "@tiptap/extension-text-align";
+import Highlight from "@tiptap/extension-highlight";
+import Image from "@tiptap/extension-image";
 import {
+  Table as TiptapTable,
+  TableCell,
+  TableHeader,
+  TableRow,
+} from "@tiptap/extension-table";
+import { TaskItem, TaskList } from "@tiptap/extension-list";
+import { Placeholder } from "@tiptap/extensions/placeholder";
+import { CharacterCount } from "@tiptap/extensions/character-count";
+import Typography from "@tiptap/extension-typography";
+import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
   ArrowLeft,
   Bold,
-  Italic,
-  Underline,
-  Strikethrough,
-  List,
-  ListOrdered,
   CheckSquare,
-  AlignLeft,
-  AlignCenter,
-  AlignRight,
-  IndentIncrease,
-  IndentDecrease,
-  Link2,
-  ImagePlus,
-  Table,
-  Undo2,
-  Redo2,
-  Printer,
-  Eraser,
-  Highlighter,
-  Plus,
-  MoreVertical,
-  FileText,
   ChevronDown,
-  ChevronUp,
-  Search,
-  Sparkles,
-  Maximize2,
-  Minimize2,
-  Save,
-  Star,
   Clock,
+  Code,
   Copy,
   Download,
-  Trash2,
-  Eye,
-  Pencil,
-  Ruler,
+  Eraser,
+  FilePlus2,
+  FileText,
+  Highlighter,
+  ImagePlus,
+  Italic,
+  Keyboard,
+  Link2,
+  List,
+  ListOrdered,
+  Lock,
+  Maximize2,
+  Minimize2,
+  MoreHorizontal,
+  MoreVertical,
   PanelLeftClose,
   PanelLeftOpen,
-  Minus,
-  Check,
-  Keyboard,
+  Plus,
+  Printer,
+  Quote,
+  Redo2,
+  Ruler,
+  Save,
+  Search,
+  SeparatorHorizontal,
   SlidersHorizontal,
+  Sparkles,
+  Star,
+  Strikethrough,
+  Table,
+  Trash2,
+  Underline,
+  Undo2,
+  Unlock,
+  X,
 } from "lucide-react";
-import { Button, Field, IconButton, Modal, Select } from "./ui";
+import {
+  Button,
+  Field,
+  IconButton,
+  InspectorSection,
+  Modal,
+  Segments,
+  Select,
+  Toggle,
+} from "./ui";
+import {
+  PAGE_GAP_PX,
+  getPageDimensions,
+  paginateBlocks,
+  resolveMargins,
+} from "../lib/editors/pageMetrics.js";
+import { DEFAULT_PAGE_SETUP } from "../lib/editors/docxCodec.js";
 
 const TEXT_COLORS = [
-  { label: "Default", value: "#1e2433" },
+  { label: "Default", value: "" },
+  { label: "Ink", value: "#15171c" },
   { label: "Slate", value: "#566074" },
-  { label: "Blue", value: "#3b6ef5" },
-  { label: "Teal", value: "#158f84" },
-  { label: "Green", value: "#16a34a" },
-  { label: "Amber", value: "#d97706" },
-  { label: "Red", value: "#c43245" },
+  { label: "Blue", value: "#007aff" },
+  { label: "Teal", value: "#108a6e" },
+  { label: "Amber", value: "#c76b1e" },
+  { label: "Red", value: "#d92d20" },
   { label: "Purple", value: "#7c3aed" },
 ];
 
 const HIGHLIGHT_COLORS = [
-  { label: "None", value: "transparent" },
+  { label: "None", value: "" },
   { label: "Butter", value: "#fef08a" },
   { label: "Mint", value: "#bbf7d0" },
   { label: "Sky", value: "#bfdbfe" },
@@ -70,67 +110,274 @@ const HIGHLIGHT_COLORS = [
 ];
 
 const FONT_FAMILIES = [
+  { label: "System Body", value: "var(--font-body)" },
+  { label: "SF Pro / Inter", value: '"Inter", -apple-system, sans-serif' },
   { label: "DM Sans", value: '"DM Sans", sans-serif' },
   { label: "Plus Jakarta", value: '"Plus Jakarta Sans", sans-serif' },
-  { label: "Inter", value: '"Inter", sans-serif' },
   { label: "Manrope", value: '"Manrope", sans-serif' },
   { label: "IBM Plex Sans", value: '"IBM Plex Sans", sans-serif' },
-  { label: "Arial", value: "Arial, sans-serif" },
   { label: "Georgia", value: "Georgia, serif" },
-  { label: "Times New Roman", value: '"Times New Roman", serif' },
-  { label: "Courier New", value: '"Courier New", monospace' },
+  { label: "Monospace", value: "var(--font-mono)" },
 ];
 
-function MenuDropdown({ label, open, onToggle, items, onAction }) {
+const paginationPluginKey = new PluginKey("pwDocPagination");
+
+const PageBreak = Node.create({
+  name: "pageBreak",
+  group: "block",
+  atom: true,
+  selectable: true,
+  priority: 1000,
+
+  parseHTML() {
+    return [
+      { tag: 'hr[data-page-break="true"]' },
+      { tag: "hr.pw-doc-page-break" },
+      { tag: "hr.pw-page-break" },
+    ];
+  },
+
+  renderHTML() {
+    return ["hr", { "data-page-break": "true", class: "pw-doc-page-break" }];
+  },
+
+  addCommands() {
+    return {
+      insertPageBreak:
+        () =>
+        ({ chain }) =>
+          chain()
+            .insertContent([{ type: "pageBreak" }, { type: "paragraph" }])
+            .run(),
+    };
+  },
+
+  addKeyboardShortcuts() {
+    return {
+      "Mod-Enter": () => this.editor.commands.insertPageBreak(),
+    };
+  },
+});
+
+const PaginationExtension = Extension.create({
+  name: "pwDocPagination",
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: paginationPluginKey,
+        state: {
+          init: () => ({
+            breaks: [],
+            pageless: false,
+            signature: "",
+          }),
+          apply(tr, prev) {
+            const meta = tr.getMeta(paginationPluginKey);
+            if (meta) return meta;
+            return prev;
+          },
+        },
+        props: {
+          decorations(state) {
+            const pluginState = paginationPluginKey.getState(state);
+            if (!pluginState || pluginState.pageless || !pluginState.breaks.length) {
+              return DecorationSet.empty;
+            }
+            const breakMap = new Map();
+            for (const item of pluginState.breaks) {
+              breakMap.set(item.index, item.spacerHeight);
+            }
+            const decorations = [];
+            state.doc.forEach((node, offset, index) => {
+              const spacerHeight = breakMap.get(index);
+              if (spacerHeight === undefined) return;
+              decorations.push(
+                Decoration.widget(
+                  offset,
+                  () => {
+                    const el = document.createElement("div");
+                    el.className = "pw-pm-page-spacer";
+                    el.setAttribute("data-pm-spacer", "true");
+                    el.setAttribute("aria-hidden", "true");
+                    el.style.height = `${spacerHeight}px`;
+                    el.style.marginTop = "0";
+                    el.style.marginBottom = "0";
+                    return el;
+                  },
+                  {
+                    side: -1,
+                    key: `pw-spacer-${index}-${spacerHeight}`,
+                    ignoreMutation: () => true,
+                  },
+                ),
+              );
+              decorations.push(
+                Decoration.node(offset, offset + node.nodeSize, {
+                  "data-print-break": "true",
+                }),
+              );
+            });
+            return DecorationSet.create(state.doc, decorations);
+          },
+        },
+      }),
+    ];
+  },
+});
+
+function StudioTitleInput({ name, onRename }) {
+  const [draft, setDraft] = useState(name || "");
   return (
-    <div className="pw-gdoc-menu-wrap">
+    <input
+      className="pw-studio-title-input"
+      aria-label="Document title"
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        const clean = draft.trim();
+        if (clean && clean !== name) {
+          onRename?.(clean);
+        } else {
+          setDraft(name || "");
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.currentTarget.blur();
+        } else if (e.key === "Escape") {
+          setDraft(name || "");
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
+function SelectionBubble({ editor, readOnly, onOpenLink }) {
+  if (!editor || readOnly || typeof window === "undefined") return null;
+  const { from, to, empty } = editor.state.selection;
+  if (empty || from === to) return null;
+
+  let left;
+  let top;
+  try {
+    const start = editor.view.coordsAtPos(from);
+    const end = editor.view.coordsAtPos(to);
+    left = Math.max(
+      150,
+      Math.min(window.innerWidth - 150, (start.left + end.left) / 2),
+    );
+    top = Math.max(58, Math.min(start.top, end.top));
+  } catch {
+    return null;
+  }
+
+  return (
+    <div
+      className="pw-selection-bubble"
+      style={{ left, top }}
+      role="toolbar"
+      aria-label="Selection formatting"
+      onMouseDown={(e) => e.preventDefault()}
+    >
       <button
         type="button"
-        className={`pw-gdoc-menu-trigger ${open ? "open" : ""}`}
-        aria-expanded={open}
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggle();
-        }}
+        title="Bold"
+        className={editor.isActive("bold") ? "active" : ""}
+        onClick={() => editor.chain().focus().toggleBold().run()}
       >
-        {label}
+        <Bold size={13} />
       </button>
-      {open && (
-        <div className="pw-gdoc-menu-pop" role="menu" onClick={(e) => e.stopPropagation()}>
-          {items.map((item, idx) =>
-            item.divider ? (
-              <hr key={`div-${idx}`} className="pw-gdoc-menu-div" />
-            ) : (
-              <button
-                key={item.label}
-                type="button"
-                role="menuitem"
-                disabled={item.disabled}
-                className="pw-gdoc-menu-item"
-                onClick={() => {
-                  if (item.action) onAction?.(item.action);
-                  else item.onClick?.();
-                  onToggle(false);
-                }}
-              >
-                <span className="pw-gdoc-menu-item-left">
-                  {item.checked !== undefined ? (
-                    <span className="pw-gdoc-menu-check">
-                      {item.checked ? <Check size={14} /> : null}
-                    </span>
-                  ) : item.icon ? (
-                    <item.icon size={15} aria-hidden="true" />
-                  ) : null}
-                  <span>{item.label}</span>
-                </span>
-                {item.shortcut && <kbd>{item.shortcut}</kbd>}
-              </button>
-            ),
-          )}
-        </div>
-      )}
+      <button
+        type="button"
+        title="Italic"
+        className={editor.isActive("italic") ? "active" : ""}
+        onClick={() => editor.chain().focus().toggleItalic().run()}
+      >
+        <Italic size={13} />
+      </button>
+      <button
+        type="button"
+        title="Underline"
+        className={editor.isActive("underline") ? "active" : ""}
+        onClick={() => editor.chain().focus().toggleUnderline().run()}
+      >
+        <Underline size={13} />
+      </button>
+      <button
+        type="button"
+        title="Strikethrough"
+        className={editor.isActive("strike") ? "active" : ""}
+        onClick={() => editor.chain().focus().toggleStrike().run()}
+      >
+        <Strikethrough size={13} />
+      </button>
+      <button
+        type="button"
+        title="Highlight"
+        className={editor.isActive("highlight") ? "active" : ""}
+        onClick={() => editor.chain().focus().toggleHighlight().run()}
+      >
+        <Highlighter size={13} />
+      </button>
+      <button
+        type="button"
+        title="Link"
+        className={editor.isActive("link") ? "active" : ""}
+        onClick={onOpenLink}
+      >
+        <Link2 size={13} />
+      </button>
+      <button
+        type="button"
+        title="Heading 1"
+        className={editor.isActive("heading", { level: 1 }) ? "active" : ""}
+        onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
+      >
+        H1
+      </button>
+      <button
+        type="button"
+        title="Heading 2"
+        className={editor.isActive("heading", { level: 2 }) ? "active" : ""}
+        onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+      >
+        H2
+      </button>
+      <button
+        type="button"
+        title="Body paragraph"
+        className={editor.isActive("paragraph") ? "active" : ""}
+        onClick={() => editor.chain().focus().setParagraph().run()}
+      >
+        P
+      </button>
     </div>
   );
+}
+
+function countWordsInHtml(html) {
+  const plain = String(html || "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return plain ? plain.split(/\s+/).length : 0;
+}
+
+function collectTextMatches(doc, query) {
+  if (!doc || !query) return [];
+  const matches = [];
+  const needle = query;
+  doc.descendants((node, pos) => {
+    if (!node.isText || !node.text) return;
+    let idx = node.text.indexOf(needle);
+    while (idx !== -1) {
+      matches.push({ from: pos + idx, to: pos + idx + needle.length });
+      idx = node.text.indexOf(needle, idx + Math.max(1, needle.length));
+    }
+  });
+  return matches;
 }
 
 export default function DocxDocsEditor({
@@ -139,9 +386,9 @@ export default function DocxDocsEditor({
   onChange,
   annotations = {},
   onAnnotate,
-  dirty,
-  syncLabel,
-  fullscreen,
+  dirty = false,
+  syncLabel = "Saved",
+  fullscreen = false,
   onToggleFullscreen,
   onBack,
   onSave,
@@ -152,216 +399,374 @@ export default function DocxDocsEditor({
   onExport,
   onDuplicate,
   onTrash,
-  onAskMax,
+  inspectorOpen = false,
+  assistantOpen = false,
+  onOpenInspector,
+  onCloseInspector,
+  onToggleAssistant,
 }) {
-  const editorRef = useRef(null);
   const imageInputRef = useRef(null);
+  const pagesWrapRef = useRef(null);
 
-  const initialTabs = useMemo(() => {
-    if (Array.isArray(annotations.docTabs) && annotations.docTabs.length > 0) {
-      return annotations.docTabs;
-    }
-    return [{ id: "tab-1", title: "Tab 1", content: value || "" }];
-  }, [annotations.docTabs, value]);
-
-  const [tabs, setTabs] = useState(initialTabs);
-  const [activeTabId, setActiveTabId] = useState(
-    annotations.activeTabId && initialTabs.some((t) => t.id === annotations.activeTabId)
-      ? annotations.activeTabId
-      : initialTabs[0].id,
-  );
   const [sidebarOpen, setSidebarOpen] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth > 900 : true,
+    typeof window !== "undefined" ? window.innerWidth > 960 : false,
   );
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [tabMenuId, setTabMenuId] = useState(null);
   const [renamingTab, setRenamingTab] = useState(null);
   const [renameTabVal, setRenameTabVal] = useState("");
-  const [docTitle, setDocTitle] = useState(file.name);
-
-  // Google Docs chrome & layout state
-  const [openMenu, setOpenMenu] = useState(null);
-  const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
-  const [showRuler, setShowRuler] = useState(annotations.showRuler ?? true);
-  const [pageless, setPageless] = useState(Boolean(annotations.pageless));
-  const [mode, setMode] = useState(annotations.protectedDoc ? "Viewing" : "Editing");
-  const [zoom, setZoom] = useState(annotations.zoom || 100);
-  const [fontFamily, setFontFamily] = useState(annotations.fontFamily || FONT_FAMILIES[0].value);
-  const [fontSize, setFontSize] = useState(annotations.fontSize || 11);
-  const [lineSpacing, setLineSpacing] = useState(annotations.lineSpacing || "1.5");
-  const [paraAfter, setParaAfter] = useState(annotations.paraAfter ?? 8);
-  const [orientation, setOrientation] = useState(annotations.orientation || "Portrait");
-  const [pageSize, setPageSize] = useState(annotations.pageSize || "A4");
-  const [margins, setMargins] = useState(annotations.margins || "Normal");
-  const [watermark, setWatermark] = useState(annotations.watermark || "None");
-  const [headerText, setHeaderText] = useState(annotations.headerText ?? "");
-  const [footerText, setFooterText] = useState(annotations.footerText ?? "");
-  const [showPageNumbers, setShowPageNumbers] = useState(annotations.showPageNumbers ?? true);
-
-  // Popovers & dialogs
-  const [colorPop, setColorPop] = useState(null); // "text" | "highlight" | null
-  const [textColor, setTextColor] = useState("#1e2433");
-  const [highlightColor, setHighlightColor] = useState("#fef08a");
   const [findOpen, setFindOpen] = useState(false);
   const [findText, setFindText] = useState("");
   const [replaceText, setReplaceText] = useState("");
   const [linkModal, setLinkModal] = useState(false);
   const [linkUrl, setLinkUrl] = useState("https://");
   const [linkLabel, setLinkLabel] = useState("");
-  const [pageSetupOpen, setPageSetupOpen] = useState(false);
-  const [wordCountOpen, setWordCountOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [pageCount, setPageCount] = useState(1);
+  const [, setSelectionTick] = useState(0);
 
-  const readOnly = mode === "Viewing";
-  const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
+  // Derived page setup & settings from annotations
+  const pageless = Boolean(annotations?.pageless);
+  const pageSize = annotations?.pageSize || DEFAULT_PAGE_SETUP.pageSize;
+  const orientation = annotations?.orientation || DEFAULT_PAGE_SETUP.orientation;
+  const margins = annotations?.margins || DEFAULT_PAGE_SETUP.margins;
+  const customMargins = annotations?.customMargins || DEFAULT_PAGE_SETUP.customMargins;
+  const resolvedMargins = useMemo(
+    () => resolveMargins(margins, customMargins),
+    [margins, customMargins],
+  );
+  const headerText = annotations?.headerText ?? DEFAULT_PAGE_SETUP.headerText;
+  const footerText = annotations?.footerText ?? DEFAULT_PAGE_SETUP.footerText;
+  const showPageNumbers = annotations?.showPageNumbers ?? DEFAULT_PAGE_SETUP.showPageNumbers;
+  const watermark = annotations?.watermark || DEFAULT_PAGE_SETUP.watermark;
+  const showRuler = annotations?.showRuler ?? true;
+  const readOnly = Boolean(annotations?.protectedDoc);
+  const zoom = Number(annotations?.zoom) || 100;
+  const fontFamily = annotations?.fontFamily || DEFAULT_PAGE_SETUP.fontFamily;
+  const fontSize = Number(annotations?.fontSize) || DEFAULT_PAGE_SETUP.fontSize;
+  const lineSpacing = String(annotations?.lineSpacing || DEFAULT_PAGE_SETUP.lineSpacing);
+  const paraAfter = Number.isFinite(Number(annotations?.paraAfter))
+    ? Number(annotations.paraAfter)
+    : DEFAULT_PAGE_SETUP.paraAfter;
 
-  useEffect(() => {
-    if (editorRef.current && editorRef.current.innerHTML !== (activeTab?.content || "")) {
-      editorRef.current.innerHTML = activeTab?.content || "";
+  const dims = useMemo(
+    () =>
+      getPageDimensions({
+        pageSize,
+        orientation,
+        margins,
+        customMargins,
+        headerHeight: 36,
+        footerHeight: 36,
+      }),
+    [pageSize, orientation, margins, customMargins],
+  );
+
+  // Derived document tabs (zero duplicate tab state / zero setState in useEffect)
+  const rawDocTabs = annotations?.docTabs;
+  const rawActiveTabId = annotations?.activeTabId;
+  const tabs = useMemo(() => {
+    if (Array.isArray(rawDocTabs) && rawDocTabs.length > 0) {
+      return rawDocTabs.map((t, idx) => ({
+        id: t.id || `tab-${idx + 1}`,
+        title: t.title || `Tab ${idx + 1}`,
+        content: typeof t.content === "string" ? t.content : "",
+      }));
     }
-  }, [activeTabId, activeTab?.content]);
+    return [{ id: "tab-1", title: "Tab 1", content: value || "" }];
+  }, [rawDocTabs, value]);
+
+  const activeTabId = useMemo(() => {
+    if (rawActiveTabId && tabs.some((t) => t.id === rawActiveTabId)) {
+      return rawActiveTabId;
+    }
+    return tabs[0]?.id || "tab-1";
+  }, [rawActiveTabId, tabs]);
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.id === activeTabId) || tabs[0],
+    [tabs, activeTabId],
+  );
+
+  // Refs to keep Tiptap callbacks fresh and guard external value/tab sync
+  const tabsRef = useRef(tabs);
+  const activeTabIdRef = useRef(activeTabId);
+  const annotationsRef = useRef(annotations);
+  const onChangeRef = useRef(onChange);
+  const onAnnotateRef = useRef(onAnnotate);
+  const dimsRef = useRef(dims);
+  const pagelessRef = useRef(pageless);
+  const lastEmittedHtmlRef = useRef(activeTab?.content || value || "");
+  const lastSyncedTabIdRef = useRef(activeTabId);
+  const lastValuePropRef = useRef(value);
+  const paginationSigRef = useRef("");
 
   useEffect(() => {
-    function closeAll() {
-      setOpenMenu(null);
-      setColorPop(null);
+    tabsRef.current = tabs;
+    activeTabIdRef.current = activeTabId;
+    annotationsRef.current = annotations;
+    onChangeRef.current = onChange;
+    onAnnotateRef.current = onAnnotate;
+    dimsRef.current = dims;
+    pagelessRef.current = pageless;
+  }, [tabs, activeTabId, annotations, onChange, onAnnotate, dims, pageless]);
+
+  const updateMeta = useCallback(
+    (patch) => {
+      onAnnotateRef.current?.({
+        ...annotationsRef.current,
+        docTabs: tabsRef.current,
+        activeTabId: activeTabIdRef.current,
+        ...patch,
+      });
+    },
+    [],
+  );
+
+  const measureAndPaginate = useCallback((ed) => {
+    if (!ed || !ed.view || typeof window === "undefined") return;
+    const currentDims = dimsRef.current;
+    const isPageless = pagelessRef.current;
+
+    if (isPageless) {
+      const sig = "pageless";
+      if (paginationSigRef.current !== sig) {
+        paginationSigRef.current = sig;
+        const tr = ed.state.tr.setMeta(paginationPluginKey, {
+          breaks: [],
+          pageless: true,
+          signature: sig,
+        });
+        ed.view.dispatch(tr);
+      }
+      setPageCount((prev) => (prev === 1 ? prev : 1));
+      return;
+    }
+
+    const dom = ed.view.dom;
+    if (!dom) return;
+
+    const blocks = [];
+    const blockChildren = Array.from(dom.children).filter(
+      (el) => !el.hasAttribute("data-pm-spacer"),
+    );
+
+    const docChildCount = ed.state.doc.childCount;
+    for (let i = 0; i < docChildCount; i++) {
+      const node = ed.state.doc.child(i);
+      const el = blockChildren[i];
+      let height = 24;
+      let marginTop = 0;
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        const cs = window.getComputedStyle(el);
+        marginTop = Number.parseFloat(cs.marginTop) || 0;
+        const marginBottom = Number.parseFloat(cs.marginBottom) || 0;
+        const zoomFactor =
+          el.closest(".pw-doc-pages-wrap")?.dataset?.zoomFactor
+            ? Number(el.closest(".pw-doc-pages-wrap").dataset.zoomFactor) || 1
+            : 1;
+        height = rect.height / zoomFactor + marginTop + marginBottom;
+      }
+      blocks.push({
+        height,
+        marginTop,
+        isPageBreak: node.type.name === "pageBreak",
+      });
+    }
+
+    const { pages, breakBeforeIndices } = paginateBlocks(
+      blocks,
+      currentDims.contentHeightPx,
+    );
+    const nextPageCount = Math.max(1, pages.length);
+
+    const gapHeight =
+      currentDims.marginBottom +
+      currentDims.footerHeight +
+      PAGE_GAP_PX +
+      currentDims.headerHeight +
+      currentDims.marginTop;
+
+    const breaks = [];
+    for (let p = 0; p < pages.length - 1; p++) {
+      const nextPageFirstIdx = pages[p + 1]?.indices?.[0];
+      if (nextPageFirstIdx === undefined || !breakBeforeIndices.includes(nextPageFirstIdx)) {
+        continue;
+      }
+      const prevUsed = pages[p].usedHeight || 0;
+      const remaining = Math.max(0, currentDims.contentHeightPx - prevUsed);
+      const nextBlockMarginTop = blocks[nextPageFirstIdx]?.marginTop || 0;
+      const spacerHeight = Math.max(
+        Math.round(gapHeight),
+        Math.round(remaining + gapHeight - nextBlockMarginTop),
+      );
+      breaks.push({ index: nextPageFirstIdx, spacerHeight });
+    }
+
+    const sig = `paged:${nextPageCount}:${breaks.map((b) => `${b.index}=${b.spacerHeight}`).join(",")}`;
+    if (paginationSigRef.current !== sig) {
+      paginationSigRef.current = sig;
+      const tr = ed.state.tr.setMeta(paginationPluginKey, {
+        breaks,
+        pageless: false,
+        signature: sig,
+      });
+      ed.view.dispatch(tr);
+    }
+    setPageCount((prev) => (prev === nextPageCount ? prev : nextPageCount));
+  }, []);
+
+  const measureRef = useRef(measureAndPaginate);
+  useEffect(() => {
+    measureRef.current = measureAndPaginate;
+  }, [measureAndPaginate]);
+
+  const editor = useEditor({
+    immediatelyRender: false,
+    editable: !readOnly,
+    extensions: [
+      StarterKit.configure({
+        heading: { levels: [1, 2, 3] },
+        link: { openOnClick: false },
+      }),
+      TextStyle,
+      Color,
+      FontFamily,
+      FontSize,
+      LineHeight,
+      TextAlign.configure({ types: ["heading", "paragraph", "blockquote"] }),
+      Highlight.configure({ multicolor: true }),
+      Image.configure({ allowBase64: true }),
+      TiptapTable.configure({ resizable: false }),
+      TableRow,
+      TableCell,
+      TableHeader,
+      TaskList,
+      TaskItem.configure({ nested: true }),
+      Placeholder.configure({
+        placeholder: "Start writing your document…",
+      }),
+      CharacterCount,
+      Typography,
+      PageBreak,
+      PaginationExtension,
+    ],
+    content: activeTab?.content || value || "",
+    onUpdate({ editor: ed }) {
+      const html = ed.getHTML();
+      lastEmittedHtmlRef.current = html;
+      onChangeRef.current?.(html);
+      const nextTabs = tabsRef.current.map((t) =>
+        t.id === activeTabIdRef.current ? { ...t, content: html } : t,
+      );
+      onAnnotateRef.current?.({
+        ...annotationsRef.current,
+        docTabs: nextTabs,
+        activeTabId: activeTabIdRef.current,
+      });
+      if (typeof requestAnimationFrame !== "undefined") {
+        requestAnimationFrame(() => measureRef.current(ed));
+      }
+    },
+    onSelectionUpdate() {
+      setSelectionTick((n) => n + 1);
+    },
+    onBlur() {
+      setTimeout(() => setSelectionTick((n) => n + 1), 120);
+    },
+  });
+
+  // Keep editable synced with readOnly lock without recreating editor
+  useEffect(() => {
+    if (!editor) return;
+    if (editor.isEditable !== !readOnly) {
+      editor.setEditable(!readOnly);
+    }
+  }, [editor, readOnly]);
+
+  // Sync external content changes (switching activeTabId or Version History restore)
+  useEffect(() => {
+    if (!editor) return;
+    const valueChangedExternally =
+      value !== lastValuePropRef.current && value !== lastEmittedHtmlRef.current;
+    lastValuePropRef.current = value;
+
+    const targetHtml =
+      valueChangedExternally && activeTab?.content === lastEmittedHtmlRef.current
+        ? value || ""
+        : activeTab?.content ?? value ?? "";
+
+    const tabSwitched = activeTabId !== lastSyncedTabIdRef.current;
+    if (tabSwitched || targetHtml !== lastEmittedHtmlRef.current) {
+      lastSyncedTabIdRef.current = activeTabId;
+      lastEmittedHtmlRef.current = targetHtml;
+      editor.commands.setContent(targetHtml, { emitUpdate: false });
+      if (typeof requestAnimationFrame !== "undefined") {
+        requestAnimationFrame(() => measureRef.current(editor));
+      }
+    }
+  }, [editor, activeTabId, activeTab?.content, value]);
+
+  // Observe editor DOM block heights & page setup changes for auto-pagination
+  useEffect(() => {
+    if (!editor || typeof window === "undefined") return undefined;
+    const dom = editor.view?.dom;
+    if (!dom) return undefined;
+
+    const rafId = requestAnimationFrame(() => measureAndPaginate(editor));
+
+    if (typeof ResizeObserver === "undefined") {
+      return () => cancelAnimationFrame(rafId);
+    }
+
+    let pendingRaf = 0;
+    const ro = new ResizeObserver(() => {
+      if (pendingRaf) cancelAnimationFrame(pendingRaf);
+      pendingRaf = requestAnimationFrame(() => measureAndPaginate(editor));
+    });
+    ro.observe(dom);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (pendingRaf) cancelAnimationFrame(pendingRaf);
+      ro.disconnect();
+    };
+  }, [editor, dims, pageless, zoom, fontSize, fontFamily, lineSpacing, paraAfter, measureAndPaginate]);
+
+  // Global keyboard shortcuts & click-outside popovers
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    function closeMenus() {
+      setExportMenuOpen(false);
+      setMoreMenuOpen(false);
       setTabMenuId(null);
     }
-    function onKey(e) {
-      if (e.key === "Escape") closeAll();
+    function onKeyDown(e) {
+      if (e.key === "Escape") {
+        closeMenus();
+        setFindOpen(false);
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "h") {
         e.preventDefault();
         setFindOpen((v) => !v);
-      }
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "c") {
-        e.preventDefault();
-        setWordCountOpen((v) => !v);
       }
       if ((e.ctrlKey || e.metaKey) && e.key === "/") {
         e.preventDefault();
         setShortcutsOpen((v) => !v);
       }
     }
-    window.addEventListener("click", closeAll);
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("click", closeMenus);
+    window.addEventListener("keydown", onKeyDown);
     return () => {
-      window.removeEventListener("click", closeAll);
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("click", closeMenus);
+      window.removeEventListener("keydown", onKeyDown);
     };
   }, []);
 
-  function syncMeta(patch = {}, nextTabs = tabs, nextActiveId = activeTabId) {
-    onAnnotate?.({
-      ...annotations,
-      docTabs: nextTabs,
-      activeTabId: nextActiveId,
-      showRuler,
-      pageless,
-      protectedDoc: mode === "Viewing",
-      zoom,
-      fontFamily,
-      fontSize,
-      lineSpacing,
-      paraAfter,
-      orientation,
-      pageSize,
-      margins,
-      watermark,
-      headerText,
-      footerText,
-      showPageNumbers,
-      ...patch,
-    });
-  }
-
-  function updateActiveContent(html) {
-    const nextTabs = tabs.map((t) => (t.id === activeTab.id ? { ...t, content: html } : t));
-    setTabs(nextTabs);
-    onChange(html);
-    syncMeta({ docTabs: nextTabs }, nextTabs, activeTab.id);
-  }
-
-  function execCmd(cmd, arg) {
-    if (readOnly || !editorRef.current) return;
-    editorRef.current.focus();
-    document.execCommand(cmd, false, arg);
-    updateActiveContent(editorRef.current.innerHTML);
-  }
-
-  function handleTabIndent(outdent = false) {
-    if (readOnly || !editorRef.current) return;
-    editorRef.current.focus();
-    const sel = window.getSelection();
-    const anchor = sel?.anchorNode;
-    const inList =
-      anchor &&
-      (anchor.nodeType === 1 ? anchor : anchor.parentElement)?.closest("li");
-    if (outdent) {
-      document.execCommand("outdent", false);
-    } else if (inList) {
-      document.execCommand("indent", false);
-    } else {
-      document.execCommand("insertHTML", false, "&nbsp;&nbsp;&nbsp;&nbsp;");
-    }
-    updateActiveContent(editorRef.current.innerHTML);
-  }
-
-  function applyFontSizePt(nextPt) {
-    const clamped = Math.max(8, Math.min(72, Math.round(nextPt)));
-    setFontSize(clamped);
-    syncMeta({ fontSize: clamped });
-    if (readOnly || !editorRef.current) return;
-    const sel = window.getSelection();
-    if (sel && sel.rangeCount > 0 && !sel.isCollapsed && editorRef.current.contains(sel.anchorNode)) {
-      editorRef.current.focus();
-      document.execCommand("fontSize", false, "7");
-      const fonts = editorRef.current.querySelectorAll('font[size="7"]');
-      fonts.forEach((el) => {
-        el.removeAttribute("size");
-        el.style.fontSize = `${clamped}pt`;
-      });
-      updateActiveContent(editorRef.current.innerHTML);
-    }
-  }
-
-  function applyFontFamily(nextFamily) {
-    setFontFamily(nextFamily);
-    syncMeta({ fontFamily: nextFamily });
-    if (readOnly || !editorRef.current) return;
-    const sel = window.getSelection();
-    if (sel && sel.rangeCount > 0 && !sel.isCollapsed && editorRef.current.contains(sel.anchorNode)) {
-      execCmd("fontName", nextFamily);
-    }
-  }
-
-  function insertTable() {
-    execCmd(
-      "insertHTML",
-      '<table style="width:100%;border-collapse:collapse;margin:12px 0;" border="1"><thead><tr><th style="padding:8px;text-align:left;">Column 1</th><th style="padding:8px;text-align:left;">Column 2</th><th style="padding:8px;text-align:left;">Column 3</th></tr></thead><tbody><tr><td style="padding:8px;">Item</td><td style="padding:8px;">Details</td><td style="padding:8px;">Notes</td></tr></tbody></table><p></p>',
-    );
-  }
-
-  function insertChecklist() {
-    execCmd(
-      "insertHTML",
-      '<ul style="list-style:none;padding-left:4px;"><li><input type="checkbox" /> Action item</li><li><input type="checkbox" /> Next step</li></ul><p></p>',
-    );
-  }
-
-  function handleImageUpload(e) {
-    const picked = e.target.files?.[0];
-    e.target.value = "";
-    if (!picked || picked.size > 4 * 1024 * 1024 || readOnly) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      execCmd(
-        "insertHTML",
-        `<img src="${reader.result}" alt="${picked.name.replace(/"/g, "")}" style="max-width:100%;width:320px;border-radius:8px;margin:8px 0;" />`,
-      );
-    };
-    reader.readAsDataURL(picked);
-  }
-
-  function addTab() {
+  // Tab operations (writing cleanly via onAnnotate + onChange)
+  function addDocTab() {
     const id = `tab-${Date.now()}`;
     const nextTab = {
       id,
@@ -369,657 +774,438 @@ export default function DocxDocsEditor({
       content: `<h2>Tab ${tabs.length + 1}</h2><p></p>`,
     };
     const nextTabs = [...tabs, nextTab];
-    setTabs(nextTabs);
-    setActiveTabId(id);
-    onChange(nextTab.content);
-    syncMeta({ docTabs: nextTabs, activeTabId: id }, nextTabs, id);
+    onChange?.(nextTab.content);
+    onAnnotate?.({ ...annotations, docTabs: nextTabs, activeTabId: id });
   }
 
-  function switchTab(id) {
+  function switchDocTab(id) {
     const found = tabs.find((t) => t.id === id);
     if (!found) return;
-    setActiveTabId(id);
-    syncMeta({ activeTabId: id }, tabs, id);
+    onChange?.(found.content || "");
+    onAnnotate?.({ ...annotations, docTabs: tabs, activeTabId: id });
   }
 
-  function duplicateTab(tab) {
+  function duplicateDocTab(tab) {
     const id = `tab-${Date.now()}`;
     const copy = { id, title: `${tab.title} copy`, content: tab.content };
     const nextTabs = [...tabs, copy];
-    setTabs(nextTabs);
-    setActiveTabId(id);
-    onChange(copy.content);
-    syncMeta({ docTabs: nextTabs, activeTabId: id }, nextTabs, id);
+    onChange?.(copy.content);
+    onAnnotate?.({ ...annotations, docTabs: nextTabs, activeTabId: id });
   }
 
-  function deleteTab(id) {
+  function deleteDocTab(id) {
     if (tabs.length <= 1) return;
     const nextTabs = tabs.filter((t) => t.id !== id);
-    const nextActive = activeTabId === id ? nextTabs[0].id : activeTabId;
-    setTabs(nextTabs);
-    setActiveTabId(nextActive);
-    const activeObj = nextTabs.find((t) => t.id === nextActive);
-    if (activeObj) onChange(activeObj.content);
-    syncMeta({ docTabs: nextTabs, activeTabId: nextActive }, nextTabs, nextActive);
+    const nextActiveId = activeTabId === id ? nextTabs[0].id : activeTabId;
+    const nextActive = nextTabs.find((t) => t.id === nextActiveId);
+    if (nextActive) onChange?.(nextActive.content);
+    onAnnotate?.({ ...annotations, docTabs: nextTabs, activeTabId: nextActiveId });
   }
 
-  function runFindReplace() {
-    if (!findText || !editorRef.current || readOnly) return;
-    const walker = document.createTreeWalker(editorRef.current, NodeFilter.SHOW_TEXT);
-    let node;
-    while ((node = walker.nextNode())) {
-      if (node.nodeValue?.includes(findText)) {
-        node.nodeValue = node.nodeValue.replaceAll(findText, replaceText);
-      }
+  function handleImagePicked(e) {
+    const picked = e.target.files?.[0];
+    e.target.value = "";
+    if (!picked || picked.size > 4 * 1024 * 1024 || readOnly || !editor) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      editor
+        .chain()
+        .focus()
+        .setImage({ src: String(reader.result || ""), alt: picked.name })
+        .run();
+    };
+    reader.readAsDataURL(picked);
+  }
+
+  const findMatches = useMemo(() => {
+    if (!editor || !findText) return [];
+    return collectTextMatches(editor.state.doc, findText);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, findText, activeTab?.content, value]);
+
+  function runReplaceNext() {
+    if (!editor || readOnly || !findText) return;
+    const matches = collectTextMatches(editor.state.doc, findText);
+    if (!matches.length) return;
+    const first = matches[0];
+    editor
+      .chain()
+      .focus()
+      .insertContentAt({ from: first.from, to: first.to }, replaceText)
+      .run();
+  }
+
+  function runReplaceAll() {
+    if (!editor || readOnly || !findText) return;
+    const matches = collectTextMatches(editor.state.doc, findText);
+    if (!matches.length) return;
+    const tr = editor.state.tr;
+    for (let i = matches.length - 1; i >= 0; i--) {
+      const m = matches[i];
+      tr.insertText(replaceText, m.from, m.to);
     }
-    updateActiveContent(editorRef.current.innerHTML);
+    editor.view.dispatch(tr);
   }
 
-  const plainText = useMemo(
-    () =>
-      String(activeTab?.content || "")
-        .replace(/<[^>]*>/g, " ")
-        .replace(/\s+/g, " ")
-        .trim(),
-    [activeTab?.content],
-  );
-  const wordCount = plainText ? plainText.split(/\s+/).length : 0;
-  const charCount = plainText.length;
+  const wordCount = editor
+    ? editor.storage.characterCount.words()
+    : countWordsInHtml(activeTab?.content || value);
+  const charCount = editor
+    ? editor.storage.characterCount.characters()
+    : String(activeTab?.content || value || "").replace(/<[^>]*>/g, "").length;
   const totalWords = useMemo(
-    () =>
-      tabs.reduce((sum, t) => {
-        const txt = String(t.content || "")
-          .replace(/<[^>]*>/g, " ")
-          .replace(/\s+/g, " ")
-          .trim();
-        return sum + (txt ? txt.split(/\s+/).length : 0);
-      }, 0),
+    () => tabs.reduce((sum, t) => sum + countWordsInHtml(t.content), 0),
     [tabs],
   );
 
-  const marginPad = margins === "Narrow" ? "24px" : margins === "Wide" ? "64px" : "48px";
+  const zoomFactor = zoom / 100;
+  const totalPagesHeight =
+    pageCount * dims.heightPx + Math.max(0, pageCount - 1) * PAGE_GAP_PX;
+  const inTable = Boolean(editor?.isActive("table"));
 
-  function handleMenuAction(action) {
-    switch (action) {
-      case "save": onSave?.(); break;
-      case "duplicate": onDuplicate?.(); break;
-      case "export": onExport?.(); break;
-      case "history": onOpenHistory?.(); break;
-      case "compare": onOpenCompare?.(); break;
-      case "pageSetup": setPageSetupOpen(true); break;
-      case "print": window.print(); break;
-      case "trash": onTrash?.(); break;
-      case "undo": execCmd("undo"); break;
-      case "redo": execCmd("redo"); break;
-      case "selectAll": execCmd("selectAll"); break;
-      case "find": setFindOpen(true); break;
-      case "modeEdit": setMode("Editing"); syncMeta({ protectedDoc: false }); break;
-      case "modeView": setMode("Viewing"); syncMeta({ protectedDoc: true }); break;
-      case "toggleSidebar": setSidebarOpen((v) => !v); break;
-      case "togglePageless": {
-        const next = !pageless;
-        setPageless(next);
-        syncMeta({ pageless: next });
-        break;
-      }
-      case "toggleRuler": {
-        const next = !showRuler;
-        setShowRuler(next);
-        syncMeta({ showRuler: next });
-        break;
-      }
-      case "fullscreen": onToggleFullscreen?.(); break;
-      case "image": imageInputRef.current?.click(); break;
-      case "table": insertTable(); break;
-      case "checklist": insertChecklist(); break;
-      case "link": setLinkModal(true); break;
-      case "hr": execCmd("insertHorizontalRule"); break;
-      case "pageBreak": execCmd("insertHTML", "<hr class='pw-page-break' /><p></p>"); break;
-      case "bold": execCmd("bold"); break;
-      case "italic": execCmd("italic"); break;
-      case "underline": execCmd("underline"); break;
-      case "strike": execCmd("strikeThrough"); break;
-      case "alignLeft": execCmd("justifyLeft"); break;
-      case "alignCenter": execCmd("justifyCenter"); break;
-      case "alignRight": execCmd("justifyRight"); break;
-      case "indent": handleTabIndent(false); break;
-      case "outdent": handleTabIndent(true); break;
-      case "bulletList": execCmd("insertUnorderedList"); break;
-      case "numList": execCmd("insertOrderedList"); break;
-      case "clearFmt": execCmd("removeFormat"); break;
-      case "wordCount": setWordCountOpen(true); break;
-      case "askMax": onAskMax?.(); break;
-      case "shortcuts": setShortcutsOpen(true); break;
-      default: break;
-    }
-  }
+  const currentBlockStyle = editor?.isActive("heading", { level: 1 })
+    ? "h1"
+    : editor?.isActive("heading", { level: 2 })
+      ? "h2"
+      : editor?.isActive("heading", { level: 3 })
+        ? "h3"
+        : "p";
 
-  const menus = {
-    File: [
-      { label: "Save now", icon: Save, shortcut: "Ctrl+S", action: "save", disabled: !dirty },
-      { label: "Make a copy", icon: Copy, action: "duplicate" },
-      { label: "Export HTML", icon: Download, action: "export" },
-      { divider: true },
-      { label: "Version history", icon: Clock, action: "history" },
-      { label: "Compare versions", icon: SlidersHorizontal, action: "compare" },
-      { divider: true },
-      { label: "Page setup", icon: FileText, action: "pageSetup" },
-      { label: "Print", icon: Printer, shortcut: "Ctrl+P", action: "print" },
-      { divider: true },
-      { label: "Move to Trash", icon: Trash2, action: "trash" },
-    ],
-    Edit: [
-      { label: "Undo", icon: Undo2, shortcut: "Ctrl+Z", action: "undo", disabled: readOnly },
-      { label: "Redo", icon: Redo2, shortcut: "Ctrl+Y", action: "redo", disabled: readOnly },
-      { divider: true },
-      { label: "Select all", shortcut: "Ctrl+A", action: "selectAll" },
-      { label: "Find and replace", icon: Search, shortcut: "Ctrl+H", action: "find" },
-    ],
-    View: [
-      { label: "Editing mode", checked: mode === "Editing", action: "modeEdit" },
-      { label: "Viewing mode (read-only)", checked: mode === "Viewing", action: "modeView" },
-      { divider: true },
-      { label: "Document tabs sidebar", checked: sidebarOpen, action: "toggleSidebar" },
-      { label: "Show print layout", checked: !pageless, action: "togglePageless" },
-      { label: "Show ruler", checked: showRuler, action: "toggleRuler" },
-      { divider: true },
-      { label: fullscreen ? "Exit full screen" : "Full screen", icon: fullscreen ? Minimize2 : Maximize2, action: "fullscreen" },
-    ],
-    Insert: [
-      { label: "Image", icon: ImagePlus, action: "image", disabled: readOnly },
-      { label: "Table", icon: Table, action: "table", disabled: readOnly },
-      { label: "Checklist", icon: CheckSquare, action: "checklist", disabled: readOnly },
-      { label: "Link", icon: Link2, action: "link", disabled: readOnly },
-      { divider: true },
-      { label: "Horizontal line", icon: Minus, action: "hr", disabled: readOnly },
-      { label: "Page break", icon: FileText, action: "pageBreak", disabled: readOnly },
-      { divider: true },
-      { label: "Headers & footers", action: "pageSetup" },
-    ],
-    Format: [
-      { label: "Bold", icon: Bold, shortcut: "Ctrl+B", action: "bold", disabled: readOnly },
-      { label: "Italic", icon: Italic, shortcut: "Ctrl+I", action: "italic", disabled: readOnly },
-      { label: "Underline", icon: Underline, shortcut: "Ctrl+U", action: "underline", disabled: readOnly },
-      { label: "Strikethrough", icon: Strikethrough, action: "strike", disabled: readOnly },
-      { divider: true },
-      { label: "Align left", icon: AlignLeft, action: "alignLeft", disabled: readOnly },
-      { label: "Align center", icon: AlignCenter, action: "alignCenter", disabled: readOnly },
-      { label: "Align right", icon: AlignRight, action: "alignRight", disabled: readOnly },
-      { label: "Increase indent (Tab)", icon: IndentIncrease, shortcut: "Tab", action: "indent", disabled: readOnly },
-      { label: "Decrease indent", icon: IndentDecrease, shortcut: "Shift+Tab", action: "outdent", disabled: readOnly },
-      { divider: true },
-      { label: "Bullet list", icon: List, action: "bulletList", disabled: readOnly },
-      { label: "Numbered list", icon: ListOrdered, action: "numList", disabled: readOnly },
-      { divider: true },
-      { label: "Page setup & orientation", action: "pageSetup" },
-      { label: "Clear formatting", icon: Eraser, action: "clearFmt", disabled: readOnly },
-    ],
-    Tools: [
-      { label: "Word count", icon: FileText, shortcut: "Ctrl+Shift+C", action: "wordCount" },
-      { label: "Compare versions", icon: SlidersHorizontal, action: "compare" },
-      { label: "Find and replace", icon: Search, shortcut: "Ctrl+H", action: "find" },
-    ],
-    Max: [{ label: "Ask Max about this doc", icon: Sparkles, action: "askMax" }],
-    Help: [{ label: "Keyboard shortcuts", icon: Keyboard, shortcut: "Ctrl+/", action: "shortcuts" }],
-  };
+  const activeTextStyle = editor?.getAttributes("textStyle") || {};
+  const activeColor = activeTextStyle.color || "";
+  const activeHighlight = editor?.getAttributes("highlight")?.color || "";
 
   return (
-    <div className={`pw-gdoc-shell ${fullscreen ? "is-fullscreen" : ""}`}>
+    <div className={`pw-studio-shell pw-doc-studio${fullscreen ? " is-fullscreen" : ""}`}>
       <input
-        id={`pw-gdoc-img-${file.id}`}
         ref={imageInputRef}
         type="file"
         accept="image/*"
         hidden
-        onChange={handleImageUpload}
+        onChange={handleImagePicked}
       />
 
-      {/* Compact Google Docs Top Chrome */}
-      <header className="pw-gdoc-header">
-        <div className="pw-gdoc-header-row">
-          <div className="pw-gdoc-title-group">
-            <IconButton label="Back to workspace" onClick={onBack}>
-              <ArrowLeft size={18} />
-            </IconButton>
-            <span className="pw-gdoc-doc-badge docx" aria-hidden="true">
-              <FileText size={16} />
-            </span>
-            <div className="pw-gdoc-title-stack">
-              <div className="pw-gdoc-title-line">
-                <input
-                  className="pw-gdoc-title-input"
-                  aria-label="Document title"
-                  value={docTitle}
-                  onChange={(e) => setDocTitle(e.target.value)}
-                  onBlur={() => {
-                    const clean = docTitle.trim();
-                    if (clean && clean !== file.name) onRename?.(clean);
-                    else setDocTitle(file.name);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") e.currentTarget.blur();
-                  }}
-                />
-                <IconButton
-                  label={file.favorite ? "Remove favorite" : "Favorite document"}
-                  className={`pw-gdoc-mini-icon ${file.favorite ? "pw-star-active" : ""}`}
-                  onClick={onToggleFavorite}
-                >
-                  <Star size={15} fill={file.favorite ? "currentColor" : "none"} />
-                </IconButton>
-                <span className="pw-gdoc-sync-pill">{dirty ? "Unsaved" : syncLabel}</span>
-              </div>
-              <nav className="pw-gdoc-menubar" aria-label="Document menus">
-                {Object.entries(menus).map(([name, items]) => (
-                  <MenuDropdown
-                    key={name}
-                    label={name}
-                    open={openMenu === name}
-                    onToggle={(force) =>
-                      setOpenMenu(force === false ? null : openMenu === name ? null : name)
-                    }
-                    items={items}
-                    onAction={handleMenuAction}
-                  />
-                ))}
-              </nav>
-            </div>
-          </div>
-
-          <div className="pw-gdoc-head-right">
-            <IconButton label="Version history" onClick={onOpenHistory}>
-              <Clock size={17} />
-            </IconButton>
-            <IconButton label="Ask Max" onClick={onAskMax}>
-              <Sparkles size={17} />
-            </IconButton>
-            <IconButton
-              label={fullscreen ? "Exit full screen" : "Maximize full screen"}
-              onClick={onToggleFullscreen}
-            >
-              {fullscreen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
-            </IconButton>
-            <Button kind="primary" icon={Save} disabled={!dirty} onClick={onSave}>
-              Save
-            </Button>
-          </div>
+      {/* Unified Slim Studio Topbar */}
+      <header className="pw-studio-topbar">
+        <div className="pw-studio-topbar-left">
+          <IconButton label="Back to Library" onClick={onBack}>
+            <ArrowLeft size={17} />
+          </IconButton>
+          <span className="pw-studio-format-badge">DOCX</span>
+          <StudioTitleInput
+            key={`${file?.id || "doc"}:${file?.name || ""}`}
+            name={file?.name || "Untitled Document"}
+            onRename={onRename}
+          />
+          <IconButton
+            label={file?.favorite ? "Remove favorite" : "Favorite document"}
+            className={file?.favorite ? "pw-star-active" : ""}
+            onClick={onToggleFavorite}
+          >
+            <Star size={15} fill={file?.favorite ? "currentColor" : "none"} />
+          </IconButton>
+          <span className="pw-studio-save-pill" title={syncLabel}>
+            <span
+              className={`pw-studio-save-dot${dirty ? " dirty" : ""}`}
+              aria-hidden="true"
+            />
+            <span>{dirty ? "Unsaved" : syncLabel}</span>
+          </span>
         </div>
 
-        {/* Single-Row Pill Formatting Bar */}
-        {!toolbarCollapsed && (
-          <div className="pw-gdoc-pillbar" role="toolbar" aria-label="Formatting toolbar">
-            <div className="pw-gdoc-pill-group">
-              <button type="button" className="pw-gdoc-tool" title="Undo (Ctrl+Z)" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => execCmd("undo")}>
-                <Undo2 size={15} />
-              </button>
-              <button type="button" className="pw-gdoc-tool" title="Redo (Ctrl+Y)" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => execCmd("redo")}>
-                <Redo2 size={15} />
-              </button>
-              <button type="button" className="pw-gdoc-tool" title="Print" onClick={() => window.print()}>
-                <Printer size={15} />
-              </button>
-            </div>
+        <div className="pw-studio-topbar-right">
+          <IconButton
+            label="Undo"
+            disabled={readOnly || !editor?.can().undo()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor?.chain().focus().undo().run()}
+          >
+            <Undo2 size={15} />
+          </IconButton>
+          <IconButton
+            label="Redo"
+            disabled={readOnly || !editor?.can().redo()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor?.chain().focus().redo().run()}
+          >
+            <Redo2 size={15} />
+          </IconButton>
 
-            <span className="pw-gdoc-sep" />
+          <select
+            className="pw-studio-select pw-tabular"
+            aria-label="Zoom"
+            value={zoom}
+            onChange={(e) => updateMeta({ zoom: Number(e.target.value) })}
+          >
+            {[50, 75, 90, 100, 125, 150, 200].map((z) => (
+              <option key={z} value={z}>
+                {z}%
+              </option>
+            ))}
+          </select>
 
-            <div className="pw-gdoc-pill-group">
-              <select
-                className="pw-gdoc-select"
-                aria-label="Zoom"
-                value={zoom}
-                onChange={(e) => {
-                  const z = Number(e.target.value);
-                  setZoom(z);
-                  syncMeta({ zoom: z });
-                }}
+          <Button
+            kind="primary"
+            icon={Save}
+            disabled={!dirty}
+            onClick={onSave}
+          >
+            Save
+          </Button>
+
+          <div className="pw-studio-more-wrap">
+            <Button
+              icon={Download}
+              aria-expanded={exportMenuOpen}
+              onClick={(e) => {
+                e.stopPropagation();
+                setExportMenuOpen((v) => !v);
+                setMoreMenuOpen(false);
+              }}
+            >
+              Export
+            </Button>
+            {exportMenuOpen && (
+              <div
+                className="pw-studio-menu-pop"
+                role="menu"
+                onClick={(e) => e.stopPropagation()}
               >
-                {[50, 75, 90, 100, 125, 150, 200].map((z) => (
-                  <option key={z} value={z}>{z}%</option>
-                ))}
-              </select>
-            </div>
-
-            <span className="pw-gdoc-sep" />
-
-            <div className="pw-gdoc-pill-group">
-              <select
-                className="pw-gdoc-select"
-                aria-label="Paragraph style"
-                disabled={readOnly}
-                defaultValue="p"
-                onChange={(e) => execCmd("formatBlock", e.target.value)}
-              >
-                <option value="p">Normal text</option>
-                <option value="h1">Heading 1</option>
-                <option value="h2">Heading 2</option>
-                <option value="h3">Heading 3</option>
-                <option value="pre">Code block</option>
-              </select>
-
-              <select
-                className="pw-gdoc-select"
-                aria-label="Font family"
-                disabled={readOnly}
-                value={fontFamily}
-                onChange={(e) => applyFontFamily(e.target.value)}
-              >
-                {FONT_FAMILIES.map((f) => (
-                  <option key={f.label} value={f.value}>{f.label}</option>
-                ))}
-              </select>
-
-              <div className="pw-gdoc-size-stepper" aria-label="Font size">
                 <button
                   type="button"
-                  className="pw-gdoc-tool"
-                  title="Decrease font size"
-                  disabled={readOnly}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFontSizePt(fontSize - 1)}
-                >
-                  −
-                </button>
-                <input
-                  type="number"
-                  aria-label="Font size in points"
-                  min={8}
-                  max={72}
-                  disabled={readOnly}
-                  value={fontSize}
-                  onChange={(e) => applyFontSizePt(Number(e.target.value) || 11)}
-                />
-                <button
-                  type="button"
-                  className="pw-gdoc-tool"
-                  title="Increase font size"
-                  disabled={readOnly}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFontSizePt(fontSize + 1)}
-                >
-                  +
-                </button>
-              </div>
-            </div>
-
-            <span className="pw-gdoc-sep" />
-
-            {/* Text decorations */}
-            <div className="pw-gdoc-pill-group">
-              <button type="button" className="pw-gdoc-tool" title="Bold (Ctrl+B)" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => execCmd("bold")}>
-                <Bold size={15} />
-              </button>
-              <button type="button" className="pw-gdoc-tool" title="Italic (Ctrl+I)" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => execCmd("italic")}>
-                <Italic size={15} />
-              </button>
-              <button type="button" className="pw-gdoc-tool" title="Underline (Ctrl+U)" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => execCmd("underline")}>
-                <Underline size={15} />
-              </button>
-              <button type="button" className="pw-gdoc-tool" title="Strikethrough" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => execCmd("strikeThrough")}>
-                <Strikethrough size={15} />
-              </button>
-
-              {/* Text color swatch popover */}
-              <div className="pw-gdoc-pop-wrap">
-                <button
-                  type="button"
-                  className="pw-gdoc-tool pw-gdoc-color-btn"
-                  title="Text color"
-                  disabled={readOnly}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setColorPop(colorPop === "text" ? null : "text");
+                  role="menuitem"
+                  className="pw-studio-menu-item"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    onExport?.("docx");
                   }}
                 >
-                  <span style={{ fontWeight: 700, fontSize: 13 }}>A</span>
-                  <span className="pw-gdoc-color-bar" style={{ background: textColor }} />
+                  <span>Export DOCX (.docx)</span>
                 </button>
-                {colorPop === "text" && (
-                  <div className="pw-gdoc-swatch-pop" onClick={(e) => e.stopPropagation()}>
-                    {TEXT_COLORS.map((c) => (
-                      <button
-                        key={c.value}
-                        type="button"
-                        className="pw-gdoc-swatch"
-                        title={c.label}
-                        style={{ background: c.value }}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => {
-                          setTextColor(c.value);
-                          execCmd("foreColor", c.value);
-                          setColorPop(null);
-                        }}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Highlight swatch popover */}
-              <div className="pw-gdoc-pop-wrap">
                 <button
                   type="button"
-                  className="pw-gdoc-tool pw-gdoc-color-btn"
-                  title="Highlight color"
-                  disabled={readOnly}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setColorPop(colorPop === "highlight" ? null : "highlight");
+                  role="menuitem"
+                  className="pw-studio-menu-item"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    onExport?.("html");
                   }}
                 >
-                  <Highlighter size={14} />
-                  <span className="pw-gdoc-color-bar" style={{ background: highlightColor === "transparent" ? "var(--border)" : highlightColor }} />
+                  <span>Export HTML (.html)</span>
                 </button>
-                {colorPop === "highlight" && (
-                  <div className="pw-gdoc-swatch-pop" onClick={(e) => e.stopPropagation()}>
-                    {HIGHLIGHT_COLORS.map((c) => (
-                      <button
-                        key={c.label}
-                        type="button"
-                        className="pw-gdoc-swatch"
-                        title={c.label}
-                        style={{
-                          background: c.value === "transparent" ? "var(--surface)" : c.value,
-                        }}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => {
-                          setHighlightColor(c.value);
-                          execCmd("hiliteColor", c.value);
-                          setColorPop(null);
-                        }}
-                      />
-                    ))}
-                  </div>
-                )}
+                <hr className="pw-gdoc-menu-div" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pw-studio-menu-item"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    if (onExport) onExport("print");
+                    else if (typeof window !== "undefined") window.print();
+                  }}
+                >
+                  <span className="pw-gdoc-menu-item-left">
+                    <Printer size={14} aria-hidden="true" />
+                    <span>Print / PDF</span>
+                  </span>
+                  <kbd>⌘P</kbd>
+                </button>
               </div>
-            </div>
-
-            <span className="pw-gdoc-sep" />
-
-            {/* Insert & Alignment & Lists */}
-            <div className="pw-gdoc-pill-group">
-              <button type="button" className="pw-gdoc-tool" title="Insert link" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => setLinkModal(true)}>
-                <Link2 size={15} />
-              </button>
-              <button type="button" className="pw-gdoc-tool" title="Insert image" disabled={readOnly} onClick={() => imageInputRef.current?.click()}>
-                <ImagePlus size={15} />
-              </button>
-              <button type="button" className="pw-gdoc-tool" title="Insert table" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={insertTable}>
-                <Table size={15} />
-              </button>
-            </div>
-
-            <span className="pw-gdoc-sep" />
-
-            <div className="pw-gdoc-pill-group">
-              <button type="button" className="pw-gdoc-tool" title="Align left" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => execCmd("justifyLeft")}>
-                <AlignLeft size={15} />
-              </button>
-              <button type="button" className="pw-gdoc-tool" title="Align center" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => execCmd("justifyCenter")}>
-                <AlignCenter size={15} />
-              </button>
-              <button type="button" className="pw-gdoc-tool" title="Align right" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => execCmd("justifyRight")}>
-                <AlignRight size={15} />
-              </button>
-              <select
-                className="pw-gdoc-select"
-                aria-label="Line height"
-                title="Line height"
-                disabled={readOnly}
-                value={lineSpacing}
-                onChange={(e) => {
-                  setLineSpacing(e.target.value);
-                  syncMeta({ lineSpacing: e.target.value });
-                }}
-              >
-                {[
-                  ["1.0", "1.0×"],
-                  ["1.15", "1.15×"],
-                  ["1.5", "1.5×"],
-                  ["1.75", "1.75×"],
-                  ["2.0", "2.0×"],
-                  ["2.5", "2.5×"],
-                ].map(([val, lbl]) => (
-                  <option key={val} value={val}>LH {lbl}</option>
-                ))}
-              </select>
-              <select
-                className="pw-gdoc-select"
-                aria-label="Space after paragraph"
-                title="Space after paragraph"
-                disabled={readOnly}
-                value={paraAfter}
-                onChange={(e) => {
-                  const next = Number(e.target.value);
-                  setParaAfter(next);
-                  syncMeta({ paraAfter: next });
-                }}
-              >
-                {[0, 4, 8, 12, 16, 24].map((px) => (
-                  <option key={px} value={px}>After {px}px</option>
-                ))}
-              </select>
-              <button type="button" className="pw-gdoc-tool" title="Decrease indent (Shift+Tab)" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => handleTabIndent(true)}>
-                <IndentDecrease size={15} />
-              </button>
-              <button type="button" className="pw-gdoc-tool" title="Increase indent / Tab" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => handleTabIndent(false)}>
-                <IndentIncrease size={15} />
-              </button>
-              <button type="button" className="pw-gdoc-tool" title="Checklist" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={insertChecklist}>
-                <CheckSquare size={15} />
-              </button>
-              <button type="button" className="pw-gdoc-tool" title="Bullet list" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => execCmd("insertUnorderedList")}>
-                <List size={15} />
-              </button>
-              <button type="button" className="pw-gdoc-tool" title="Numbered list" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => execCmd("insertOrderedList")}>
-                <ListOrdered size={15} />
-              </button>
-              <button type="button" className="pw-gdoc-tool" title="Clear formatting" disabled={readOnly} onMouseDown={(e) => e.preventDefault()} onClick={() => execCmd("removeFormat")}>
-                <Eraser size={15} />
-              </button>
-            </div>
-
-            <div className="pw-gdoc-pill-end">
-              <button
-                type="button"
-                className="pw-gdoc-mode-btn"
-                onClick={() => {
-                  const next = mode === "Editing" ? "Viewing" : "Editing";
-                  setMode(next);
-                  syncMeta({ protectedDoc: next === "Viewing" });
-                }}
-              >
-                {mode === "Editing" ? <Pencil size={13} /> : <Eye size={13} />}
-                <span>{mode}</span>
-              </button>
-              <button
-                type="button"
-                className="pw-gdoc-tool"
-                title="Hide toolbar"
-                onClick={() => setToolbarCollapsed(true)}
-              >
-                <ChevronUp size={15} />
-              </button>
-            </div>
+            )}
           </div>
-        )}
-        {toolbarCollapsed && (
-          <div className="pw-gdoc-collapsed-bar">
-            <button type="button" className="pw-gdoc-mode-btn" onClick={() => setToolbarCollapsed(false)}>
-              <ChevronDown size={14} /> Show formatting toolbar
+
+          <div className="pw-studio-more-wrap">
+            <IconButton
+              label="More document options"
+              aria-expanded={moreMenuOpen}
+              onClick={(e) => {
+                e.stopPropagation();
+                setMoreMenuOpen((v) => !v);
+                setExportMenuOpen(false);
+              }}
+            >
+              <MoreHorizontal size={17} />
+            </IconButton>
+            {moreMenuOpen && (
+              <div
+                className="pw-studio-menu-pop"
+                role="menu"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pw-studio-menu-item"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenHistory?.();
+                  }}
+                >
+                  <span className="pw-gdoc-menu-item-left">
+                    <Clock size={14} aria-hidden="true" />
+                    <span className="pw-tabular">
+                      Version history ({file?.versions?.length || 0})
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pw-studio-menu-item"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenCompare?.();
+                  }}
+                >
+                  <span className="pw-gdoc-menu-item-left">
+                    <SlidersHorizontal size={14} aria-hidden="true" />
+                    <span>Compare versions</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pw-studio-menu-item"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onDuplicate?.();
+                  }}
+                >
+                  <span className="pw-gdoc-menu-item-left">
+                    <Copy size={14} aria-hidden="true" />
+                    <span>Duplicate</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pw-studio-menu-item"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setFindOpen((v) => !v);
+                  }}
+                >
+                  <span className="pw-gdoc-menu-item-left">
+                    <Search size={14} aria-hidden="true" />
+                    <span>Find & Replace</span>
+                  </span>
+                  <kbd>⌘H</kbd>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pw-studio-menu-item"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onToggleFullscreen?.();
+                  }}
+                >
+                  <span className="pw-gdoc-menu-item-left">
+                    {fullscreen ? (
+                      <Minimize2 size={14} aria-hidden="true" />
+                    ) : (
+                      <Maximize2 size={14} aria-hidden="true" />
+                    )}
+                    <span>{fullscreen ? "Exit Fullscreen" : "Fullscreen"}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pw-studio-menu-item"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setShortcutsOpen(true);
+                  }}
+                >
+                  <span className="pw-gdoc-menu-item-left">
+                    <Keyboard size={14} aria-hidden="true" />
+                    <span>Keyboard shortcuts</span>
+                  </span>
+                  <kbd>⌘/</kbd>
+                </button>
+                <hr className="pw-gdoc-menu-div" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pw-studio-menu-item danger"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onTrash?.();
+                  }}
+                >
+                  <span className="pw-gdoc-menu-item-left">
+                    <Trash2 size={14} aria-hidden="true" />
+                    <span>Move to Trash</span>
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div
+            className="pw-studio-inspector-tabs"
+            role="group"
+            aria-label="Inspector and Folio AI controls"
+          >
+            <button
+              type="button"
+              className={`pw-studio-inspector-tab ${
+                inspectorOpen ? "active" : ""
+              }`}
+              onClick={() =>
+                inspectorOpen ? onCloseInspector?.() : onOpenInspector?.()
+              }
+            >
+              Format
+            </button>
+            <button
+              type="button"
+              className={`pw-studio-inspector-tab ${
+                assistantOpen ? "active" : ""
+              }`}
+              onClick={() => onToggleAssistant?.()}
+            >
+              <Sparkles size={13} />
+              <span>Folio AI</span>
+              <kbd className="pw-kbd">⌘J</kbd>
             </button>
           </div>
-        )}
+        </div>
       </header>
 
-      {/* Find & Replace inline bar */}
-      {findOpen && (
-        <div className="pw-gdoc-findbar">
-          <input
-            aria-label="Find in tab"
-            placeholder="Find…"
-            value={findText}
-            onChange={(e) => setFindText(e.target.value)}
-          />
-          <input
-            aria-label="Replace with"
-            placeholder="Replace with…"
-            value={replaceText}
-            onChange={(e) => setReplaceText(e.target.value)}
-          />
-          <Button type="button" disabled={readOnly} onClick={runFindReplace}>
-            Replace all
-          </Button>
-          <Button type="button" kind="text" onClick={() => setFindOpen(false)}>
-            Close
-          </Button>
-        </div>
-      )}
-
-      {/* Mobile Tabs Switcher Strip */}
-      <div className="pw-gdoc-mobile-tabs">
-        <button
-          type="button"
-          className="pw-gdoc-mobile-tab-toggle"
-          onClick={() => setSidebarOpen((v) => !v)}
-        >
-          <FileText size={14} />
-          <span>{activeTab?.title || "Tab 1"}</span>
-          <ChevronDown size={14} />
-        </button>
-        <button type="button" className="pw-gdoc-tool" title="Add tab" onClick={addTab}>
-          <Plus size={15} />
-        </button>
-      </div>
-
-      {/* Main Body: Left Document Tabs Sidebar + Ruler + Page */}
-      <div className={`pw-gdoc-body ${sidebarOpen ? "with-sidebar" : ""}`}>
+      {/* Main Studio Workspace: Tabs Rail + Paper Canvas + Single Right Inspector */}
+      <div className="pw-studio-workspace">
         {sidebarOpen ? (
-          <aside className="pw-gdoc-tabs-sidebar" aria-label="Document tabs">
+          <aside className="pw-doc-tabs-sidebar" aria-label="Document tabs">
             <div className="pw-gdoc-tabs-top">
-              <IconButton label="Collapse tabs sidebar" onClick={() => setSidebarOpen(false)}>
+              <IconButton
+                label="Collapse tabs sidebar"
+                onClick={() => setSidebarOpen(false)}
+              >
                 <PanelLeftClose size={16} />
               </IconButton>
             </div>
-            <div className="pw-gdoc-tabs-head">
+            <div className="pw-doc-tabs-head">
               <span>Document tabs</span>
-              <IconButton label="Add document tab" onClick={addTab}>
-                <Plus size={16} />
+              <IconButton label="Add document tab" onClick={addDocTab}>
+                <Plus size={15} />
               </IconButton>
             </div>
-            <div className="pw-gdoc-tabs-list">
+            <div className="pw-doc-tabs-list">
               {tabs.map((tab) => (
                 <div
                   key={tab.id}
-                  className={`pw-gdoc-tab-item ${tab.id === activeTab.id ? "active" : ""}`}
+                  className={`pw-doc-tab-item ${
+                    tab.id === activeTab?.id ? "active" : ""
+                  }`}
                 >
                   <button
                     type="button"
                     className="pw-gdoc-tab-btn"
-                    onClick={() => switchTab(tab.id)}
+                    onClick={() => switchDocTab(tab.id)}
                   >
-                    <FileText size={15} aria-hidden="true" />
+                    <FileText size={14} aria-hidden="true" />
                     <span>{tab.title}</span>
                   </button>
                   <div className="pw-gdoc-pop-wrap">
@@ -1035,7 +1221,10 @@ export default function DocxDocsEditor({
                       <MoreVertical size={14} />
                     </button>
                     {tabMenuId === tab.id && (
-                      <div className="pw-gdoc-menu-pop right" onClick={(e) => e.stopPropagation()}>
+                      <div
+                        className="pw-gdoc-menu-pop right"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
                           className="pw-gdoc-menu-item"
@@ -1051,7 +1240,7 @@ export default function DocxDocsEditor({
                           type="button"
                           className="pw-gdoc-menu-item"
                           onClick={() => {
-                            duplicateTab(tab);
+                            duplicateDocTab(tab);
                             setTabMenuId(null);
                           }}
                         >
@@ -1062,7 +1251,7 @@ export default function DocxDocsEditor({
                             type="button"
                             className="pw-gdoc-menu-item danger"
                             onClick={() => {
-                              deleteTab(tab.id);
+                              deleteDocTab(tab.id);
                               setTabMenuId(null);
                             }}
                           >
@@ -1078,70 +1267,832 @@ export default function DocxDocsEditor({
           </aside>
         ) : (
           <div className="pw-gdoc-sidebar-rail">
-            <IconButton label="Show document tabs" onClick={() => setSidebarOpen(true)}>
-              <PanelLeftOpen size={17} />
+            <IconButton
+              label="Show document tabs"
+              onClick={() => setSidebarOpen(true)}
+            >
+              <PanelLeftOpen size={16} />
             </IconButton>
           </div>
         )}
 
-        <div className="pw-gdoc-stage">
-          {showRuler && !pageless && (
-            <div className="pw-gdoc-ruler" aria-hidden="true">
-              <Ruler size={12} />
-              {[1, 2, 3, 4, 5, 6, 7].map((inch) => (
-                <span key={inch}>{inch}</span>
-              ))}
+        {/* Document Stage */}
+        <div className="pw-studio-canvas">
+          <div className="pw-doc-stage">
+            {/* Mobile Tabs Bar */}
+            <div className="pw-gdoc-mobile-tabs">
+              <button
+                type="button"
+                className="pw-gdoc-mobile-tab-toggle"
+                onClick={() => setSidebarOpen((v) => !v)}
+              >
+                <FileText size={14} />
+                <span>{activeTab?.title || "Tab 1"}</span>
+                <ChevronDown size={14} />
+              </button>
+              <IconButton label="Add document tab" onClick={addDocTab}>
+                <Plus size={15} />
+              </IconButton>
             </div>
-          )}
-          <div className={`pw-gdoc-ground ${pageless ? "pageless" : ""}`}>
-            <article
-              className={`pw-gdoc-paper ${orientation.toLowerCase()} ${pageSize.toLowerCase()} ${pageless ? "pageless" : ""}`}
-              style={{
-                padding: pageless ? "28px 32px" : marginPad,
-                lineHeight: lineSpacing,
-                "--doc-para-after": `${paraAfter}px`,
-                fontFamily,
-                fontSize: `${fontSize}pt`,
-                transform: zoom !== 100 ? `scale(${zoom / 100})` : undefined,
-                transformOrigin: "top center",
-              }}
-            >
-              {watermark !== "None" && (
-                <div className="pw-gdoc-watermark" aria-hidden="true">
-                  {watermark}
+
+            {showRuler && !pageless && (
+              <div className="pw-doc-ruler pw-tabular" aria-hidden="true">
+                <Ruler size={12} />
+                {[1, 2, 3, 4, 5, 6, 7].map((inch) => (
+                  <span key={inch}>{inch}</span>
+                ))}
+              </div>
+            )}
+
+            {findOpen && (
+              <div className="pw-doc-find-bar">
+                <input
+                  aria-label="Find in document"
+                  placeholder="Find…"
+                  value={findText}
+                  onChange={(e) => setFindText(e.target.value)}
+                />
+                <input
+                  aria-label="Replace with"
+                  placeholder="Replace with…"
+                  value={replaceText}
+                  onChange={(e) => setReplaceText(e.target.value)}
+                />
+                <span className="pw-muted pw-tabular" style={{ fontSize: 12 }}>
+                  {findText ? `${findMatches.length} matches` : ""}
+                </span>
+                <Button
+                  type="button"
+                  disabled={readOnly || !findMatches.length}
+                  onClick={runReplaceNext}
+                >
+                  Replace
+                </Button>
+                <Button
+                  type="button"
+                  disabled={readOnly || !findMatches.length}
+                  onClick={runReplaceAll}
+                >
+                  Replace all
+                </Button>
+                <IconButton
+                  label="Close find bar"
+                  onClick={() => setFindOpen(false)}
+                >
+                  <X size={15} />
+                </IconButton>
+              </div>
+            )}
+
+            <div className={`pw-doc-ground ${pageless ? "pageless" : ""}`}>
+              {pageless ? (
+                <div
+                  className="pw-doc-pageless"
+                  style={{
+                    width: "min(920px, 100%)",
+                    margin: "0 auto",
+                    padding: "32px 44px",
+                    borderRadius: "var(--radius-md)",
+                    border: "1px solid var(--border)",
+                    boxShadow: "var(--shadow-sm)",
+                    fontFamily,
+                    fontSize: `${fontSize}pt`,
+                    lineHeight: lineSpacing,
+                    "--doc-para-after": `${paraAfter}px`,
+                    transform: zoom !== 100 ? `scale(${zoomFactor})` : undefined,
+                    transformOrigin: "top center",
+                  }}
+                >
+                  <EditorContent editor={editor} className="pw-tiptap-editor" />
+                </div>
+              ) : (
+                <div
+                  style={{
+                    width: dims.widthPx * zoomFactor,
+                    minHeight: totalPagesHeight * zoomFactor,
+                    flexShrink: 0,
+                  }}
+                >
+                  <div
+                    ref={pagesWrapRef}
+                    data-zoom-factor={zoomFactor}
+                    className="pw-doc-pages-wrap"
+                    style={{
+                      width: dims.widthPx,
+                      minHeight: totalPagesHeight,
+                      transform: zoom !== 100 ? `scale(${zoomFactor})` : undefined,
+                      transformOrigin: "top left",
+                    }}
+                  >
+                    {/* Synchronized Physical Paper Backdrop Sheets */}
+                    {Array.from({ length: pageCount }, (_, pageIdx) => (
+                      <div
+                        key={pageIdx}
+                        className="pw-doc-page-sheet"
+                        style={{
+                          top: pageIdx * (dims.heightPx + PAGE_GAP_PX),
+                          height: dims.heightPx,
+                          paddingTop: dims.marginTop,
+                          paddingRight: dims.marginRight,
+                          paddingBottom: dims.marginBottom,
+                          paddingLeft: dims.marginLeft,
+                        }}
+                      >
+                        {watermark !== "None" && (
+                          <div className="pw-doc-watermark" aria-hidden="true">
+                            {watermark}
+                          </div>
+                        )}
+                        <div
+                          className="pw-doc-page-hf"
+                          style={{ height: dims.headerHeight }}
+                        >
+                          <input
+                            type="text"
+                            aria-label={`Page ${pageIdx + 1} header`}
+                            placeholder={pageIdx === 0 ? "Header…" : ""}
+                            value={headerText}
+                            readOnly={readOnly}
+                            onChange={(e) =>
+                              updateMeta({ headerText: e.target.value })
+                            }
+                          />
+                        </div>
+                        <div
+                          className="pw-doc-page-hf"
+                          style={{ height: dims.footerHeight }}
+                        >
+                          <input
+                            type="text"
+                            aria-label={`Page ${pageIdx + 1} footer`}
+                            placeholder={pageIdx === 0 ? "Footer…" : ""}
+                            value={footerText}
+                            readOnly={readOnly}
+                            onChange={(e) =>
+                              updateMeta({ footerText: e.target.value })
+                            }
+                          />
+                          {showPageNumbers && (
+                            <span className="pw-tabular" style={{ flexShrink: 0 }}>
+                              Page {pageIdx + 1} of {pageCount}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+
+                    {/* Single Live Tiptap Flow Over Sheets */}
+                    <div
+                      style={{
+                        position: "relative",
+                        zIndex: 1,
+                        paddingTop: dims.marginTop + dims.headerHeight,
+                        paddingRight: dims.marginRight,
+                        paddingBottom: dims.marginBottom + dims.footerHeight,
+                        paddingLeft: dims.marginLeft,
+                        fontFamily,
+                        fontSize: `${fontSize}pt`,
+                        lineHeight: lineSpacing,
+                        "--doc-para-after": `${paraAfter}px`,
+                      }}
+                    >
+                      <EditorContent editor={editor} className="pw-tiptap-editor" />
+                    </div>
+                  </div>
                 </div>
               )}
-              {!pageless && headerText && (
-                <header className="pw-gdoc-page-hf">{headerText}</header>
-              )}
-              <div
-                ref={editorRef}
-                className="pw-gdoc-editable"
-                contentEditable={!readOnly}
-                suppressContentEditableWarning
-                aria-label={`${file.name} — ${activeTab?.title || "Document"}`}
-                onInput={(e) => updateActiveContent(e.currentTarget.innerHTML)}
-                onKeyDown={(e) => {
-                  if (e.key === "Tab" && !readOnly) {
-                    e.preventDefault();
-                    handleTabIndent(e.shiftKey);
-                  }
-                }}
-              />
-              {!pageless && (footerText || showPageNumbers) && (
-                <footer className="pw-gdoc-page-hf bottom">
-                  <span>{footerText}</span>
-                  {showPageNumbers && <span>{activeTab?.title}</span>}
-                </footer>
-              )}
-            </article>
-          </div>
-          <div className="pw-gdoc-statusbar">
-            <span>{activeTab?.title} · {wordCount} words · {charCount} chars</span>
-            <span>{tabs.length} {tabs.length === 1 ? "tab" : "tabs"} · {totalWords} total words</span>
+            </div>
+
+            <div className="pw-doc-statusbar pw-tabular">
+              <span>
+                {activeTab?.title} · {wordCount} words · {charCount} chars
+              </span>
+              <span>
+                {pageless
+                  ? "Pageless"
+                  : `${pageSize} ${orientation} · ${pageCount} ${
+                      pageCount === 1 ? "page" : "pages"
+                    }`}{" "}
+                · {tabs.length} {tabs.length === 1 ? "tab" : "tabs"} · {totalWords} total
+                words
+              </span>
+            </div>
           </div>
         </div>
+
+        {/* Single Collapsible Right-Hand Inspector (Format | Folio AI) */}
+        {inspectorOpen && (
+          <>
+            <div
+              className="pw-studio-inspector-backdrop"
+              onClick={onCloseInspector}
+              aria-hidden="true"
+            />
+            <aside className="pw-studio-inspector" aria-label="Studio Inspector">
+              <div className="pw-studio-inspector-head">
+                <strong style={{ fontSize: "13px", fontWeight: 600 }}>Format</strong>
+                <IconButton label="Close inspector" onClick={onCloseInspector}>
+                  <X size={16} />
+                </IconButton>
+              </div>
+
+              <div className="pw-studio-inspector-body">
+                <>
+                    {/* Typography */}
+                    <InspectorSection title="Typography">
+                      <Select
+                        label="Style"
+                        disabled={readOnly}
+                        value={currentBlockStyle}
+                        options={[
+                          { value: "p", label: "Body" },
+                          { value: "h1", label: "Heading 1" },
+                          { value: "h2", label: "Heading 2" },
+                          { value: "h3", label: "Heading 3" },
+                        ]}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (!editor) return;
+                          if (v === "p") editor.chain().focus().setParagraph().run();
+                          else
+                            editor
+                              .chain()
+                              .focus()
+                              .toggleHeading({ level: Number(v.slice(1)) })
+                              .run();
+                        }}
+                      />
+                      <Select
+                        label="Font"
+                        disabled={readOnly}
+                        value={fontFamily}
+                        options={FONT_FAMILIES.map((f) => ({
+                          value: f.value,
+                          label: f.label,
+                        }))}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          updateMeta({ fontFamily: next });
+                          editor?.chain().focus().setFontFamily(next).run();
+                        }}
+                      />
+                      <div className="pw-row-between" style={{ gap: 8 }}>
+                        <span style={{ fontSize: 12, color: "var(--muted)" }}>
+                          Size (pt)
+                        </span>
+                        <div className="pw-gdoc-size-stepper">
+                          <button
+                            type="button"
+                            className="pw-studio-tool"
+                            title="Decrease font size"
+                            disabled={readOnly}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const next = Math.max(8, fontSize - 1);
+                              updateMeta({ fontSize: next });
+                              editor?.chain().focus().setFontSize(`${next}pt`).run();
+                            }}
+                          >
+                            −
+                          </button>
+                          <input
+                            type="number"
+                            aria-label="Font size in points"
+                            className="pw-tabular"
+                            min={8}
+                            max={72}
+                            disabled={readOnly}
+                            value={fontSize}
+                            onChange={(e) => {
+                              const next = Math.max(
+                                8,
+                                Math.min(72, Number(e.target.value) || 11),
+                              );
+                              updateMeta({ fontSize: next });
+                              editor?.chain().focus().setFontSize(`${next}pt`).run();
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="pw-studio-tool"
+                            title="Increase font size"
+                            disabled={readOnly}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const next = Math.min(72, fontSize + 1);
+                              updateMeta({ fontSize: next });
+                              editor?.chain().focus().setFontSize(`${next}pt`).run();
+                            }}
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="pw-row-wrap" style={{ gap: 4 }}>
+                        <IconButton
+                          label="Bold"
+                          disabled={readOnly}
+                          className={editor?.isActive("bold") ? "pw-brand" : ""}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => editor?.chain().focus().toggleBold().run()}
+                        >
+                          <Bold size={15} />
+                        </IconButton>
+                        <IconButton
+                          label="Italic"
+                          disabled={readOnly}
+                          className={editor?.isActive("italic") ? "pw-brand" : ""}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => editor?.chain().focus().toggleItalic().run()}
+                        >
+                          <Italic size={15} />
+                        </IconButton>
+                        <IconButton
+                          label="Underline"
+                          disabled={readOnly}
+                          className={editor?.isActive("underline") ? "pw-brand" : ""}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => editor?.chain().focus().toggleUnderline().run()}
+                        >
+                          <Underline size={15} />
+                        </IconButton>
+                        <IconButton
+                          label="Strikethrough"
+                          disabled={readOnly}
+                          className={editor?.isActive("strike") ? "pw-brand" : ""}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => editor?.chain().focus().toggleStrike().run()}
+                        >
+                          <Strikethrough size={15} />
+                        </IconButton>
+                        <IconButton
+                          label="Inline code"
+                          disabled={readOnly}
+                          className={editor?.isActive("code") ? "pw-brand" : ""}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => editor?.chain().focus().toggleCode().run()}
+                        >
+                          <Code size={15} />
+                        </IconButton>
+                        <IconButton
+                          label="Clear formatting"
+                          disabled={readOnly}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() =>
+                            editor?.chain().focus().unsetAllMarks().clearNodes().run()
+                          }
+                        >
+                          <Eraser size={15} />
+                        </IconButton>
+                      </div>
+
+                      <div style={{ display: "grid", gap: 6 }}>
+                        <span style={{ fontSize: 12, color: "var(--muted)" }}>
+                          Text color
+                        </span>
+                        <div className="pw-row-wrap" style={{ gap: 6 }}>
+                          {TEXT_COLORS.map((c) => (
+                            <button
+                              key={c.label}
+                              type="button"
+                              title={c.label}
+                              disabled={readOnly}
+                              className="pw-studio-swatch"
+                              style={{
+                                background: c.value || "var(--surface)",
+                                outline:
+                                  activeColor === c.value && c.value
+                                    ? "2px solid var(--brand)"
+                                    : undefined,
+                              }}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                if (!editor) return;
+                                if (!c.value) editor.chain().focus().unsetColor().run();
+                                else editor.chain().focus().setColor(c.value).run();
+                              }}
+                            />
+                          ))}
+                        </div>
+                        <span style={{ fontSize: 12, color: "var(--muted)" }}>
+                          Highlight
+                        </span>
+                        <div className="pw-row-wrap" style={{ gap: 6 }}>
+                          {HIGHLIGHT_COLORS.map((c) => (
+                            <button
+                              key={c.label}
+                              type="button"
+                              title={c.label}
+                              disabled={readOnly}
+                              className="pw-studio-swatch"
+                              style={{
+                                background: c.value || "var(--surface)",
+                                outline:
+                                  activeHighlight === c.value && c.value
+                                    ? "2px solid var(--brand)"
+                                    : undefined,
+                              }}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                if (!editor) return;
+                                if (!c.value)
+                                  editor.chain().focus().unsetHighlight().run();
+                                else
+                                  editor
+                                    .chain()
+                                    .focus()
+                                    .setHighlight({ color: c.value })
+                                    .run();
+                              }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    </InspectorSection>
+
+                    {/* Alignment & Spacing */}
+                    <InspectorSection title="Alignment & Spacing">
+                      <div className="pw-row-wrap" style={{ gap: 4 }}>
+                        <IconButton
+                          label="Align left"
+                          disabled={readOnly}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() =>
+                            editor?.chain().focus().setTextAlign("left").run()
+                          }
+                        >
+                          <AlignLeft size={15} />
+                        </IconButton>
+                        <IconButton
+                          label="Align center"
+                          disabled={readOnly}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() =>
+                            editor?.chain().focus().setTextAlign("center").run()
+                          }
+                        >
+                          <AlignCenter size={15} />
+                        </IconButton>
+                        <IconButton
+                          label="Align right"
+                          disabled={readOnly}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() =>
+                            editor?.chain().focus().setTextAlign("right").run()
+                          }
+                        >
+                          <AlignRight size={15} />
+                        </IconButton>
+                        <IconButton
+                          label="Justify"
+                          disabled={readOnly}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() =>
+                            editor?.chain().focus().setTextAlign("justify").run()
+                          }
+                        >
+                          <AlignJustify size={15} />
+                        </IconButton>
+                      </div>
+
+                      <div className="pw-form-grid">
+                        <Select
+                          label="Line spacing"
+                          disabled={readOnly}
+                          value={lineSpacing}
+                          options={["1.0", "1.15", "1.5", "1.75", "2.0", "2.5"].map(
+                            (v) => ({ value: v, label: `${v}×` }),
+                          )}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            updateMeta({ lineSpacing: next });
+                            editor?.chain().focus().setLineHeight(next).run();
+                          }}
+                        />
+                        <Select
+                          label="After para"
+                          disabled={readOnly}
+                          value={String(paraAfter)}
+                          options={[0, 4, 8, 12, 16, 24].map((px) => ({
+                            value: String(px),
+                            label: `${px}px`,
+                          }))}
+                          onChange={(e) =>
+                            updateMeta({ paraAfter: Number(e.target.value) })
+                          }
+                        />
+                      </div>
+                    </InspectorSection>
+
+                    {/* Lists & Tables */}
+                    <InspectorSection title="Lists & Tables">
+                      <div className="pw-row-wrap">
+                        <Button
+                          disabled={readOnly}
+                          icon={List}
+                          kind={editor?.isActive("bulletList") ? "primary" : ""}
+                          onClick={() =>
+                            editor?.chain().focus().toggleBulletList().run()
+                          }
+                        >
+                          Bullets
+                        </Button>
+                        <Button
+                          disabled={readOnly}
+                          icon={ListOrdered}
+                          kind={editor?.isActive("orderedList") ? "primary" : ""}
+                          onClick={() =>
+                            editor?.chain().focus().toggleOrderedList().run()
+                          }
+                        >
+                          Numbered
+                        </Button>
+                        <Button
+                          disabled={readOnly}
+                          icon={CheckSquare}
+                          kind={editor?.isActive("taskList") ? "primary" : ""}
+                          onClick={() =>
+                            editor?.chain().focus().toggleTaskList().run()
+                          }
+                        >
+                          Checklist
+                        </Button>
+                        <Button
+                          disabled={readOnly}
+                          icon={Quote}
+                          kind={editor?.isActive("blockquote") ? "primary" : ""}
+                          onClick={() =>
+                            editor?.chain().focus().toggleBlockquote().run()
+                          }
+                        >
+                          Quote
+                        </Button>
+                        <Button
+                          disabled={readOnly}
+                          icon={Link2}
+                          onClick={() => setLinkModal(true)}
+                        >
+                          Link
+                        </Button>
+                        <Button
+                          disabled={readOnly}
+                          icon={ImagePlus}
+                          onClick={() => imageInputRef.current?.click()}
+                        >
+                          Image
+                        </Button>
+                        <Button
+                          disabled={readOnly}
+                          icon={SeparatorHorizontal}
+                          onClick={() =>
+                            editor?.chain().focus().insertPageBreak().run()
+                          }
+                        >
+                          Page break
+                        </Button>
+                        <Button
+                          disabled={readOnly}
+                          icon={Table}
+                          onClick={() =>
+                            editor
+                              ?.chain()
+                              .focus()
+                              .insertTable({
+                                rows: 3,
+                                cols: 3,
+                                withHeaderRow: true,
+                              })
+                              .run()
+                          }
+                        >
+                          Table
+                        </Button>
+                      </div>
+
+                      {inTable && (
+                        <div className="pw-row-wrap" style={{ marginTop: 8 }}>
+                          <Button
+                            disabled={readOnly}
+                            onClick={() =>
+                              editor?.chain().focus().addRowAfter().run()
+                            }
+                          >
+                            + Row
+                          </Button>
+                          <Button
+                            disabled={readOnly}
+                            onClick={() =>
+                              editor?.chain().focus().addColumnAfter().run()
+                            }
+                          >
+                            + Col
+                          </Button>
+                          <Button
+                            disabled={readOnly}
+                            onClick={() =>
+                              editor?.chain().focus().deleteRow().run()
+                            }
+                          >
+                            − Row
+                          </Button>
+                          <Button
+                            disabled={readOnly}
+                            onClick={() =>
+                              editor?.chain().focus().deleteColumn().run()
+                            }
+                          >
+                            − Col
+                          </Button>
+                          <Button
+                            kind="danger"
+                            disabled={readOnly}
+                            onClick={() =>
+                              editor?.chain().focus().deleteTable().run()
+                            }
+                          >
+                            Delete table
+                          </Button>
+                        </div>
+                      )}
+                    </InspectorSection>
+
+                    {/* Page Setup */}
+                    <InspectorSection title="Page Setup">
+                      <Segments
+                        items={["Paged", "Pageless"]}
+                        value={pageless ? "Pageless" : "Paged"}
+                        onChange={(mode) =>
+                          updateMeta({ pageless: mode === "Pageless" })
+                        }
+                      />
+
+                      <div className="pw-form-grid">
+                        <Select
+                          label="Paper size"
+                          value={pageSize}
+                          options={["A4", "Letter", "Legal", "A5"]}
+                          onChange={(e) =>
+                            updateMeta({ pageSize: e.target.value })
+                          }
+                        />
+                        <Select
+                          label="Orientation"
+                          value={orientation}
+                          options={["Portrait", "Landscape"]}
+                          onChange={(e) =>
+                            updateMeta({ orientation: e.target.value })
+                          }
+                        />
+                      </div>
+
+                      <Select
+                        label="Margins"
+                        value={margins}
+                        options={["Normal", "Narrow", "Wide", "Custom"]}
+                        onChange={(e) => updateMeta({ margins: e.target.value })}
+                      />
+
+                      {margins === "Custom" && (
+                        <div className="pw-form-grid">
+                          {["top", "right", "bottom", "left"].map((side) => (
+                            <Field
+                              key={side}
+                              label={`${side[0].toUpperCase()}${side.slice(1)} (px)`}
+                              type="number"
+                              min={16}
+                              max={192}
+                              value={resolvedMargins[side]}
+                              onChange={(e) =>
+                                updateMeta({
+                                  margins: "Custom",
+                                  customMargins: {
+                                    ...resolvedMargins,
+                                    [side]: Number(e.target.value) || 72,
+                                  },
+                                })
+                              }
+                            />
+                          ))}
+                        </div>
+                      )}
+
+                      <Field
+                        label="Running header"
+                        placeholder="Document header…"
+                        value={headerText}
+                        onChange={(e) =>
+                          updateMeta({ headerText: e.target.value })
+                        }
+                      />
+                      <Field
+                        label="Running footer"
+                        placeholder="Document footer…"
+                        value={footerText}
+                        onChange={(e) =>
+                          updateMeta({ footerText: e.target.value })
+                        }
+                      />
+
+                      <Select
+                        label="Watermark"
+                        value={watermark}
+                        options={["None", "DRAFT", "CONFIDENTIAL", "FINAL"]}
+                        onChange={(e) =>
+                          updateMeta({ watermark: e.target.value })
+                        }
+                      />
+
+                      <Toggle
+                        label="Page numbers"
+                        description="Show Page X of Y in footer"
+                        checked={showPageNumbers}
+                        onChange={(v) => updateMeta({ showPageNumbers: v })}
+                      />
+                      <Toggle
+                        label="Show ruler"
+                        checked={showRuler}
+                        onChange={(v) => updateMeta({ showRuler: v })}
+                      />
+                      <Toggle
+                        label="Read-only lock"
+                        description={
+                          readOnly
+                            ? "Editing locked (view only)"
+                            : "Document is editable"
+                        }
+                        checked={readOnly}
+                        onChange={(v) => updateMeta({ protectedDoc: v })}
+                      />
+                    </InspectorSection>
+
+                    {/* Find & Replace */}
+                    <InspectorSection title="Find & Replace">
+                      <Field
+                        label="Find"
+                        placeholder="Search text…"
+                        value={findText}
+                        onChange={(e) => setFindText(e.target.value)}
+                      />
+                      <Field
+                        label="Replace with"
+                        placeholder="Replacement…"
+                        value={replaceText}
+                        onChange={(e) => setReplaceText(e.target.value)}
+                      />
+                      <div className="pw-row-between">
+                        <span className="pw-muted pw-tabular" style={{ fontSize: 12 }}>
+                          {findText ? `${findMatches.length} matches` : "Enter search term"}
+                        </span>
+                        <div className="pw-row-wrap">
+                          <Button
+                            disabled={readOnly || !findMatches.length}
+                            onClick={runReplaceNext}
+                          >
+                            Replace
+                          </Button>
+                          <Button
+                            kind="primary"
+                            disabled={readOnly || !findMatches.length}
+                            onClick={runReplaceAll}
+                          >
+                            Replace all
+                          </Button>
+                        </div>
+                      </div>
+                    </InspectorSection>
+
+                    {/* Document Info */}
+                    <InspectorSection title="Document Info">
+                      <p className="pw-muted pw-tabular">
+                        {wordCount} words · {charCount} characters · {pageCount}{" "}
+                        {pageCount === 1 ? "page" : "pages"}
+                      </p>
+                      <div className="pw-row-wrap" style={{ marginTop: 6 }}>
+                        <Button
+                          icon={readOnly ? Lock : Unlock}
+                          onClick={() => updateMeta({ protectedDoc: !readOnly })}
+                        >
+                          {readOnly ? "Unlock editing" : "Lock document"}
+                        </Button>
+                        <Button icon={FilePlus2} onClick={addDocTab}>
+                          New tab
+                        </Button>
+                      </div>
+                    </InspectorSection>
+                </>
+              </div>
+            </aside>
+          </>
+        )}
       </div>
+
+      {/* Floating Selection Bubble */}
+      <SelectionBubble
+        editor={editor}
+        readOnly={readOnly}
+        onOpenLink={() => setLinkModal(true)}
+      />
 
       {/* Modals */}
       {renamingTab && (
@@ -1155,8 +2106,11 @@ export default function DocxDocsEditor({
                 const nextTabs = tabs.map((t) =>
                   t.id === renamingTab.id ? { ...t, title: clean } : t,
                 );
-                setTabs(nextTabs);
-                syncMeta({ docTabs: nextTabs }, nextTabs, activeTabId);
+                onAnnotate?.({
+                  ...annotations,
+                  docTabs: nextTabs,
+                  activeTabId,
+                });
               }
               setRenamingTab(null);
             }}
@@ -1170,8 +2124,12 @@ export default function DocxDocsEditor({
               maxLength={60}
             />
             <div className="pw-form-actions">
-              <Button type="button" onClick={() => setRenamingTab(null)}>Cancel</Button>
-              <Button kind="primary" type="submit">Save</Button>
+              <Button type="button" onClick={() => setRenamingTab(null)}>
+                Cancel
+              </Button>
+              <Button kind="primary" type="submit">
+                Save
+              </Button>
             </div>
           </form>
         </Modal>
@@ -1184,131 +2142,82 @@ export default function DocxDocsEditor({
             onSubmit={(e) => {
               e.preventDefault();
               const safeUrl = linkUrl.trim();
-              if (safeUrl) {
-                const text = (linkLabel.trim() || safeUrl).replace(/[<>]/g, "");
-                execCmd("insertHTML", `<a href="${safeUrl.replace(/"/g, "")}" target="_blank" rel="noreferrer">${text}</a>`);
+              if (safeUrl && editor && !readOnly) {
+                const { empty } = editor.state.selection;
+                if (empty) {
+                  const text = linkLabel.trim() || safeUrl;
+                  editor
+                    .chain()
+                    .focus()
+                    .insertContent({
+                      type: "text",
+                      text,
+                      marks: [{ type: "link", attrs: { href: safeUrl } }],
+                    })
+                    .run();
+                } else {
+                  editor.chain().focus().setLink({ href: safeUrl }).run();
+                }
               }
               setLinkModal(false);
               setLinkUrl("https://");
               setLinkLabel("");
             }}
           >
-            <Field label="Text" value={linkLabel} onChange={(e) => setLinkLabel(e.target.value)} placeholder="Display text" />
-            <Field label="URL" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} required autoFocus />
+            <Field
+              label="Text"
+              value={linkLabel}
+              onChange={(e) => setLinkLabel(e.target.value)}
+              placeholder="Display text (optional when text is selected)"
+            />
+            <Field
+              label="URL"
+              value={linkUrl}
+              onChange={(e) => setLinkUrl(e.target.value)}
+              required
+              autoFocus
+            />
             <div className="pw-form-actions">
-              <Button type="button" onClick={() => setLinkModal(false)}>Cancel</Button>
-              <Button kind="primary" type="submit">Insert</Button>
+              <Button type="button" onClick={() => setLinkModal(false)}>
+                Cancel
+              </Button>
+              <Button kind="primary" type="submit">
+                Insert
+              </Button>
             </div>
           </form>
         </Modal>
       )}
 
-      {pageSetupOpen && (
-        <Modal title="Page setup" onClose={() => setPageSetupOpen(false)}>
-          <div className="pw-form">
-            <div className="pw-form-grid">
-              <Select
-                label="Orientation"
-                value={orientation}
-                options={["Portrait", "Landscape"]}
-                onChange={(e) => {
-                  setOrientation(e.target.value);
-                  syncMeta({ orientation: e.target.value });
-                }}
-              />
-              <Select
-                label="Page size"
-                value={pageSize}
-                options={["A4", "Letter", "Legal"]}
-                onChange={(e) => {
-                  setPageSize(e.target.value);
-                  syncMeta({ pageSize: e.target.value });
-                }}
-              />
-              <Select
-                label="Margins"
-                value={margins}
-                options={["Narrow", "Normal", "Wide"]}
-                onChange={(e) => {
-                  setMargins(e.target.value);
-                  syncMeta({ margins: e.target.value });
-                }}
-              />
-              <Select
-                label="Line spacing"
-                value={lineSpacing}
-                options={["1.15", "1.5", "2.0"]}
-                onChange={(e) => {
-                  setLineSpacing(e.target.value);
-                  syncMeta({ lineSpacing: e.target.value });
-                }}
-              />
-            </div>
-            <Select
-              label="Watermark"
-              value={watermark}
-              options={["None", "DRAFT", "CONFIDENTIAL", "FINAL"]}
-              onChange={(e) => {
-                setWatermark(e.target.value);
-                syncMeta({ watermark: e.target.value });
-              }}
-            />
-            <Field
-              label="Header text"
-              value={headerText}
-              onChange={(e) => {
-                setHeaderText(e.target.value);
-                syncMeta({ headerText: e.target.value });
-              }}
-            />
-            <Field
-              label="Footer text"
-              value={footerText}
-              onChange={(e) => {
-                setFooterText(e.target.value);
-                syncMeta({ footerText: e.target.value });
-              }}
-            />
-            <label className="pw-checkbox">
-              <input
-                type="checkbox"
-                checked={showPageNumbers}
-                onChange={(e) => {
-                  setShowPageNumbers(e.target.checked);
-                  syncMeta({ showPageNumbers: e.target.checked });
-                }}
-              />{" "}
-              Show tab footer label
-            </label>
-            <div className="pw-form-actions">
-              <Button kind="primary" type="button" onClick={() => setPageSetupOpen(false)}>Done</Button>
-            </div>
-          </div>
-        </Modal>
-      )}
-
-      {wordCountOpen && (
-        <Modal title="Word count" onClose={() => setWordCountOpen(false)}>
-          <div className="pw-form">
-            <p><strong>Current tab ({activeTab?.title}):</strong> {wordCount} words · {charCount} characters</p>
-            <p><strong>All tabs ({tabs.length}):</strong> {totalWords} words</p>
-            <div className="pw-form-actions">
-              <Button kind="primary" type="button" onClick={() => setWordCountOpen(false)}>Close</Button>
-            </div>
-          </div>
-        </Modal>
-      )}
-
       {shortcutsOpen && (
         <Modal title="Keyboard shortcuts" onClose={() => setShortcutsOpen(false)}>
-          <div className="pw-form">
-            <p><kbd>Ctrl+S</kbd> Save document</p>
-            <p><kbd>Ctrl+B / I / U</kbd> Bold / Italic / Underline</p>
-            <p><kbd>Ctrl+Z / Y</kbd> Undo / Redo</p>
-            <p><kbd>Ctrl+H</kbd> Find and replace</p>
-            <p><kbd>Ctrl+Shift+C</kbd> Word count</p>
+          <div className="pw-form pw-tabular">
+            <p>
+              <kbd>⌘S</kbd> Save document
+            </p>
+            <p>
+              <kbd>⌘B / I / U</kbd> Bold / Italic / Underline
+            </p>
+            <p>
+              <kbd>⌘↵</kbd> Insert page break
+            </p>
+            <p>
+              <kbd>⌘Z / ⇧⌘Z</kbd> Undo / Redo
+            </p>
+            <p>
+              <kbd>⌘H</kbd> Find and replace
+            </p>
+            <p>
+              <kbd>⌘J</kbd> Toggle Folio AI inspector
+            </p>
             <div className="pw-form-actions">
-              <Button kind="primary" type="button" onClick={() => setShortcutsOpen(false)}>Close</Button>
+              <Button
+                kind="primary"
+                type="button"
+                onClick={() => setShortcutsOpen(false)}
+              >
+                Close
+              </Button>
             </div>
           </div>
         </Modal>

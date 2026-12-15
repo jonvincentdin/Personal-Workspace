@@ -1,4 +1,4 @@
-import { Component, useEffect, useRef, useState } from "react";
+import { Component, useEffect, useMemo, useRef, useState } from "react";
 import {
   HashRouter,
   NavLink,
@@ -8,11 +8,11 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
+import { AnimatePresence, motion } from "motion/react";
 import {
   Search,
   Bell,
   Settings as SettingsIcon,
-  ChevronLeft,
   ChevronRight,
   PanelLeftClose,
   PanelLeftOpen,
@@ -33,23 +33,11 @@ import {
   FileText,
   Utensils,
   Download,
+  Activity,
 } from "lucide-react";
-import "@fontsource/plus-jakarta-sans/500.css";
-import "@fontsource/plus-jakarta-sans/600.css";
-import "@fontsource/plus-jakarta-sans/700.css";
-import "@fontsource/dm-sans/400.css";
-import "@fontsource/dm-sans/500.css";
-import "@fontsource/dm-sans/600.css";
-import "@fontsource/dm-sans/700.css";
 import "@fontsource/inter/400.css";
 import "@fontsource/inter/600.css";
 import "@fontsource/inter/700.css";
-import "@fontsource/manrope/400.css";
-import "@fontsource/manrope/600.css";
-import "@fontsource/manrope/700.css";
-import "@fontsource/ibm-plex-sans/400.css";
-import "@fontsource/ibm-plex-sans/600.css";
-import "@fontsource/ibm-plex-sans/700.css";
 import { StoreProvider, useStore } from "./components/Store";
 import Startup, { Brand } from "./components/Startup";
 import Plan, { TaskDialog } from "./components/Plan";
@@ -71,9 +59,15 @@ import {
   PrivateVault,
 } from "./components/Utilities";
 import { emails, navigation, route, slug } from "./data/fixtures";
-import { Button, Icon, IconButton, Mascot, Modal, Progress } from "./components/ui";
-import { playTap } from "./lib/soundEffects";
-import "./styles.css";
+import { Button, Icon, IconButton, Modal, Progress } from "./components/ui";
+import { playTap, setSoundEnabled } from "./lib/soundEffects";
+import {
+  FADE_FAST,
+  NativeMotionRoot,
+  PAGE_TRANSITION,
+  SPRING_SHEET,
+} from "./lib/motion";
+import "./styles/index.css";
 
 class ErrorBoundary extends Component {
   state = { error: false };
@@ -141,12 +135,71 @@ function getPinResetTokenFromUrl() {
   return "";
 }
 
+function buildSpaceEntries(spaceKey, driveAccounts) {
+  if (spaceKey === "inbox") {
+    return [
+      {
+        label: "All Inboxes",
+        to: route("inbox", "All Inboxes"),
+        slugKey: "all-inboxes",
+        icon: "All Inboxes",
+      },
+      ...(driveAccounts || []).map((acc, idx) => {
+        const displayName =
+          acc.label && !acc.label.includes("@")
+            ? acc.label
+            : acc.email
+              ? acc.email.split("@")[0]
+              : `Google Account ${idx + 1}`;
+        const initials =
+          displayName
+            .split(/\s+/)
+            .filter(Boolean)
+            .map((w) => w[0])
+            .slice(0, 2)
+            .join("")
+            .toUpperCase() || "G";
+        return {
+          label: displayName,
+          to: `/inbox/account-${encodeURIComponent(acc.key)}`,
+          slugKey: `account-${acc.key}`,
+          icon: "All Inboxes",
+          avatar: {
+            initials,
+            picture: acc.picture || "",
+            index: idx + 1,
+          },
+        };
+      }),
+      {
+        label: "Unread",
+        to: route("inbox", "Unread"),
+        slugKey: "unread",
+        icon: "Unread",
+      },
+      {
+        label: "Attachments",
+        to: route("inbox", "Attachments"),
+        slugKey: "attachments",
+        icon: "Attachments",
+      },
+    ];
+  }
+  return (navigation[spaceKey] || []).map((v) => ({
+    label: spaceKey === "workspace" && v === "App Drive" ? "Library" : v,
+    to: route(spaceKey, v),
+    slugKey: slug(v),
+    icon: v,
+  }));
+}
+
 function Application() {
   const {
     data,
     setData,
     assistant,
     setAssistant,
+    bringDocumentsToAssistant,
     companionActivity,
     setCompanionActivity,
     followCompanion,
@@ -166,6 +219,7 @@ function Application() {
     cancelBackgroundDownload,
     dismissBackgroundDownload,
   } = useStore();
+
   const [reminderQueue, setReminderQueue] = useState([]);
   const startupPrompted = useRef(false);
   const [resetToken, setResetToken] = useState(getPinResetTokenFromUrl);
@@ -177,13 +231,15 @@ function Application() {
   });
   const resumedSession = useRef(stage === "app");
   const pin = useRef(null);
-  const [primaryCollapsed, setPrimaryCollapsed] = useState(
-    () => data.settings?.collapseSidebarOnStart !== false,
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () => data.settings?.collapseSidebarOnStart === true,
   );
-  const [contextCollapsed, setContextCollapsed] = useState(false);
   const [search, setSearch] = useState(false);
   const [notifications, setNotifications] = useState(false);
   const [more, setMore] = useState(false);
+  const [mobileSubtabsOpen, setMobileSubtabsOpen] = useState(false);
+  const subtabTouchStartX = useRef(null);
   const [quick, setQuick] = useState(false);
   const [task, setTask] = useState(false);
   const [newDoc, setNewDoc] = useState(false);
@@ -191,80 +247,78 @@ function Application() {
   const [systemDark, setSystemDark] = useState(
     () => matchMedia("(prefers-color-scheme: dark)").matches,
   );
+
   const logoClicks = useRef(0);
   const logoTimer = useRef(null);
   const location = useLocation();
   const navigate = useNavigate();
+
   const space = location.pathname.split("/")[1];
   const active = Object.keys(navigation).includes(space) ? space : "plan";
-  const viewEntries =
-    active === "inbox"
-      ? [
-          { label: "All Inboxes", to: route("inbox", "All Inboxes"), slugKey: "all-inboxes", icon: "All Inboxes" },
-          ...(data.driveAccounts || []).map((acc, idx) => {
-            const displayName =
-              acc.label && !acc.label.includes("@")
-                ? acc.label
-                : acc.email
-                  ? acc.email.split("@")[0]
-                  : `Google Account ${idx + 1}`;
-            const initials = displayName
-              .split(/\s+/)
-              .filter(Boolean)
-              .map((w) => w[0])
-              .slice(0, 2)
-              .join("")
-              .toUpperCase() || "G";
-            return {
-              label: displayName,
-              to: `/inbox/account-${encodeURIComponent(acc.key)}`,
-              slugKey: `account-${acc.key}`,
-              icon: "All Inboxes",
-              avatar: {
-                initials,
-                picture: acc.picture || "",
-                index: idx + 1,
-              },
-            };
-          }),
-          { label: "Unread", to: route("inbox", "Unread"), slugKey: "unread", icon: "Unread" },
-          { label: "Attachments", to: route("inbox", "Attachments"), slugKey: "attachments", icon: "Attachments" },
-        ]
-      : navigation[active].map((v) => ({
-          label: v,
-          to: route(active, v),
-          slugKey: slug(v),
-          icon: v,
-        }));
-  const currentViewSeg = decodeURIComponent(location.pathname.split("/")[2] || "");
+  const activeSpaceLabel =
+    active === "workspace" ? "Library" : active[0].toUpperCase() + active.slice(1);
+  const primary = Object.keys(navigation);
+  const assistantContextKey = active === "lifestyle" ? "badi" : "max";
+  const isFullscreenEditor = location.pathname.includes("/workspace/fullscreen/");
+  const isEditorRoute =
+    location.pathname.includes("/editor/") || isFullscreenEditor;
+  const editorMatch = location.pathname.match(
+    /^\/workspace\/(?:editor|fullscreen)\/([^/?#]+)/,
+  );
+  const editorFileId = editorMatch ? editorMatch[1] : null;
+
+  const [expandedSpaces, setExpandedSpaces] = useState({});
+
+  const spaceEntriesMap = useMemo(() => {
+    const entries = {};
+    for (const s of Object.keys(navigation)) {
+      entries[s] = buildSpaceEntries(s, data.driveAccounts);
+    }
+    return entries;
+  }, [data.driveAccounts]);
+
+  const viewEntries = spaceEntriesMap[active] || [];
+  const currentViewSeg = decodeURIComponent(
+    location.pathname.split("/")[2] || "",
+  );
   const activeView =
     viewEntries.find((v) => v.slugKey === currentViewSeg)?.label ||
     (space === "settings"
       ? "Settings"
-      : location.pathname.includes("/editor/") || location.pathname.includes("/fullscreen/")
+      : location.pathname.includes("/editor/") ||
+          location.pathname.includes("/fullscreen/")
         ? "Document editor"
         : viewEntries[0]?.label || "");
+
   const theme =
     data.profile.theme === "system"
       ? systemDark
         ? "dark"
         : "light"
       : data.profile.theme;
+
+  useEffect(() => {
+    setSoundEnabled(data.settings?.soundEffects === true);
+  }, [data.settings?.soundEffects]);
+
   useEffect(() => {
     const media = matchMedia("(prefers-color-scheme: dark)");
     const change = () => setSystemDark(media.matches);
     media.addEventListener("change", change);
     return () => media.removeEventListener("change", change);
   }, []);
+
   useEffect(() => {
-    document.title = "Personal Workspace";
+    document.title = "Folio";
   }, []);
+
   useEffect(() => {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute("content", theme === "dark" ? "#121620" : "#FAF9F6");
+      meta.setAttribute("content", theme === "dark" ? "#111215" : "#F7F7F9");
     }
   }, [theme]);
+
   useEffect(() => {
     const syncResetTokenFromUrl = () => {
       const token = getPinResetTokenFromUrl();
@@ -280,31 +334,63 @@ function Application() {
       window.removeEventListener("hashchange", syncResetTokenFromUrl);
     };
   }, []);
+
   useEffect(() => {
     const keys = (e) => {
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        e.key.toLowerCase() === "k" &&
-        stage === "app"
-      ) {
+      if (stage !== "app") return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setSearch((v) => !v);
+        return;
       }
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        e.shiftKey &&
-        e.key === "." &&
-        stage === "app"
-      ) {
+      if (mod && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        if (assistant) {
+          setAssistant(null);
+          window.dispatchEvent(
+            new CustomEvent("pw:editor-inspector-sync", { detail: { action: "close-ai" } }),
+          );
+        } else {
+          if (isEditorRoute && editorFileId) {
+            bringDocumentsToAssistant([editorFileId], assistantContextKey);
+          } else {
+            setAssistant(assistantContextKey);
+          }
+          window.dispatchEvent(
+            new CustomEvent("pw:editor-inspector-sync", { detail: { action: "open-ai" } }),
+          );
+        }
+        return;
+      }
+      if (mod && e.key === "\\") {
+        e.preventDefault();
+        setSidebarCollapsed((v) => !v);
+        return;
+      }
+      if (mod && e.shiftKey && e.key === ".") {
         e.preventDefault();
         setAssistant(null);
         setVault(true);
+        return;
       }
-      if (e.key === "Escape") setAssistant(null);
+      if (e.key === "Escape") {
+        setAssistant(null);
+        setMobileSubtabsOpen(false);
+      }
     };
     window.addEventListener("keydown", keys);
     return () => window.removeEventListener("keydown", keys);
-  }, [stage, setAssistant]);
+  }, [
+    stage,
+    assistant,
+    setAssistant,
+    bringDocumentsToAssistant,
+    assistantContextKey,
+    isEditorRoute,
+    editorFileId,
+  ]);
+
   useEffect(() => {
     if (!Object.keys(drafts).length) return;
     const warn = (e) => {
@@ -314,15 +400,14 @@ function Application() {
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [drafts]);
+
   useEffect(() => {
     if (resumedSession.current) {
       resumedSession.current = false;
       fetchServerWorkspace();
     }
   }, [fetchServerWorkspace]);
-  useEffect(() => {
-    window.__pwSoundEnabled = data.settings?.soundEffects !== false;
-  }, [data.settings?.soundEffects]);
+
   function logo() {
     logoClicks.current++;
     clearTimeout(logoTimer.current);
@@ -330,14 +415,10 @@ function Application() {
       logoClicks.current = 0;
       setAssistant(null);
       setVault(true);
-    } else logoTimer.current = setTimeout(() => (logoClicks.current = 0), 1800);
-  }
-  useEffect(() => {
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) {
-      meta.setAttribute("content", theme === "dark" ? "#0f1320" : "#f5f7fc");
+    } else {
+      logoTimer.current = setTimeout(() => (logoClicks.current = 0), 1800);
     }
-  }, [theme]);
+  }
 
   function enter() {
     if (resetToken) {
@@ -346,12 +427,12 @@ function Application() {
       window.history.replaceState({}, "", cleanUrl);
     }
     startPinSession();
-    setPrimaryCollapsed(data.settings?.collapseSidebarOnStart !== false);
-    setContextCollapsed(false);
+    setSidebarCollapsed(data.settings?.collapseSidebarOnStart === true);
     setStage("app");
     navigate("/plan/calendar");
     fetchServerWorkspace();
   }
+
   function lock(which) {
     clearPinSession();
     setAssistant(null);
@@ -364,9 +445,11 @@ function Application() {
         : which,
     );
   }
-  const primary = Object.keys(navigation);
-  const assistantDog = active === "lifestyle" ? "badi" : "max";
+
   const unreadEmails = emails.filter((e) => e.unread).length;
+  const openTasksCount = (data.tasks || []).filter(
+    (t) => !t.archived && !["Completed", "Skipped"].includes(t.status),
+  ).length;
   const pendingReminders = buildPendingReminders(data);
   const activeMoment = companionMoment || reminderQueue[0] || null;
 
@@ -405,225 +488,263 @@ function Application() {
     ? "Offline"
     : serverConnected
       ? syncState === "synced"
-        ? "Saved to Neon"
-        : "Sync pending"
-      : "Device only";
+        ? "Synced"
+        : "Syncing"
+      : "Local";
 
-  const isFullscreenEditor = location.pathname.includes("/workspace/fullscreen/");
-  const isEditorRoute = location.pathname.includes("/editor/") || isFullscreenEditor;
+  const hasUnreadNotifications = (data.activity || []).some((n) => {
+    if (n.read) return false;
+    const m = data.settings?.mutedNotifications || {};
+    if (
+      m.neonSync &&
+      (n.category === "Activity" ||
+        /neon|saved on this device/i.test(n.detail || ""))
+    )
+      return false;
+    if (m.systemAlerts && n.category === "System") return false;
+    if (m.urgentReminders && n.category === "Reminders") return false;
+    return true;
+  });
+
+  function toggleFolioAi() {
+    if (assistant) {
+      setAssistant(null);
+      window.dispatchEvent(
+        new CustomEvent("pw:editor-inspector-sync", { detail: { action: "close-ai" } }),
+      );
+      return;
+    }
+    if (isEditorRoute && editorFileId) {
+      bringDocumentsToAssistant([editorFileId], assistantContextKey);
+    } else {
+      setAssistant(assistantContextKey);
+    }
+    window.dispatchEvent(
+      new CustomEvent("pw:editor-inspector-sync", { detail: { action: "open-ai" } }),
+    );
+  }
+
+  const userInitials = (data.profile.name || "PS")
+    .split(" ")
+    .filter(Boolean)
+    .map((w) => w[0])
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
 
   return (
     <div className="pw-root" data-theme={theme}>
       {stage === "app" ? (
         <div
-          className={`pw-app ${primaryCollapsed ? "primary-collapsed" : ""} ${contextCollapsed ? "context-collapsed" : ""} ${assistant ? "assistant-open" : ""} ${isEditorRoute ? "editor-route" : ""} ${isFullscreenEditor ? "fullscreen-route" : ""}`}
+          className={`pw-app ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${assistant ? "assistant-open" : ""} ${isEditorRoute ? "editor-route" : ""} ${isFullscreenEditor ? "fullscreen-route" : ""}`}
           data-space={space === "settings" ? "settings" : active}
         >
-          <aside className="pw-primary">
-            <div className="pw-primary-brand">
+          {/* Single Unified Translucent macOS Sidebar */}
+          <aside className="pw-sidebar" aria-label="Workspace navigation">
+            <div className="pw-sidebar-top">
               <Brand onClick={logo} />
-            </div>
-            <div className="pw-primary-scope">
-              <span className="pw-personal-dot" /> My personal space
-            </div>
-            <nav aria-label="Primary workspaces">
-              {primary.map((s) => (
-                <NavLink
-                  key={s}
-                  className={
-                    active === s && space !== "settings" ? "active" : ""
-                  }
-                  to={route(s)}
-                >
-                  <Icon name={s[0].toUpperCase() + s.slice(1)} />
-                  <span>{s[0].toUpperCase() + s.slice(1)}</span>
-                  {s === "inbox" && unreadEmails > 0 && (
-                    <small>{unreadEmails}</small>
-                  )}
-                </NavLink>
-              ))}
-            </nav>
-            <div className="pw-primary-bottom">
-              <div className="pw-device-note">
-                <span className="pw-status-dot" />
-                <span>
-                  {serverConnected && !data.settings.offline
-                    ? "Saved to Neon"
-                    : "Saved on this device"}
-                  <small>
-                    {serverConnected && !data.settings.offline
-                      ? "Neon Postgres synced"
-                      : "Local workspace"}
-                  </small>
-                </span>
-              </div>
-              <button
-                className={space === "settings" ? "active" : ""}
-                onClick={() => navigate("/settings")}
-              >
-                <SettingsIcon size={18} />
-                <span>Settings</span>
-              </button>
-              <button onClick={() => setPrimaryCollapsed(!primaryCollapsed)}>
-                {primaryCollapsed ? (
-                  <PanelLeftOpen size={18} />
-                ) : (
-                  <PanelLeftClose size={18} />
-                )}
-                <span>Collapse sidebar</span>
-              </button>
-              <button
-                className="pw-profile"
-                onClick={() => {
-                  navigate("/settings");
-                }}
-              >
-                <div className="pw-avatar">
-                  {(data.profile.name || "JD")
-                    .split(" ")
-                    .map((w) => w[0])
-                    .slice(0, 2)
-                    .join("")}
-                </div>
-                <span>
-                  <strong>
-                    {(data.profile.name || "Jon").split(" ")[0]}’s workspace
-                  </strong>
-                  <small>Just for you</small>
-                </span>
-                <ChevronRight size={15} />
-              </button>
-            </div>
-          </aside>
-          <aside className="pw-context">
-            <header>
-              <div>
-                <strong>{active[0].toUpperCase() + active.slice(1)}</strong>
-                <p>
-                  {active === "plan"
-                    ? "A day with a little direction."
-                    : active === "goals"
-                      ? "Something to look forward to."
-                      : active === "workspace"
-                        ? "A home for your ideas."
-                        : active === "lifestyle"
-                          ? "A little everyday care."
-                          : "A quiet place to catch up."}
-                </p>
-              </div>
               <IconButton
-                label="Collapse contextual navigation"
-                onClick={() => setContextCollapsed(true)}
+                label="Collapse sidebar (⌘\)"
+                onClick={() => setSidebarCollapsed(true)}
               >
-                <ChevronLeft size={16} />
+                <PanelLeftClose size={16} />
               </IconButton>
-            </header>
-            <nav aria-label={`${active} views`}>
-              {viewEntries.map((v) => (
-                <NavLink key={v.to} to={v.to}>
-                  {v.avatar ? (
-                    <span
-                      className={`pw-subtab-avatar account-${v.avatar.index}`}
-                      aria-hidden="true"
-                    >
-                      {v.avatar.picture ? (
-                        <img src={v.avatar.picture} alt="" referrerPolicy="no-referrer" />
-                      ) : (
-                        v.avatar.initials
-                      )}
-                    </span>
-                  ) : (
-                    <Icon name={v.icon} />
-                  )}
-                  <span>{v.label}</span>
-                  {v.label === "Tasks" && (
-                    <small>
-                      {
-                        data.tasks.filter(
-                          (t) =>
-                            !t.archived &&
-                            !["Completed", "Skipped"].includes(t.status),
-                        ).length
-                      }
-                    </small>
-                  )}
-                  {v.label === "Open Documents" && Object.keys(drafts).length > 0 && (
-                    <span className="pw-dirty-dot" />
-                  )}
-                </NavLink>
-              ))}
+            </div>
+
+            <button
+              type="button"
+              className="pw-sidebar-search"
+              onClick={() => setSearch(true)}
+            >
+              <Search size={14} />
+              <span>Search…</span>
+              <kbd>⌘K</kbd>
+            </button>
+
+            <nav className="pw-sidebar-nav" aria-label="Primary workspaces">
+              {primary.map((s) => {
+                const isExpanded = expandedSpaces[s] ?? s === active;
+                const isSpaceActive = active === s && space !== "settings";
+                const entries = spaceEntriesMap[s] || [];
+                const title =
+                  s === "workspace" ? "Library" : s[0].toUpperCase() + s.slice(1);
+                return (
+                  <div className="pw-nav-group" key={s}>
+                    <div className="pw-nav-group-head">
+                      <NavLink
+                        to={route(s)}
+                        className={`pw-nav-group-link ${isSpaceActive ? "active" : ""}`}
+                        onClick={() =>
+                          setExpandedSpaces((prev) => ({ ...prev, [s]: true }))
+                        }
+                      >
+                        <Icon name={title} size={15} />
+                        <span>{title}</span>
+                        {s === "inbox" && unreadEmails > 0 && (
+                          <small className="pw-nav-count">{unreadEmails}</small>
+                        )}
+                      </NavLink>
+                      <button
+                        type="button"
+                        className={`pw-nav-chevron ${isExpanded ? "expanded" : ""}`}
+                        aria-label={`${isExpanded ? "Collapse" : "Expand"} ${title}`}
+                        aria-expanded={isExpanded}
+                        onClick={() =>
+                          setExpandedSpaces((prev) => ({
+                            ...prev,
+                            [s]: !(prev[s] ?? s === active),
+                          }))
+                        }
+                      >
+                        <ChevronRight size={13} />
+                      </button>
+                    </div>
+                    {isExpanded && (
+                      <div className="pw-nav-children" role="group" aria-label={`${title} views`}>
+                        {entries.map((v) => (
+                          <NavLink
+                            key={v.to}
+                            to={v.to}
+                            className={({ isActive }) =>
+                              `pw-nav-sublink ${isActive ? "active" : ""}`
+                            }
+                          >
+                            {v.avatar ? (
+                              <span
+                                className={`pw-subtab-avatar account-${v.avatar.index}`}
+                                aria-hidden="true"
+                              >
+                                {v.avatar.picture ? (
+                                  <img
+                                    src={v.avatar.picture}
+                                    alt=""
+                                    referrerPolicy="no-referrer"
+                                  />
+                                ) : (
+                                  v.avatar.initials
+                                )}
+                              </span>
+                            ) : (
+                              <Icon name={v.icon} size={14} />
+                            )}
+                            <span>{v.label}</span>
+                            {v.label === "Tasks" && openTasksCount > 0 && (
+                              <small className="pw-nav-count">{openTasksCount}</small>
+                            )}
+                            {v.label === "Open Documents" &&
+                              Object.keys(drafts).length > 0 && (
+                                <span className="pw-dirty-dot" />
+                              )}
+                          </NavLink>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </nav>
-            <div className="pw-context-footer">
-              <div className="pw-small-calendar-icon">
-                <Icon name={active[0].toUpperCase() + active.slice(1)} />
+
+            <div className="pw-sidebar-footer">
+              <div className="pw-sidebar-status">
+                <span
+                  className={`pw-status-dot ${
+                    data.settings.offline
+                      ? "offline"
+                      : serverConnected && syncState !== "synced"
+                        ? "pending"
+                        : ""
+                  }`}
+                />
+                <span>
+                  {data.settings.offline
+                    ? "Offline mode"
+                    : serverConnected
+                      ? syncState === "synced"
+                        ? "Synced with Neon"
+                        : "Sync pending…"
+                      : "Saved on this device"}
+                </span>
               </div>
-              <strong>
-                {active === "plan"
-                  ? "One thing at a time."
-                  : active === "goals"
-                    ? "Keep a little wonder."
-                    : "Make a little room."}
-              </strong>
-              <p>
-                {active === "plan"
-                  ? "A plan is a guide, not a race. You’re doing just fine."
-                  : "Small things have a way of adding up."}
-              </p>
+              <div className="pw-sidebar-footer-actions">
+                <button
+                  type="button"
+                  className={`pw-sidebar-footer-btn ${space === "settings" ? "active" : ""}`}
+                  onClick={() => navigate("/settings")}
+                >
+                  <SettingsIcon size={15} />
+                  <span>Settings</span>
+                </button>
+                <IconButton
+                  label="Lock session"
+                  onClick={() => lock("pin-unlock")}
+                >
+                  <LockKeyhole size={15} />
+                </IconButton>
+              </div>
             </div>
           </aside>
+
+          {/* Main Work Area */}
           <div
             className={`pw-work-area ${companionActivity ? `spectating phase-${companionActivity.phase}` : ""}`}
           >
             <header className="pw-global-header">
-              <div className="pw-breadcrumb">
-                {contextCollapsed && (
+              <div className="pw-toolbar-left">
+                {sidebarCollapsed && (
                   <IconButton
-                    label="Expand contextual navigation"
-                    onClick={() => setContextCollapsed(false)}
+                    label="Show sidebar (⌘\)"
+                    className="pw-sidebar-toggle-desktop"
+                    onClick={() => setSidebarCollapsed(false)}
                   >
-                    <PanelLeftOpen size={18} />
+                    <PanelLeftOpen size={17} />
                   </IconButton>
                 )}
-                <span>
-                  {space === "settings"
-                    ? "Personal Workspace"
-                    : active[0].toUpperCase() + active.slice(1)}
-                </span>
-                <ChevronRight size={13} />
-                <strong>{activeView}</strong>
+                <div className="pw-breadcrumb">
+                  <span>
+                    {space === "settings"
+                      ? "Folio"
+                      : active === "workspace"
+                        ? "Library"
+                        : active[0].toUpperCase() + active.slice(1)}
+                  </span>
+                  <ChevronRight size={13} />
+                  <strong>{activeView}</strong>
+                </div>
               </div>
-              <button
-                className="pw-global-search"
-                onClick={() => setSearch(true)}
-              >
-                <Search size={16} />
-                <span>Search anything</span>
-                <kbd>⌘ K</kbd>
-              </button>
+
               <div className="pw-global-utilities">
-                <span
-                  className={`pw-save-state ${data.settings.offline ? "offline" : ""}`}
+                <button
+                  type="button"
+                  className={`pw-sync-pill ${data.settings.offline ? "offline" : ""}`}
+                  onClick={() => navigate("/settings")}
+                  title="Sync status & settings"
                 >
                   {data.settings.offline ? (
-                    <WifiOff size={14} />
+                    <WifiOff size={13} />
                   ) : (
-                    <span className="pw-status-dot" />
+                    <span
+                      className={`pw-status-dot ${
+                        serverConnected && syncState !== "synced" ? "pending" : ""
+                      }`}
+                    />
                   )}
                   <span>{saveStatusLabel}</span>
-                </span>
+                </button>
+
                 <button
                   type="button"
                   className={`pw-pulse-pill ${pendingReminders.length > 0 ? "has-alerts" : ""}`}
-                  aria-label="Open Max and Badi check-ins and stats"
+                  aria-label="Open daily check-ins and stats"
                   onClick={openCheckInOverlay}
                 >
-                  <Sparkles size={15} />
+                  <Activity size={14} />
                   <span>
                     {pendingReminders.length > 0
-                      ? `${pendingReminders.length} check-in${pendingReminders.length === 1 ? "" : "s"}`
-                      : "Pulse"}
+                      ? `${pendingReminders.length} due`
+                      : "Today"}
                   </span>
                 </button>
+
                 <IconButton
                   label="Quick add"
                   className="pw-header-add"
@@ -632,15 +753,17 @@ function Application() {
                     setQuick(true);
                   }}
                 >
-                  <Plus size={19} />
+                  <Plus size={18} />
                 </IconButton>
+
                 <IconButton
-                  label="Search workspace"
+                  label="Search workspace (⌘K)"
                   className="pw-mobile-search"
                   onClick={() => setSearch(true)}
                 >
-                  <Search size={19} />
+                  <Search size={17} />
                 </IconButton>
+
                 <div className="pw-notification-anchor">
                   <IconButton
                     label="Notifications"
@@ -648,102 +771,181 @@ function Application() {
                     aria-haspopup="dialog"
                     onClick={() => setNotifications((v) => !v)}
                   >
-                    <Bell size={19} />
-                    {(data.activity || []).some((n) => {
-                      if (n.read) return false;
-                      const m = data.settings?.mutedNotifications || {};
-                      if (
-                        m.neonSync &&
-                        (n.category === "Activity" ||
-                          /neon|saved on this device/i.test(n.detail || ""))
-                      )
-                        return false;
-                      if (m.systemAlerts && n.category === "System") return false;
-                      if (m.urgentReminders && n.category === "Reminders")
-                        return false;
-                      return true;
-                    }) && <span className="pw-bell-dot" />}
+                    <Bell size={17} />
+                    {hasUnreadNotifications && <span className="pw-bell-dot" />}
                   </IconButton>
                   {notifications && (
                     <Notifications onClose={() => setNotifications(false)} />
                   )}
                 </div>
+
+                {!isEditorRoute && (
+                  <button
+                    type="button"
+                    className={`pw-ai-toggle ${assistant ? "active" : ""}`}
+                    aria-label="Toggle Folio AI (⌘J)"
+                    aria-pressed={Boolean(assistant)}
+                    onClick={toggleFolioAi}
+                  >
+                    <Sparkles size={14} />
+                    <span>Folio AI</span>
+                    <kbd className="pw-kbd">⌘J</kbd>
+                  </button>
+                )}
+
                 <IconButton
                   label="Open menu and settings"
                   className="pw-mobile-menu-btn"
                   onClick={() => setMore(true)}
                 >
-                  <Menu size={20} />
+                  <Menu size={18} />
                   {unreadEmails > 0 && <span className="pw-bell-dot" />}
                 </IconButton>
+
                 <button
+                  type="button"
                   className="pw-avatar small"
                   aria-label="Open profile settings"
                   onClick={() => navigate("/settings")}
                 >
-                  {(data.profile.name || "JD")
-                    .split(" ")
-                    .map((w) => w[0])
-                    .slice(0, 2)
-                    .join("")}
+                  {userInitials}
                 </button>
               </div>
             </header>
-            {space !== "settings" && !location.pathname.includes("/editor/") && (
-              <nav
-                className="pw-mobile-context"
-                aria-label={`${active} section views`}
-              >
-                <div className="pw-mobile-pills">
-                  {viewEntries.map((v) => (
-                    <NavLink
-                      key={v.to}
-                      to={v.to}
-                      className={activeView === v.label ? "active" : ""}
+
+            {/* Mobile-Only Floating Middle-Left Edge Notch & Liquid Glass Subtabs Capsule */}
+            {space !== "settings" && !isEditorRoute && viewEntries.length > 0 && (
+              <>
+                {!mobileSubtabsOpen && (
+                  <div className="pw-subtab-edge-anchor">
+                    <button
+                      type="button"
+                      className="pw-subtab-edge-handle"
+                      aria-label={`Open ${activeSpaceLabel} subtabs`}
+                      aria-expanded={false}
+                      onClick={() => {
+                        playTap();
+                        setMobileSubtabsOpen(true);
+                      }}
+                      onTouchStart={(e) => {
+                        subtabTouchStartX.current =
+                          e.touches?.[0]?.clientX ?? null;
+                      }}
+                      onTouchMove={(e) => {
+                        if (subtabTouchStartX.current == null) return;
+                        const x =
+                          e.touches?.[0]?.clientX ?? subtabTouchStartX.current;
+                        if (x - subtabTouchStartX.current > 20) {
+                          subtabTouchStartX.current = null;
+                          playTap();
+                          setMobileSubtabsOpen(true);
+                        }
+                      }}
+                      onTouchEnd={() => {
+                        subtabTouchStartX.current = null;
+                      }}
                     >
-                      {v.avatar && (
-                        <span
-                          className={`pw-subtab-avatar account-${v.avatar.index}`}
-                          aria-hidden="true"
-                        >
-                          {v.avatar.picture ? (
-                            <img src={v.avatar.picture} alt="" referrerPolicy="no-referrer" />
-                          ) : (
-                            v.avatar.initials
-                          )}
-                        </span>
-                      )}
-                      <span>{v.label}</span>
-                      {v.label === "Tasks" &&
-                        data.tasks.filter(
-                          (t) =>
-                            !t.archived &&
-                            !["Completed", "Skipped"].includes(t.status),
-                        ).length > 0 && (
-                          <small>
-                            {
-                              data.tasks.filter(
-                                (t) =>
-                                  !t.archived &&
-                                  !["Completed", "Skipped"].includes(t.status),
-                              ).length
-                            }
-                          </small>
-                        )}
-                      {v.label === "Open Documents" &&
-                        Object.keys(drafts).length > 0 && (
-                          <span className="pw-dirty-dot" />
-                        )}
-                    </NavLink>
-                  ))}
-                </div>
-              </nav>
+                      <span className="pw-subtab-edge-bar" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+
+                <AnimatePresence>
+                  {mobileSubtabsOpen && (
+                    <div className="pw-subtab-popup-layer">
+                      <motion.div
+                        key="pw-subtab-backdrop"
+                        className="pw-subtab-popup-backdrop"
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        transition={FADE_FAST}
+                        onClick={() => setMobileSubtabsOpen(false)}
+                        aria-hidden="true"
+                      />
+                      <motion.nav
+                        key="pw-subtab-popup"
+                        className="pw-subtab-popup"
+                        aria-label={`${activeSpaceLabel} subtabs`}
+                        initial={{ opacity: 0, x: -16, scale: 0.9 }}
+                        animate={{ opacity: 1, x: 0, scale: 1 }}
+                        exit={{ opacity: 0, x: -12, scale: 0.92 }}
+                        transition={SPRING_SHEET}
+                        onTouchStart={(e) => {
+                          subtabTouchStartX.current =
+                            e.touches?.[0]?.clientX ?? null;
+                        }}
+                        onTouchMove={(e) => {
+                          if (subtabTouchStartX.current == null) return;
+                          const x =
+                            e.touches?.[0]?.clientX ?? subtabTouchStartX.current;
+                          if (subtabTouchStartX.current - x > 26) {
+                            subtabTouchStartX.current = null;
+                            setMobileSubtabsOpen(false);
+                          }
+                        }}
+                        onTouchEnd={() => {
+                          subtabTouchStartX.current = null;
+                        }}
+                      >
+                        <div className="pw-subtab-popup-list">
+                          {viewEntries.map((v) => (
+                            <NavLink
+                              key={v.to}
+                              to={v.to}
+                              className={activeView === v.label ? "active" : ""}
+                              onClick={() => {
+                                playTap();
+                                setMobileSubtabsOpen(false);
+                              }}
+                            >
+                              {v.avatar ? (
+                                <span
+                                  className={`pw-subtab-avatar account-${v.avatar.index}`}
+                                  aria-hidden="true"
+                                >
+                                  {v.avatar.picture ? (
+                                    <img
+                                      src={v.avatar.picture}
+                                      alt=""
+                                      referrerPolicy="no-referrer"
+                                    />
+                                  ) : (
+                                    v.avatar.initials
+                                  )}
+                                </span>
+                              ) : (
+                                <Icon name={v.label} size={15} />
+                              )}
+                              <span className="pw-subtab-popup-label">
+                                {v.label}
+                              </span>
+                              {v.label === "Tasks" && openTasksCount > 0 && (
+                                <small className="pw-subtab-popup-count pw-tabular">
+                                  {openTasksCount}
+                                </small>
+                              )}
+                              {v.label === "Open Documents" &&
+                                Object.keys(drafts).length > 0 && (
+                                  <span className="pw-dirty-dot" />
+                                )}
+                            </NavLink>
+                          ))}
+                        </div>
+                      </motion.nav>
+                    </div>
+                  )}
+                </AnimatePresence>
+              </>
             )}
+
             <div className="pw-body-and-assistant">
               <main className="pw-main" id="pw-main">
                 <a className="pw-skip" href="#pw-content">
                   Skip to content
                 </a>
+
+                {/* Minimal Native Live-Activity Pill (zero mascot imagery) */}
                 {companionActivity && (
                   <div
                     className={`pw-spectator-hud phase-${companionActivity.phase}`}
@@ -751,15 +953,11 @@ function Application() {
                     aria-live="polite"
                   >
                     <span className="pw-spectator-live-dot" />
-                    <Mascot
-                      path={companionActivity.mascotPath}
-                      alt={companionActivity.dog === "badi" ? "Badi" : "Max"}
-                      className="pw-spectator-avatar"
-                    />
+                    <span className="pw-spectator-icon" aria-hidden="true">
+                      <Sparkles size={14} />
+                    </span>
                     <span className="pw-spectator-text">
-                      <strong>
-                        {companionActivity.dog === "badi" ? "Badi" : "Max"}
-                      </strong>
+                      <strong>Folio AI</strong>
                       {" · "}
                       {companionActivity.actionLabel}
                     </span>
@@ -800,6 +998,7 @@ function Application() {
                     </div>
                   </div>
                 )}
+
                 {saveError && (
                   <div className="pw-error-banner">
                     Browser storage is full or unavailable. Changes remain in
@@ -812,166 +1011,186 @@ function Application() {
                     available.
                   </div>
                 )}
+
                 <div id="pw-content" className="pw-content">
-                  <Routes>
-                    <Route path="/plan/:view" element={<Plan />} />
-                    <Route path="/goals/:view" element={<Goals />} />
-                    <Route
-                      path="/workspace/all-documents"
-                      element={<Navigate to="/workspace/app-drive" replace />}
-                    />
-                    <Route
-                      path="/workspace/notes-library"
-                      element={<Navigate to="/workspace/app-drive" replace />}
-                    />
-                    <Route
-                      path="/workspace/recent-documents"
-                      element={<Navigate to="/workspace/app-drive" replace />}
-                    />
-                    <Route
-                      path="/workspace/open-documents"
-                      element={<Navigate to="/workspace/app-drive" replace />}
-                    />
-                    <Route path="/workspace/editor/:id" element={<Editors />} />
-                    <Route path="/workspace/fullscreen/:id" element={<Editors fullscreen />} />
-                    <Route path="/workspace/:view" element={<Workspace />} />
-                    <Route path="/lifestyle/:view" element={<Lifestyle />} />
-                    <Route path="/inbox/:view" element={<Inbox />} />
-                    <Route
-                      path="/settings"
-                      element={
-                        <Settings
-                          onLock={lock}
-                          onReplay={() => setStage("splash")}
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.div
+                      key={location.pathname}
+                      initial={PAGE_TRANSITION.initial}
+                      animate={PAGE_TRANSITION.animate}
+                      exit={PAGE_TRANSITION.exit}
+                      transition={PAGE_TRANSITION.transition}
+                    >
+                      <Routes location={location}>
+                        <Route path="/plan/:view" element={<Plan />} />
+                        <Route path="/goals/:view" element={<Goals />} />
+                        <Route
+                          path="/workspace/all-documents"
+                          element={<Navigate to="/workspace/app-drive" replace />}
                         />
-                      }
-                    />
-                    <Route
-                      path="*"
-                      element={<Navigate to="/plan/calendar" replace />}
-                    />
-                  </Routes>
+                        <Route
+                          path="/workspace/notes-library"
+                          element={<Navigate to="/workspace/app-drive" replace />}
+                        />
+                        <Route
+                          path="/workspace/recent-documents"
+                          element={<Navigate to="/workspace/app-drive" replace />}
+                        />
+                        <Route
+                          path="/workspace/open-documents"
+                          element={<Navigate to="/workspace/app-drive" replace />}
+                        />
+                        <Route path="/workspace/editor/:id" element={<Editors />} />
+                        <Route
+                          path="/workspace/fullscreen/:id"
+                          element={<Editors fullscreen />}
+                        />
+                        <Route path="/workspace/:view" element={<Workspace />} />
+                        <Route path="/lifestyle/:view" element={<Lifestyle />} />
+                        <Route path="/inbox/:view" element={<Inbox />} />
+                        <Route
+                          path="/settings"
+                          element={<Settings onLock={lock} />}
+                        />
+                        <Route
+                          path="*"
+                          element={<Navigate to="/plan/calendar" replace />}
+                        />
+                      </Routes>
+                    </motion.div>
+                  </AnimatePresence>
                 </div>
               </main>
               <Assistant />
             </div>
           </div>
-          {!assistant && !isEditorRoute && (
-            <button
-              type="button"
-              className={`pw-companion-launcher ${pendingReminders.length > 0 ? "has-alerts" : ""}`}
-              aria-label={`Ask ${assistantDog === "max" ? "Max" : "Badi"}`}
-              title={
-                data.profile.quiet
-                  ? `Ask ${assistantDog === "max" ? "Max" : "Badi"} (Quiet mode)`
-                  : assistantDog === "badi"
-                    ? "Ask Badi — Workouts & meals"
-                    : "Ask Max — Tasks, notes & plans"
-              }
-              onClick={() => setAssistant(assistantDog)}
-            >
-              <Mascot
-                path={`${assistantDog}/launchers/${assistantDog}_launcher_${data.profile.quiet || data.settings.offline ? "quiet" : "ready"}_01.png`}
-                alt={assistantDog === "max" ? "Max" : "Badi"}
-              />
-              {pendingReminders.length > 0 && (
-                <em className="pw-helper-badge">{pendingReminders.length}</em>
-              )}
-            </button>
-          )}
+
+          {/* Mobile Bottom Navigation (Super Tabs — Kept As-Is) */}
           <nav className="pw-bottom-nav" aria-label="Mobile workspaces">
             {primary.slice(0, 2).map((s) => (
               <NavLink
                 key={s}
                 className={active === s && space !== "settings" ? "active" : ""}
                 to={route(s)}
+                onClick={() => setMobileSubtabsOpen(false)}
               >
-                <Icon name={s[0].toUpperCase() + s.slice(1)} />
+                <Icon name={s[0].toUpperCase() + s.slice(1)} size={18} />
                 <span>{s[0].toUpperCase() + s.slice(1)}</span>
               </NavLink>
             ))}
             <button
               type="button"
-              className={`pw-bottom-helper ${assistant ? "active" : ""} ${pendingReminders.length > 0 ? "has-alerts" : ""}`}
-              aria-label={`Open ${assistantDog === "badi" ? "Badi" : "Max"} helper`}
-              onClick={() => setAssistant(assistant ? null : assistantDog)}
+              className={assistant ? "active" : ""}
+              aria-label="Toggle Folio AI"
+              onClick={() => {
+                setMobileSubtabsOpen(false);
+                toggleFolioAi();
+              }}
             >
-              <span className="pw-bottom-helper-avatar">
-                <Mascot
-                  path={`${assistantDog}/launchers/${assistantDog}_launcher_${data.profile.quiet || data.settings.offline ? "quiet" : "ready"}_01.png`}
-                  alt=""
-                />
-                {pendingReminders.length > 0 && (
-                  <em className="pw-helper-badge">{pendingReminders.length}</em>
-                )}
-              </span>
-              <span>{assistantDog === "badi" ? "Badi" : "Max"}</span>
+              <Sparkles size={18} />
+              {pendingReminders.length > 0 && (
+                <em className="pw-bottom-ai-badge">{pendingReminders.length}</em>
+              )}
+              <span>Folio AI</span>
             </button>
-            {primary.slice(2, 4).map((s) => (
-              <NavLink
-                key={s}
-                className={active === s && space !== "settings" ? "active" : ""}
-                to={route(s)}
-              >
-                <Icon name={s[0].toUpperCase() + s.slice(1)} />
-                <span>{s[0].toUpperCase() + s.slice(1)}</span>
-              </NavLink>
-            ))}
+            {primary.slice(2, 4).map((s) => {
+              const mobileLabel =
+                s === "workspace" ? "Library" : s[0].toUpperCase() + s.slice(1);
+              return (
+                <NavLink
+                  key={s}
+                  className={active === s && space !== "settings" ? "active" : ""}
+                  to={route(s)}
+                  onClick={() => setMobileSubtabsOpen(false)}
+                >
+                  <Icon name={mobileLabel} size={18} />
+                  <span>{mobileLabel}</span>
+                </NavLink>
+              );
+            })}
           </nav>
+
+          {/* Background Downloads Dock */}
           {(backgroundDownloads || []).length > 0 && (
-            <div className="pw-background-downloads-dock" role="status" aria-live="polite">
-              {backgroundDownloads.map((task) => (
-                <div key={task.id} className="pw-bg-download-card">
+            <div
+              className="pw-background-downloads-dock"
+              role="status"
+              aria-live="polite"
+            >
+              {backgroundDownloads.map((taskItem) => (
+                <div key={taskItem.id} className="pw-bg-download-card">
                   <div className="pw-bg-download-header">
                     <span className="pw-bg-download-title">
                       <Download size={14} />
                       <span>
-                        {task.status === "downloading"
-                          ? `Downloading offline: ${task.name}`
-                          : task.status === "completed"
-                            ? `Ready offline: ${task.name}`
-                            : `Download failed: ${task.name}`}
+                        {taskItem.status === "downloading"
+                          ? `Downloading offline: ${taskItem.name}`
+                          : taskItem.status === "completed"
+                            ? `Ready offline: ${taskItem.name}`
+                            : `Download failed: ${taskItem.name}`}
                       </span>
                     </span>
-                    <span className="pw-bg-download-pct">{task.progress}%</span>
+                    <span className="pw-bg-download-pct">
+                      {taskItem.progress}%
+                    </span>
                     <IconButton
-                      label={task.status === "downloading" ? "Cancel download" : "Dismiss"}
+                      label={
+                        taskItem.status === "downloading"
+                          ? "Cancel download"
+                          : "Dismiss"
+                      }
                       onClick={() =>
-                        task.status === "downloading"
-                          ? cancelBackgroundDownload(task.id)
-                          : dismissBackgroundDownload(task.id)
+                        taskItem.status === "downloading"
+                          ? cancelBackgroundDownload(taskItem.id)
+                          : dismissBackgroundDownload(taskItem.id)
                       }
                     >
                       <X size={13} />
                     </IconButton>
                   </div>
-                  {task.status === "downloading" && (
+                  {taskItem.status === "downloading" && (
                     <div className="pw-bg-download-meta">
-                      {task.currentName && task.type === "folder" ? (
-                        <small>{task.currentName} ({task.current}/{task.total})</small>
+                      {taskItem.currentName && taskItem.type === "folder" ? (
+                        <small>
+                          {taskItem.currentName} ({taskItem.current}/
+                          {taskItem.total})
+                        </small>
                       ) : null}
-                      <Progress value={task.progress} />
+                      <Progress value={taskItem.progress} />
                     </div>
                   )}
                 </div>
               ))}
             </div>
           )}
+
+          {/* Toast */}
           {toast && (
             <div className="pw-toast" role="status">
-              <Check size={18} />
+              <Check size={16} />
               <span>{toast.message}</span>
-              {toast.undo && <button onClick={undo}>Undo</button>}
+              {toast.undo && (
+                <button type="button" onClick={undo}>
+                  Undo
+                </button>
+              )}
               <IconButton
                 label="Dismiss notification"
                 onClick={() => setToast(null)}
               >
-                <X size={15} />
+                <X size={14} />
               </IconButton>
             </div>
           )}
-          {search && <CommandSearch onClose={() => setSearch(false)} />}
+
+          {search && (
+            <CommandSearch
+              onClose={() => setSearch(false)}
+              onToggleAi={toggleFolioAi}
+            />
+          )}
           {vault && <PrivateVault onClose={() => setVault(false)} />}
+
           {more && (
             <Modal title="Workspace menu" onClose={() => setMore(false)}>
               <div className="pw-more-menu">
@@ -990,6 +1209,14 @@ function Application() {
                     sub: "Jump to any task, note, goal, or screen",
                     icon: Search,
                     fn: () => setSearch(true),
+                  },
+                  {
+                    label: "Folio AI",
+                    sub: "Ask or propose actions for this page (⌘J)",
+                    icon: Sparkles,
+                    fn: () => {
+                      if (!assistant) toggleFolioAi();
+                    },
                   },
                   {
                     label: "Settings & appearance",
@@ -1012,6 +1239,7 @@ function Application() {
                 ].map(({ label, sub, icon: Glyph, fn }) => (
                   <button
                     key={label}
+                    type="button"
                     className="pw-more-item"
                     onClick={() => {
                       setMore(false);
@@ -1020,26 +1248,27 @@ function Application() {
                     }}
                   >
                     <span className="pw-more-icon">
-                      <Glyph size={18} />
+                      <Glyph size={17} />
                     </span>
                     <span className="pw-more-copy">
                       <strong>{label}</strong>
                       <small>{sub}</small>
                     </span>
-                    <ChevronRight size={17} />
+                    <ChevronRight size={16} />
                   </button>
                 ))}
               </div>
             </Modal>
           )}
+
           {quick && (
             <Modal
-              title={`Add to ${active[0].toUpperCase() + active.slice(1)}`}
+              title={`Add to ${activeSpaceLabel}`}
               onClose={() => setQuick(false)}
             >
               <div className="pw-quick-add">
                 <p className="pw-quick-sub">
-                  Actions available in {active[0].toUpperCase() + active.slice(1)}.
+                  Quick actions in {activeSpaceLabel}.
                 </p>
                 <div className="pw-quick-grid">
                   {(active === "workspace"
@@ -1048,37 +1277,39 @@ function Application() {
                           "New document",
                           "Note, DOCX, XLSX, MD, or JSON",
                           FileText,
-                          "tone-workspace",
                           () => setNewDoc(true),
                         ],
                         [
                           "New folder",
-                          "Organize your App Drive",
+                          "Organize your Library",
                           Plus,
-                          "tone-workspace",
                           () =>
                             window.dispatchEvent(
-                              new CustomEvent("pw:workspace-action", { detail: "new-folder" }),
+                              new CustomEvent("pw:workspace-action", {
+                                detail: "new-folder",
+                              }),
                             ),
                         ],
                         [
                           "Import files",
                           "Images, documents, PDFs & media",
                           Download,
-                          "tone-workspace",
                           () =>
                             window.dispatchEvent(
-                              new CustomEvent("pw:workspace-action", { detail: "import-files" }),
+                              new CustomEvent("pw:workspace-action", {
+                                detail: "import-files",
+                              }),
                             ),
                         ],
                         [
                           "Link cloud video",
                           "Stream from Google Drive or URL",
                           ArrowUpRight,
-                          "tone-workspace",
                           () =>
                             window.dispatchEvent(
-                              new CustomEvent("pw:workspace-action", { detail: "cloud-video" }),
+                              new CustomEvent("pw:workspace-action", {
+                                detail: "cloud-video",
+                              }),
                             ),
                         ],
                       ]
@@ -1088,21 +1319,18 @@ function Application() {
                             "New task",
                             "Add to your schedule",
                             CheckSquare,
-                            "tone-plan",
                             () => setTask(true),
                           ],
                           [
                             "New project",
                             "Build a step-by-step chain",
                             Target,
-                            "tone-plan",
                             () => navigate("/plan/projects"),
                           ],
                           [
                             "New routine",
                             "Create a repeatable habit",
                             Sparkles,
-                            "tone-plan",
                             () => navigate("/plan/routines"),
                           ],
                         ]
@@ -1112,7 +1340,6 @@ function Application() {
                               "New goal",
                               "Add to your bucket list",
                               Target,
-                              "tone-goals",
                               () => navigate("/goals/bucket-list"),
                             ],
                           ]
@@ -1122,21 +1349,18 @@ function Application() {
                                 "Log meal",
                                 "Track calories & protein",
                                 Utensils,
-                                "tone-lifestyle",
                                 () => navigate("/lifestyle/nutrition"),
                               ],
                               [
                                 "Start workout",
                                 "Open your workout presets",
-                                Sparkles,
-                                "tone-lifestyle",
+                                Activity,
                                 () => navigate("/lifestyle/workouts"),
                               ],
                               [
                                 "Log measurement",
                                 "Update weight & BMI",
                                 Check,
-                                "tone-lifestyle",
                                 () => navigate("/lifestyle/measurements"),
                               ],
                             ]
@@ -1145,74 +1369,71 @@ function Application() {
                                 "Task",
                                 "Add to your schedule",
                                 CheckSquare,
-                                "tone-plan",
                                 () => setTask(true),
                               ],
                               [
                                 "Document",
                                 "Note, doc, or sheet",
                                 FileText,
-                                "tone-workspace",
                                 () => setNewDoc(true),
                               ],
                             ]
-                  ).map(([label, sub, Glyph, tone, fn]) => (
+                  ).map(([label, sub, Glyph, fn]) => (
                     <button
                       key={label}
                       type="button"
-                      className={`pw-quick-card ${tone}`}
+                      className="pw-quick-card"
                       onClick={() => {
                         setQuick(false);
                         fn();
                       }}
                     >
                       <span className="pw-quick-icon">
-                        <Glyph size={20} />
+                        <Glyph size={18} />
                       </span>
                       <span className="pw-quick-copy">
                         <strong>{label}</strong>
                         <small>{sub}</small>
                       </span>
                       <span className="pw-quick-arrow" aria-hidden="true">
-                        <ArrowUpRight size={16} />
+                        <ArrowUpRight size={15} />
                       </span>
                     </button>
                   ))}
                 </div>
                 <button
                   type="button"
-                  className="pw-quick-helper"
+                  className="pw-quick-ai-row"
                   onClick={() => {
                     setQuick(false);
-                    setAssistant(assistantDog);
+                    setAssistant(assistantContextKey);
                   }}
                 >
-                  <Mascot
-                    path={`${assistantDog}/launchers/${assistantDog}_launcher_ready_01.png`}
-                    alt={assistantDog === "badi" ? "Badi" : "Max"}
-                    className="pw-quick-helper-art"
-                  />
+                  <span className="pw-quick-ai-icon" aria-hidden="true">
+                    <Sparkles size={17} />
+                  </span>
                   <span className="pw-quick-copy">
-                    <strong>Ask {assistantDog === "badi" ? "Badi" : "Max"} instead</strong>
+                    <strong>Ask Folio AI instead</strong>
                     <small>
-                      {assistantDog === "badi"
-                        ? "Log meals, BMI, or start a workout by chatting"
-                        : "Add one or multiple tasks in a single message"}
+                      Draft tasks, notes, meals, or updates for this page in one
+                      message
                     </small>
                   </span>
-                  <ChevronRight size={18} />
+                  <kbd className="pw-kbd">⌘J</kbd>
                 </button>
               </div>
             </Modal>
           )}
+
           {task && <TaskDialog onClose={() => setTask(false)} />}
           {newDoc && <NewDocument onClose={() => setNewDoc(false)} />}
+
           <CompanionMoments
             moment={activeMoment}
             queueCount={companionMoment ? 1 : reminderQueue.length}
             onClose={closeMoment}
             onNext={nextMoment}
-            onOpenAssistant={(dog) => setAssistant(dog)}
+            onOpenAssistant={(dog) => setAssistant(dog || assistantContextKey)}
             onMarkAllRead={() =>
               setData((d) => ({
                 ...d,
@@ -1223,11 +1444,11 @@ function Application() {
         </div>
       ) : stage === "expired" ? (
         <div className="pw-session-expired">
-          <Brand onClick={() => setStage("welcome")} />
-          <h1>A little pause.</h1>
+          <Brand onClick={() => setStage("pin-unlock")} />
+          <h1>Session locked</h1>
           <p>
-            Your session has locked due to inactivity. Your workspace records
-            remain safely stored.
+            Your session locked due to inactivity. Your workspace records remain
+            safely stored.
           </p>
           <Button
             kind="primary"
@@ -1237,9 +1458,8 @@ function Application() {
               )
             }
           >
-            Return through PIN
+            Unlock with PIN
           </Button>
-          <Button onClick={() => setStage("welcome")}>Switch user</Button>
         </div>
       ) : (
         <Startup
@@ -1261,11 +1481,13 @@ function Application() {
 export default function PersonalWorkspace() {
   return (
     <ErrorBoundary>
-      <HashRouter>
-        <StoreProvider>
-          <Application />
-        </StoreProvider>
-      </HashRouter>
+      <NativeMotionRoot>
+        <HashRouter>
+          <StoreProvider>
+            <Application />
+          </StoreProvider>
+        </HashRouter>
+      </NativeMotionRoot>
     </ErrorBoundary>
   );
 }

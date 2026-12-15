@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { AnimatePresence, motion } from "motion/react";
 import {
   Plus,
   ChevronLeft,
@@ -18,10 +19,14 @@ import {
   SlidersHorizontal,
   Folder,
   FolderOpen,
+  Sparkles,
+  ListTodo,
   X,
 } from "lucide-react";
 import { useStore } from "./Store";
 import { TODAY, uid } from "../data/fixtures";
+import { FADE_FAST, SPRING_SNAPPY } from "../lib/motion";
+import { useUnifiedDrag } from "../lib/drag";
 import {
   Button,
   IconButton,
@@ -36,7 +41,8 @@ import {
   InlineAdd,
   Progress,
   Disclosure,
-  HelperCard,
+  InlineBanner,
+  Toolbar,
 } from "./ui";
 
 function FocusTimer({
@@ -62,7 +68,7 @@ function FocusTimer({
   return (
     <div className="pw-focus">
       <h2>{title}</h2>
-      <strong>
+      <strong className="pw-tabular">
         {mins}:{secs}
       </strong>
       <p>
@@ -97,7 +103,7 @@ function FocusTimer({
 }
 
 function recurrencePreview(task, count = 4) {
-  if (!task.date || task.repeat === "Never") return [];
+  if (!task?.date || !task.repeat || task.repeat === "Never") return [];
   const result = [];
   const date = new Date(`${task.date}T12:00:00`);
   const days = task.days || ["Mon", "Tue", "Wed", "Thu", "Fri"];
@@ -138,7 +144,22 @@ export function TaskDialog({ task, date, onClose }) {
   const { add, update, data, notify } = useStore();
   const [form, setForm] = useState(
     task
-      ? structuredClone(task)
+      ? {
+          title: "",
+          date: "",
+          time: "",
+          duration: 30,
+          priority: "None",
+          project: "Personal",
+          status: "To do",
+          repeat: "Never",
+          notes: "",
+          checklist: [],
+          reminder: "None",
+          tags: "",
+          days: ["Mon", "Tue", "Wed", "Thu", "Fri"],
+          ...structuredClone(task),
+        }
       : {
           title: "",
           date: date || "",
@@ -169,7 +190,7 @@ export function TaskDialog({ task, date, onClose }) {
       "Personal",
       "University",
       "Portfolio",
-      ...data.projects.map((p) => p.title).filter(Boolean),
+      ...(data?.projects || []).map((p) => p.title).filter(Boolean),
     ]),
   );
 
@@ -199,13 +220,13 @@ export function TaskDialog({ task, date, onClose }) {
       task._occurrenceDate &&
       scope === "This occurrence"
     ) {
-      const original = data.tasks.find((t) => t.id === task.id);
+      const original = (data?.tasks || []).find((t) => t.id === task.id);
       update(
         "tasks",
         task.id,
         {
           occurrences: {
-            ...original.occurrences,
+            ...(original?.occurrences || {}),
             [task._occurrenceDate]: changes,
           },
         },
@@ -479,7 +500,7 @@ export function TaskDialog({ task, date, onClose }) {
               label="Linked note"
               options={[
                 { value: "", label: "No linked note" },
-                ...data.files
+                ...(data?.files || [])
                   .filter((f) => !f.deleted && f.type === "note")
                   .map((f) => ({ value: f.id, label: f.name })),
               ]}
@@ -487,11 +508,11 @@ export function TaskDialog({ task, date, onClose }) {
               onChange={(e) => set("linkedNote", e.target.value)}
             />
             <div className="pw-field">
-              <span>Attach reference files from App Drive</span>
+              <span>Attach reference files from Library</span>
               <div className="pw-task-drive-picker">
                 <div className="pw-rag-crumbs">
                   <button type="button" onClick={() => setDriveFolder("")}>
-                    <FolderOpen size={13} /> App Drive
+                    <FolderOpen size={13} /> Library
                   </button>
                   {driveFolder
                     .split("/")
@@ -510,20 +531,20 @@ export function TaskDialog({ task, date, onClose }) {
                 </div>
                 <input
                   className="pw-rag-picker-search"
-                  placeholder="Search App Drive files…"
+                  placeholder="Search Library files…"
                   value={driveSearch}
                   onChange={(e) => setDriveSearch(e.target.value)}
                 />
                 <div className="pw-rag-picker-list">
                   {(() => {
-                    const activeDriveFiles = (data.files || []).filter((f) => !f.deleted);
+                    const activeDriveFiles = (data?.files || []).filter((f) => !f.deleted);
                     const allDriveFolders = Array.from(
                       new Set(
                         [
                           "Personal",
                           "Projects",
                           "Travel",
-                          ...(data.folders || []),
+                          ...(data?.folders || []),
                           ...activeDriveFiles.map((f) => f.folder).filter(Boolean),
                         ].flatMap((fp) => {
                           const parts = String(fp).split("/").filter(Boolean);
@@ -582,7 +603,11 @@ export function TaskDialog({ task, date, onClose }) {
                     if (!childFolders.length && !folderFiles.length) {
                       return (
                         <p className="pw-rag-picker-empty">
-                          {q ? "No matching files." : "This folder is empty."}
+                          {q
+                            ? "No matching files."
+                            : !driveFolder
+                              ? "No Library files yet."
+                              : "This folder is empty."}
                         </p>
                       );
                     }
@@ -617,7 +642,7 @@ export function TaskDialog({ task, date, onClose }) {
                               <span className="pw-rag-item-copy">
                                 <strong>{f.name}</strong>
                                 <small>
-                                  {(f.type || "file").toUpperCase()} · {f.folder || "App Drive"}
+                                  {(f.type || "file").toUpperCase()} · {f.folder || "Library"}
                                 </small>
                               </span>
                             </button>
@@ -660,7 +685,7 @@ export function TaskDialog({ task, date, onClose }) {
           </Disclosure>
           <div className="pw-checklist">
             <h3>Little steps</h3>
-            {form.checklist.map((c, i) => (
+            {(form.checklist || []).map((c, i) => (
               <label className="pw-checkbox" key={i}>
                 <input
                   type="checkbox"
@@ -668,7 +693,7 @@ export function TaskDialog({ task, date, onClose }) {
                   onChange={(e) =>
                     set(
                       "checklist",
-                      form.checklist.map((item, j) =>
+                      (form.checklist || []).map((item, j) =>
                         i === j ? { ...item, done: e.target.checked } : item,
                       ),
                     )
@@ -680,7 +705,7 @@ export function TaskDialog({ task, date, onClose }) {
             <InlineAdd
               placeholder="Add a step"
               onAdd={(title) =>
-                set("checklist", [...form.checklist, { title, done: false }])
+                set("checklist", [...(form.checklist || []), { title, done: false }])
               }
             />
           </div>
@@ -731,42 +756,57 @@ export function TaskDialog({ task, date, onClose }) {
 }
 export function TaskRow({ task, onOpen }) {
   const { update } = useStore();
+  const done = task.status === "Completed";
   return (
     <div className="pw-task-row">
       <button
-        className={`pw-check ${task.status === "Completed" ? "checked" : ""}`}
-        aria-label={`${task.status === "Completed" ? "Reopen" : "Complete"} ${task.title}`}
+        type="button"
+        className={`pw-check ${done ? "checked" : ""}`}
+        aria-label={`${done ? "Reopen" : "Complete"} ${task.title}`}
         onClick={() =>
           update(
             "tasks",
             task.id,
             {
-              status: task.status === "Completed" ? "To do" : "Completed",
+              status: done ? "To do" : "Completed",
               completedAt: new Date().toISOString(),
             },
-            task.status === "Completed" ? "Task reopened" : "Task completed",
+            done ? "Task reopened" : "Task completed",
             "/plan/history",
           )
         }
       >
-        {task.status === "Completed" && <Check size={13} />}
+        <AnimatePresence mode="wait" initial={false}>
+          {done && (
+            <motion.span
+              key="check"
+              initial={{ scale: 0.65, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.65, opacity: 0 }}
+              transition={SPRING_SNAPPY}
+              style={{ display: "inline-flex" }}
+            >
+              <Check size={13} />
+            </motion.span>
+          )}
+        </AnimatePresence>
       </button>
-      <button className="pw-task-title" onClick={() => onOpen(task)}>
-        <strong className={task.status === "Completed" ? "struck" : ""}>
+      <button type="button" className="pw-task-title" onClick={() => onOpen(task)}>
+        <strong className={done ? "struck" : ""}>
           {task.title}
         </strong>
         <span>
-          {task.project}
+          {task.project || "Personal"}
           {task.time ? ` · ${task.time}` : ""}
-          {task.repeat !== "Never" && ` · ${task.repeat}`}
+          {task.repeat && task.repeat !== "Never" ? ` · ${task.repeat}` : ""}
         </span>
       </button>
-      <span className="pw-task-time">{task.time || "Anytime"}</span>
-      {task.date && task.date < TODAY && task.status !== "Completed" && (
+      <span className="pw-task-time pw-tabular">{task.time || "Anytime"}</span>
+      {task.date && task.date < TODAY && !done && (
         <Badge tone="red">Overdue</Badge>
       )}
-      {task.priority !== "None" && (
-        <span className={`pw-priority ${task.priority.toLowerCase()}`}>
+      {task.priority && task.priority !== "None" && (
+        <span className={`pw-priority ${(task.priority || "").toLowerCase()}`}>
           <Flag size={13} />
           {task.priority}
         </span>
@@ -785,10 +825,11 @@ export function TaskRow({ task, onOpen }) {
 function Calendar({ onTask, onNew }) {
   const { data, setAssistant } = useStore();
   const navigate = useNavigate();
+  const { getDragProps, getDropProps } = useUnifiedDrag({ type: "calendar-task" });
   const [month, setMonth] = useState(new Date(TODAY + "T12:00"));
   const [selected, setSelected] = useState(TODAY);
   const [view, setView] = useState(() =>
-    window.innerWidth <= 780 ? "Agenda" : "Month",
+    typeof window !== "undefined" && window.innerWidth <= 780 ? "Agenda" : "Month",
   );
   const [filter, setFilter] = useState("All");
   const [calFilterOpen, setCalFilterOpen] = useState(false);
@@ -810,12 +851,12 @@ function Calendar({ onTask, onNew }) {
   );
   const events = useMemo(() => {
     const rows = [];
-    data.tasks
+    (data?.tasks || [])
       .filter((t) => !t.archived && !["Completed", "Skipped"].includes(t.status))
       .forEach((task) => {
         if (!task.date) return;
         const dates =
-          task.repeat === "Never"
+          !task.repeat || task.repeat === "Never"
             ? [task.date]
             : [task.date, ...recurrencePreview(task, 60)];
         [...new Set(dates)].forEach((date) =>
@@ -832,7 +873,7 @@ function Calendar({ onTask, onNew }) {
           }),
         );
       });
-    data.goals
+    (data?.goals || [])
       .filter((g) => g.date && !g.archived)
       .forEach((g) =>
         rows.push({
@@ -844,7 +885,7 @@ function Calendar({ onTask, onNew }) {
           path: "/goals/bucket-list",
         }),
       );
-    const firstPreset = data.presets.find((p) => !p.archived);
+    const firstPreset = (data?.presets || []).find((p) => !p.archived);
     if (firstPreset) {
       rows.push({
         id: "workout",
@@ -857,7 +898,7 @@ function Calendar({ onTask, onNew }) {
     }
     rows.push({
       id: "measure",
-      date: `${TODAY.slice(0, 7)}-${String(data.settings.measurementDay).padStart(2, "0")}`,
+      date: `${TODAY.slice(0, 7)}-${String(data?.settings?.measurementDay ?? 1).padStart(2, "0")}`,
       time: "08:00",
       title: "Height & weight check-in",
       type: "Reminder",
@@ -892,6 +933,8 @@ function Calendar({ onTask, onNew }) {
     return d;
   });
   const todayCount = events.filter((e) => e.date === TODAY && !e.done).length;
+  const unscheduledTasks = (data?.tasks || []).filter((t) => !t.date && !t.archived);
+  const unscheduledGoals = (data?.goals || []).filter((g) => !g.date && !g.archived);
   return (
     <>
       <PageTitle
@@ -902,24 +945,27 @@ function Calendar({ onTask, onNew }) {
           New event
         </Button>
       </PageTitle>
-      <HelperCard
-        dog="max"
-        mascot="max/costumes/max_costume_calendar_01.png"
+      <InlineBanner
         dismissKey="plan-calendar"
-        quiet={data.profile.quiet}
+        quiet={data?.profile?.quiet}
         title={
           todayCount > 0
-            ? `Max checked today — ${todayCount} ${todayCount === 1 ? "thing" : "things"} on your schedule.`
-            : "Your calendar looks nice and open today."
+            ? `Today's schedule — ${todayCount} ${todayCount === 1 ? "item" : "items"} on your schedule.`
+            : "Your calendar is clear today."
         }
         text={
           todayCount > 0
-            ? "Tap any day below to check what’s ahead, or let Max help rearrange your plan."
-            : "Add something whenever you’re ready, or tell Max what you want to schedule."
+            ? "Tap any day below to check what’s ahead, or let Folio AI help rearrange your plan."
+            : "Add something whenever you’re ready, or ask Folio AI what you want to schedule."
         }
         actions={[
           { label: "Add for today", icon: Plus, onClick: () => onNew(TODAY) },
-          { label: "Ask Max", kind: "text", onClick: () => setAssistant("max") },
+          {
+            label: "Ask Folio AI",
+            kind: "text",
+            icon: Sparkles,
+            onClick: () => setAssistant("max"),
+          },
         ]}
       />
       <div className="pw-week-strip" aria-label="Quick 7-day picker">
@@ -937,7 +983,7 @@ function Calendar({ onTask, onNew }) {
               }}
             >
               <span>{d.toLocaleDateString("en-US", { weekday: "short" })}</span>
-              <strong>{d.getDate()}</strong>
+              <strong className="pw-tabular">{d.getDate()}</strong>
               {count > 0 && <em aria-label={`${count} items`} />}
             </button>
           );
@@ -945,7 +991,7 @@ function Calendar({ onTask, onNew }) {
       </div>
       <div className="pw-calendar-toolbar">
         <div className="pw-row-wrap">
-          <h2>
+          <h2 className="pw-tabular">
             {month.toLocaleDateString("en-US", {
               month: "long",
               year: "numeric",
@@ -1013,20 +1059,22 @@ function Calendar({ onTask, onNew }) {
                 {cells.map((d, i) => {
                   const date = iso(d);
                   const dayEvents = events.filter((e) => e.date === date);
+                  const dropProps = getDropProps(date, {
+                    mode: "inside",
+                    onDrop: (dragData) => {
+                      if (!dragData?.task || dragData.fromDate === date) return;
+                      onTask({ ...dragData.task, date });
+                    },
+                  });
                   return (
                     <div
                       key={i}
                       className={`pw-calendar-cell ${d.getMonth() !== mo ? "muted" : ""} ${date === selected ? "selected" : ""}`}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={(e) => {
-                        const task = data.tasks.find(
-                          (t) => t.id === e.dataTransfer.getData("text/plain"),
-                        );
-                        if (task) onTask({ ...task, date });
-                      }}
+                      {...dropProps}
                     >
                       <button
-                        className={`pw-date-num ${date === TODAY ? "today" : ""}`}
+                        type="button"
+                        className={`pw-date-num pw-tabular ${date === TODAY ? "today" : ""}`}
                         aria-label={`Show ${date}`}
                         onClick={() => setSelected(date)}
                         onDoubleClick={() => onNew(date)}
@@ -1035,24 +1083,31 @@ function Calendar({ onTask, onNew }) {
                       </button>
                       {dayEvents.slice(0, 3).map((ev, j) => (
                         <button
-                          draggable={!!ev.task}
-                          onDragStart={(e) =>
-                            e.dataTransfer.setData("text/plain", ev.id)
-                          }
-                          key={ev.id + j}
+                          type="button"
+                          {...(ev.task
+                            ? getDragProps(`${ev.id}::${ev.date}`, {
+                                taskId: ev.id,
+                                task: ev.task,
+                                fromDate: ev.date,
+                              })
+                            : {})}
+                          key={`${ev.id}-${ev.date}-${j}`}
                           className={`pw-calendar-event ${ev.type.toLowerCase()} ${ev.done ? "done" : ""}`}
                           onClick={() => {
                             setSelected(date);
                             open(ev);
                           }}
                         >
-                          <span>{ev.time ? ev.time.slice(0, 5) : ev.type}</span>
+                          <span className="pw-tabular">
+                            {ev.time ? ev.time.slice(0, 5) : ev.type}
+                          </span>
                           <strong>{ev.title}</strong>
                         </button>
                       ))}
                       {dayEvents.length > 3 && (
                         <button
-                          className="pw-overflow"
+                          type="button"
+                          className="pw-overflow pw-tabular"
                           onClick={() => {
                             setSelected(date);
                             setView("Day");
@@ -1062,6 +1117,7 @@ function Calendar({ onTask, onNew }) {
                         </button>
                       )}
                       <button
+                        type="button"
                         className="pw-date-add"
                         aria-label={`Add task on ${date}`}
                         onClick={() => onNew(date)}
@@ -1082,7 +1138,7 @@ function Calendar({ onTask, onNew }) {
                   const date = iso(d);
                   return (
                     <section key={date}>
-                      <header>
+                      <header className="pw-tabular">
                         {d.toLocaleDateString("en-US", {
                           weekday: "short",
                           day: "numeric",
@@ -1091,6 +1147,8 @@ function Calendar({ onTask, onNew }) {
                       {Array.from({ length: 10 }, (_, hour) => (
                         <div key={hour} className="pw-week-hour">
                           <button
+                            type="button"
+                            className="pw-tabular"
                             aria-label={`Schedule ${date} ${hour + 8}:00`}
                             onClick={() => onNew(date)}
                           >
@@ -1104,6 +1162,7 @@ function Calendar({ onTask, onNew }) {
                             )
                             .map((ev) => (
                               <button
+                                type="button"
                                 key={ev.id}
                                 className="pw-week-event"
                                 onClick={() => open(ev)}
@@ -1129,7 +1188,7 @@ function Calendar({ onTask, onNew }) {
               </h3>
               {Array.from({ length: 15 }, (_, i) => (
                 <div className="pw-hour-row" key={i}>
-                  <span>{String(i + 7).padStart(2, "0")}:00</span>
+                  <span className="pw-tabular">{String(i + 7).padStart(2, "0")}:00</span>
                   <div>
                     {events
                       .filter(
@@ -1139,6 +1198,7 @@ function Calendar({ onTask, onNew }) {
                       )
                       .map((ev) => (
                         <button
+                          type="button"
                           className={`pw-agenda-event ${ev.type.toLowerCase()}`}
                           key={ev.id}
                           onClick={() => open(ev)}
@@ -1147,6 +1207,7 @@ function Calendar({ onTask, onNew }) {
                         </button>
                       ))}
                     <button
+                      type="button"
                       className="pw-empty-slot"
                       aria-label={`Add ${i + 7}:00 event`}
                       onClick={() => onNew(selected)}
@@ -1177,11 +1238,12 @@ function Calendar({ onTask, onNew }) {
                       .filter((e) => e.date === date)
                       .map((ev) => (
                         <button
+                          type="button"
                           className="pw-agenda-item"
                           key={ev.id + date}
                           onClick={() => open(ev)}
                         >
-                          <span>{ev.time || "All day"}</span>
+                          <span className="pw-tabular">{ev.time || "All day"}</span>
                           <div>
                             <strong>{ev.title}</strong>
                             <small>{ev.type}</small>
@@ -1203,26 +1265,27 @@ function Calendar({ onTask, onNew }) {
                     .toLocaleDateString("en-US", { weekday: "long" })
                     .toUpperCase()}
             </span>
-            <strong>
+            <strong className="pw-tabular">
               {new Date(selected + "T12:00").toLocaleDateString("en-US", {
                 month: "short",
                 day: "numeric",
               })}
             </strong>
           </div>
-          <p className="pw-muted">
+          <p className="pw-muted pw-tabular">
             {selectedEvents.length} things on your calendar
           </p>
           {selectedEvents.length ? (
             selectedEvents.map((ev, i) => (
               <button
+                type="button"
                 className={`pw-today-event ${ev.type.toLowerCase()}`}
                 key={ev.id + i}
                 onClick={() => open(ev)}
               >
                 <span className="pw-timeline-dot" />
                 <div>
-                  <small>
+                  <small className="pw-tabular">
                     {ev.time
                       ? new Date(`${selected}T${ev.time}`).toLocaleTimeString(
                           "en-US",
@@ -1252,22 +1315,27 @@ function Calendar({ onTask, onNew }) {
             </p>
           </div>
           <button
+            type="button"
             className="pw-unscheduled"
             onClick={() => setUnscheduled(!unscheduled)}
           >
             <CalendarDays size={16} /> Unscheduled{" "}
             <Badge>
-              {data.tasks.filter((t) => !t.date && !t.archived).length +
-                data.goals.filter((g) => !g.date && !g.archived).length}
+              {unscheduledTasks.length + unscheduledGoals.length}
             </Badge>
             <ChevronRight size={16} />
           </button>
-          {unscheduled && (
-            <>
-              {data.tasks
-                .filter((t) => !t.date && !t.archived)
-                .map((t) => (
+          <AnimatePresence initial={false}>
+            {unscheduled && (
+              <motion.div
+                initial={{ opacity: 0, y: -4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={FADE_FAST}
+              >
+                {unscheduledTasks.map((t) => (
                   <button
+                    type="button"
                     className="pw-plain-row"
                     onClick={() => onTask(t)}
                     key={t.id}
@@ -1276,10 +1344,9 @@ function Calendar({ onTask, onNew }) {
                     <Plus size={14} />
                   </button>
                 ))}
-              {data.goals
-                .filter((g) => !g.date && !g.archived)
-                .map((g) => (
+                {unscheduledGoals.map((g) => (
                   <button
+                    type="button"
                     className="pw-plain-row"
                     onClick={() => navigate("/goals/bucket-list")}
                     key={g.id}
@@ -1288,10 +1355,11 @@ function Calendar({ onTask, onNew }) {
                     <ArrowRight size={14} />
                   </button>
                 ))}
-            </>
-          )}
-          <small className="pw-timezone">
-            {data.profile.timezone || "Asia/Manila"} · Calendar:{" "}
+              </motion.div>
+            )}
+          </AnimatePresence>
+          <small className="pw-timezone pw-tabular">
+            {data?.profile?.timezone || "Asia/Manila"} · Calendar:{" "}
             {month.toLocaleDateString("en-US", {
               month: "short",
               year: "numeric",
@@ -1314,11 +1382,12 @@ function Tasks({ onTask, onNew }) {
     (search.trim() ? 1 : 0) +
     (priority !== "All priorities" ? 1 : 0) +
     (sort !== "Scheduled" ? 1 : 0);
-  let tasks = data.tasks.filter(
+  const allTasks = data?.tasks || [];
+  let tasks = allTasks.filter(
     (t) =>
       !t.archived &&
-      t.title.toLowerCase().includes(search.toLowerCase()) &&
-      (priority === "All priorities" || t.priority === priority),
+      (t.title || "").toLowerCase().includes(search.toLowerCase()) &&
+      (priority === "All priorities" || (t.priority || "None") === priority),
   );
   tasks = tasks.filter((t) =>
     segment === "All"
@@ -1341,8 +1410,8 @@ function Tasks({ onTask, onNew }) {
       if (aDone !== bDone) return aDone - bDone;
     }
     return sort === "Priority"
-      ? ["Urgent", "High", "Medium", "Low", "None"].indexOf(a.priority) -
-        ["Urgent", "High", "Medium", "Low", "None"].indexOf(b.priority)
+      ? ["Urgent", "High", "Medium", "Low", "None"].indexOf(a.priority || "None") -
+        ["Urgent", "High", "Medium", "Low", "None"].indexOf(b.priority || "None")
       : (a.date || "9999-99-99").localeCompare(b.date || "9999-99-99") ||
         (a.time || "99").localeCompare(b.time || "99");
   });
@@ -1395,7 +1464,7 @@ function Tasks({ onTask, onNew }) {
           New task
         </Button>
       </PageTitle>
-      <div className="pw-toolbar">
+      <Toolbar>
         <Segments
           items={["All", "Overdue", "Task Inbox", "Upcoming", "Completed"]}
           value={segment}
@@ -1410,12 +1479,12 @@ function Tasks({ onTask, onNew }) {
           >
             Filters{activeTaskFilters > 0 ? ` (${activeTaskFilters})` : ""}
           </Button>
-          <Button kind="text" onClick={() => setAssistant("max")}>
-            Ask Max <ArrowRight size={15} />
+          <Button kind="text" icon={Sparkles} onClick={() => setAssistant("max")}>
+            Ask Folio AI
           </Button>
         </div>
-      </div>
-      <div className={`pw-toolbar pw-task-filters ${filtersOpen ? "open" : ""}`}>
+      </Toolbar>
+      <Toolbar className={`pw-task-filters ${filtersOpen ? "open" : ""}`}>
         <SearchField
           value={search}
           onChange={setSearch}
@@ -1442,10 +1511,10 @@ function Tasks({ onTask, onNew }) {
             <option>Priority</option>
           </select>
         </div>
-      </div>
+      </Toolbar>
       <div className="pw-section-label">
         <span>{segment.toUpperCase()}</span>
-        <span>{tasks.length} tasks</span>
+        <span className="pw-tabular">{tasks.length} tasks</span>
       </div>
       <div className="pw-task-list">
         {tasks.length ? (
@@ -1463,7 +1532,7 @@ function Tasks({ onTask, onNew }) {
                     className={`pw-task-date-heading ${isOverdueGroup ? "overdue" : ""}`}
                   >
                     <span>{formatDateGroupLabel(dateKey, groupTasks)}</span>
-                    <span>{groupTasks.length}</span>
+                    <span className="pw-tabular">{groupTasks.length}</span>
                   </div>
                   {groupTasks.map((t) => (
                     <TaskRow key={t.id} task={t} onOpen={onTask} />
@@ -1476,12 +1545,11 @@ function Tasks({ onTask, onNew }) {
           )
         ) : (
           <Empty
-            mascot="max/costumes/max_costume_tasks_01.png"
-            mascotAlt="Max ready to help with tasks"
+            icon={ListTodo}
             title="You’re all clear here."
-            text="Add a task below, or tell Max what’s on your mind and he’ll organize it for you."
+            text="Add a task below, or ask Folio AI to organize what’s on your mind."
             helperAction={{
-              label: "Plan with Max",
+              label: "Plan with Folio AI",
               onClick: () => setAssistant("max"),
             }}
           />
@@ -1511,8 +1579,8 @@ function Tasks({ onTask, onNew }) {
       </div>
       <div className="pw-bottom-note">
         <CheckCircle2 size={17} />
-        <span>
-          {data.tasks.filter((t) => t.status === "Completed").length} completed.
+        <span className="pw-tabular">
+          {allTasks.filter((t) => t.status === "Completed").length} completed.
           One little step at a time.
         </span>
       </div>
@@ -1521,11 +1589,14 @@ function Tasks({ onTask, onNew }) {
 }
 function Projects() {
   const { data, commit, add } = useStore();
+  const { getDragProps, getDropProps } = useUnifiedDrag({ type: "project-step" });
   const [selected, setSelected] = useState("p1");
   const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState("");
+  const projects = data?.projects || [];
   const project =
-    data.projects.find((p) => p.id === selected) || data.projects[0];
+    projects.find((p) => p.id === selected) || projects[0];
+  const steps = project?.steps || [];
   return (
     <>
       <PageTitle
@@ -1538,48 +1609,92 @@ function Projects() {
       </PageTitle>
       <div className="pw-project-layout">
         <aside>
-          {data.projects.map((p) => (
-            <button
-              className={`pw-project-link ${project?.id === p.id ? "active" : ""}`}
-              onClick={() => setSelected(p.id)}
-              key={p.id}
-            >
-              <Flag size={17} />
-              <div>
-                <strong>{p.title}</strong>
-                <small>
-                  {p.steps.filter((s) => s.done).length} of {p.steps.length}{" "}
-                  steps
-                </small>
-              </div>
-              <ChevronRight size={16} />
-            </button>
-          ))}
+          {projects.map((p) => {
+            const pSteps = p.steps || [];
+            return (
+              <button
+                type="button"
+                className={`pw-project-link ${project?.id === p.id ? "active" : ""}`}
+                onClick={() => setSelected(p.id)}
+                key={p.id}
+              >
+                <Flag size={17} />
+                <div>
+                  <strong>{p.title}</strong>
+                  <small className="pw-tabular">
+                    {pSteps.filter((s) => s.done).length} of {pSteps.length}{" "}
+                    steps
+                  </small>
+                </div>
+                <ChevronRight size={16} />
+              </button>
+            );
+          })}
         </aside>
         {project ? (
-          <section className="pw-project-detail">
+          <motion.section
+            key={project.id}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={FADE_FAST}
+            className="pw-project-detail"
+          >
             <Badge>Task chain</Badge>
             <h2>{project.title}</h2>
             <p>{project.description}</p>
             <Progress
               value={
-                (project.steps.filter((s) => s.done).length /
-                  project.steps.length) *
-                100
+                steps.length
+                  ? (steps.filter((s) => s.done).length / steps.length) * 100
+                  : 0
               }
               label="Project progress"
             />
             <div className="pw-chain">
-              {project.steps.map((s, i) => {
-                const prevPending = project.steps.slice(0, i).some((x) => !x.done);
+              {steps.map((s, i) => {
+                const prevPending = steps.slice(0, i).some((x) => !x.done);
+                const stepId = `${project.id}::${i}`;
+                const dragProps = getDragProps(stepId, {
+                  projectId: project.id,
+                  fromIndex: i,
+                });
+                const dropProps = getDropProps(stepId, {
+                  mode: "edge",
+                  acceptTypes: ["project-step"],
+                  onDrop: (dragData, { edge }) => {
+                    if (!dragData || dragData.projectId !== project.id) return;
+                    const from = dragData.fromIndex;
+                    if (typeof from !== "number" || from === i) return;
+                    let to = edge === "bottom" ? i + 1 : i;
+                    if (from < to) to -= 1;
+                    if (from === to) return;
+                    commit(
+                      `Reordered steps in “${project.title}”`,
+                      (d) => ({
+                        ...d,
+                        projects: (d.projects || []).map((p) => {
+                          if (p.id !== project.id) return p;
+                          const next = [...(p.steps || [])];
+                          const [moved] = next.splice(from, 1);
+                          next.splice(to, 0, moved);
+                          return { ...p, steps: next };
+                        }),
+                      }),
+                      "/plan/projects",
+                    );
+                  },
+                });
                 return (
                   <div
                     className={`pw-chain-step ${!s.done && prevPending ? "pending-order" : ""}`}
-                    key={i}
+                    key={`${project.id}-${i}-${s.title}`}
+                    {...dragProps}
+                    {...dropProps}
                   >
                     <button
+                      type="button"
                       aria-label={`${s.done ? "Reopen" : "Complete"} ${s.title}`}
-                      className={`pw-chain-check ${s.done ? "checked" : ""}`}
+                      className={`pw-chain-check pw-tabular ${s.done ? "checked" : ""}`}
                       onClick={() =>
                         commit(
                           s.done
@@ -1587,11 +1702,11 @@ function Projects() {
                             : `Completed “${s.title}”`,
                           (d) => ({
                             ...d,
-                            projects: d.projects.map((p) =>
+                            projects: (d.projects || []).map((p) =>
                               p.id === project.id
                                 ? {
                                     ...p,
-                                    steps: p.steps.map((x, j) =>
+                                    steps: (p.steps || []).map((x, j) =>
                                       j === i ? { ...x, done: !s.done } : x,
                                     ),
                                   }
@@ -1625,12 +1740,12 @@ function Projects() {
               <Button
                 icon={Link2}
                 onClick={() => {
-                  const existingNote = data.files.find(
+                  const existingNote = (data?.files || []).find(
                     (f) =>
                       !f.deleted &&
                       (f.id === project.noteId ||
-                        f.name.toLowerCase() ===
-                          `${project.title} notes`.toLowerCase()),
+                        (f.name || "").toLowerCase() ===
+                          `${project.title || ""} notes`.toLowerCase()),
                   );
                   if (existingNote) {
                     window.location.hash =
@@ -1664,7 +1779,7 @@ function Projects() {
                       ...project,
                       id: uid(),
                       title: project.title + " copy",
-                      steps: project.steps.map((s) => ({ ...s, done: false })),
+                      steps: steps.map((s) => ({ ...s, done: false })),
                     },
                     "Project chain duplicated",
                     "/plan/projects",
@@ -1677,14 +1792,16 @@ function Projects() {
                 kind="danger"
                 icon={Trash2}
                 onClick={() => {
-                  const remaining = data.projects.filter(
+                  const remaining = projects.filter(
                     (p) => p.id !== project.id,
                   );
                   commit(
                     `Deleted project “${project.title}”`,
                     (d) => ({
                       ...d,
-                      projects: d.projects.filter((p) => p.id !== project.id),
+                      projects: (d.projects || []).filter(
+                        (p) => p.id !== project.id,
+                      ),
                     }),
                     "/plan/projects",
                   );
@@ -1702,7 +1819,7 @@ function Projects() {
                 linear chain.
               </p>
             </Disclosure>
-          </section>
+          </motion.section>
         ) : (
           <Empty />
         )}
@@ -1724,7 +1841,7 @@ function Projects() {
                     "Create",
                     "Review",
                     "Finish",
-                  ].map((title) => ({ title, done: false })),
+                  ].map((stepTitle) => ({ title: stepTitle, done: false })),
                 },
                 "Project created",
                 "/plan/projects",
@@ -1750,6 +1867,8 @@ function Routines() {
   const { data, add, update } = useStore();
   const [tab, setTab] = useState("Templates");
   const [editing, setEditing] = useState(null);
+  const routines = data?.routines || [];
+  const instances = data?.instances || [];
   return (
     <>
       <PageTitle
@@ -1773,19 +1892,19 @@ function Routines() {
       />
       {tab === "Templates" ? (
         <div className="pw-routines">
-          {data.routines.map((r) => (
+          {routines.map((r) => (
             <section className="pw-routine" key={r.id}>
               <div className="pw-row-between">
                 <div>
                   <h2>{r.title}</h2>
-                  <p>
-                    {r.steps.length} steps · {r.repeat}
+                  <p className="pw-tabular">
+                    {(r.steps || []).length} steps · {r.repeat}
                   </p>
                 </div>
                 <Badge>Template</Badge>
               </div>
               <ol>
-                {r.steps.map((s, i) => (
+                {(r.steps || []).map((s, i) => (
                   <li key={i}>{s}</li>
                 ))}
               </ol>
@@ -1799,7 +1918,10 @@ function Routines() {
                       {
                         title: r.title,
                         date: TODAY,
-                        steps: r.steps.map((title) => ({ title, done: false })),
+                        steps: (r.steps || []).map((title) => ({
+                          title,
+                          done: false,
+                        })),
                       },
                       "Routine instance started",
                       "/plan/routines",
@@ -1833,11 +1955,11 @@ function Routines() {
         </div>
       ) : tab === "Schedule" ? (
         <div className="pw-list-surface">
-          {data.routines.map((r) => (
+          {routines.map((r) => (
             <div className="pw-setting-row" key={r.id}>
               <div>
                 <strong>{r.title}</strong>
-                <p>Next session · {TODAY}</p>
+                <p className="pw-tabular">Next session · {TODAY}</p>
               </div>
               <select
                 aria-label={`${r.title} repeat`}
@@ -1861,12 +1983,14 @@ function Routines() {
         </div>
       ) : (
         <div className="pw-list-surface">
-          {data.instances.length ? (
-            data.instances.map((r) => (
+          {instances.length ? (
+            instances.map((r) => (
               <section key={r.id} className="pw-routine">
                 <h2>{r.title}</h2>
-                <p>{r.date} · Instance changes leave the template unchanged.</p>
-                {r.steps.map((s, i) => (
+                <p className="pw-tabular">
+                  {r.date} · Instance changes leave the template unchanged.
+                </p>
+                {(r.steps || []).map((s, i) => (
                   <label className="pw-checkbox" key={i}>
                     <input
                       type="checkbox"
@@ -1876,7 +2000,7 @@ function Routines() {
                           "instances",
                           r.id,
                           {
-                            steps: r.steps.map((x, j) =>
+                            steps: (r.steps || []).map((x, j) =>
                               j === i ? { ...x, done: e.target.checked } : x,
                             ),
                           },
@@ -1956,8 +2080,10 @@ function Automations() {
   const { data, add, update, commit, notify } = useStore();
   const [tab, setTab] = useState("Rules");
   const [edit, setEdit] = useState(null);
+  const automations = data?.automations || [];
+  const runs = data?.runs || [];
   const run = (rule, retry = false) => {
-    const prior = data.runs.find(
+    const prior = runs.find(
       (r) => r.ruleId === rule.id && r.status === "Passed",
     );
     if (prior && !retry) {
@@ -2000,11 +2126,11 @@ function Automations() {
         </Button>
       </PageTitle>
       <div className="pw-notice">
-        Workspace automation rules run locally when triggered by your actions.
+        Folio automation rules run locally when triggered by your actions.
       </div>
       <Segments items={["Rules", "Runs"]} value={tab} onChange={setTab} />
       {tab === "Rules" ? (
-        data.automations.map((a) => (
+        automations.map((a) => (
           <section className="pw-automation" key={a.id}>
             <div className="pw-row-between">
               <h2>{a.title}</h2>
@@ -2050,12 +2176,12 @@ function Automations() {
         ))
       ) : (
         <div className="pw-list-surface">
-          {data.runs.length ? (
-            data.runs.map((r) => (
+          {runs.length ? (
+            runs.map((r) => (
               <div className="pw-setting-row" key={r.id}>
                 <div>
                   <strong>{r.title}</strong>
-                  <p>
+                  <p className="pw-tabular">
                     {r.time} · {r.summary}
                   </p>
                 </div>
@@ -2067,7 +2193,7 @@ function Automations() {
                     onClick={() => {
                       commit("Automation retry passed", (d) => ({
                         ...d,
-                        runs: d.runs.map((x) =>
+                        runs: (d.runs || []).map((x) =>
                           x.id === r.id
                             ? { ...x, status: "Passed" }
                             : x,
@@ -2149,7 +2275,7 @@ function History({ onTask }) {
   const { data, update } = useStore();
   const [tab, setTab] = useState("Completed");
   const [search, setSearch] = useState("");
-  const rows = data.tasks.filter(
+  const rows = (data?.tasks || []).filter(
     (t) =>
       (tab === "Overdue"
         ? t.date &&
@@ -2158,7 +2284,7 @@ function History({ onTask }) {
         : tab === "Archived"
           ? t.archived
           : t.status === tab) &&
-      t.title.toLowerCase().includes(search.toLowerCase()),
+      (t.title || "").toLowerCase().includes(search.toLowerCase()),
   );
   return (
     <>
@@ -2166,7 +2292,7 @@ function History({ onTask }) {
         title="History"
         description="Look back at the small steps that got you here."
       />
-      <div className="pw-toolbar">
+      <Toolbar>
         <Segments
           items={["Completed", "Overdue", "Skipped", "Archived"]}
           value={tab}
@@ -2177,15 +2303,15 @@ function History({ onTask }) {
           onChange={setSearch}
           placeholder="Search history…"
         />
-      </div>
+      </Toolbar>
       <div className="pw-list-surface">
         {rows.length ? (
           rows.map((t) => (
             <div className="pw-history-row" key={t.id}>
               <CheckCircle2 size={19} />
-              <button onClick={() => onTask(t)}>
+              <button type="button" onClick={() => onTask(t)}>
                 <strong>{t.title}</strong>
-                <p>
+                <p className="pw-tabular">
                   {t.completedAt
                     ? new Date(t.completedAt).toLocaleDateString()
                     : t.date || "Unscheduled"}{" "}
@@ -2233,19 +2359,29 @@ export default function Plan() {
   };
   return (
     <>
-      {view === "tasks" ? (
-        <Tasks onTask={setTask} onNew={newTask} />
-      ) : view === "projects" ? (
-        <Projects />
-      ) : view === "routines" ? (
-        <Routines />
-      ) : view === "automations" ? (
-        <Automations />
-      ) : view === "history" ? (
-        <History onTask={setTask} />
-      ) : (
-        <Calendar onTask={setTask} onNew={newTask} />
-      )}
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div
+          key={view || "calendar"}
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -2 }}
+          transition={FADE_FAST}
+        >
+          {view === "tasks" ? (
+            <Tasks onTask={setTask} onNew={newTask} />
+          ) : view === "projects" ? (
+            <Projects />
+          ) : view === "routines" ? (
+            <Routines />
+          ) : view === "automations" ? (
+            <Automations />
+          ) : view === "history" ? (
+            <History onTask={setTask} />
+          ) : (
+            <Calendar onTask={setTask} onNew={newTask} />
+          )}
+        </motion.div>
+      </AnimatePresence>
       {(task || creating) && (
         <TaskDialog
           key={task?.id || "new"}

@@ -26,6 +26,15 @@ import { zipSync, strToU8 } from "fflate";
 import { useStore } from "./Store";
 import { formats, TODAY, uid } from "../data/fixtures";
 import { api } from "../lib/apiClient";
+import { exportDocxBuffer, importDocxBuffer } from "../lib/editors/docxCodec.js";
+import {
+  exportXlsxBuffer,
+  importXlsxBuffer,
+  parseWorkbook,
+  serializeWorkbook,
+} from "../lib/editors/xlsxCodec.js";
+import { evaluateFormula } from "../lib/editors/formulaEngine.js";
+import { useUnifiedDrag } from "../lib/drag";
 import { playSelect, playTap } from "../lib/soundEffects";
 import {
   supportsFileSystemAccess,
@@ -74,7 +83,7 @@ export function NewDocument({ onClose, defaultFolder = "Personal" }) {
       "Personal",
       "Projects",
       "Travel",
-      ...(data.folders || []),
+      ...(data?.folders || []),
       defaultFolder,
     ].filter(Boolean)),
   );
@@ -151,7 +160,7 @@ export function NewDocument({ onClose, defaultFolder = "Personal" }) {
             ))}
           </div>
           <p className="pw-muted">
-            PDF and image workspaces open from imported files.
+            PDF and image documents open from imported files.
           </p>
         </>
       ) : (
@@ -173,7 +182,7 @@ export function NewDocument({ onClose, defaultFolder = "Personal" }) {
           <div className="pw-form-grid">
             <Select
               label="Folder"
-              options={defaultFolder === "" ? [{ value: "", label: "App Drive" }, ...folderOptions] : folderOptions}
+              options={defaultFolder === "" ? [{ value: "", label: "Library" }, ...folderOptions] : folderOptions}
               value={folder}
               onChange={(e) => setFolder(e.target.value)}
             />
@@ -231,14 +240,18 @@ export function NewDocument({ onClose, defaultFolder = "Personal" }) {
   );
 }
 
-function DriveFolderPath({ rootLabel, path, onOpen, onDropFiles, onDropFolder, children }) {
-  const [dragOverCrumb, setDragOverCrumb] = useState(null);
+function DriveFolderPath({
+  rootLabel,
+  path,
+  onOpen,
+  onDropFiles,
+  onDropFolder,
+  getDropProps,
+  children,
+}) {
   const canDrop = Boolean(onDropFiles || onDropFolder);
-  const handleDrop = (e, targetId) => {
-    if (!canDrop) return;
-    e.preventDefault();
-    e.stopPropagation();
-    setDragOverCrumb(null);
+
+  const handleLegacyDrop = (e, targetId) => {
     const draggedFolder = e.dataTransfer.getData("text/pw-folder-path");
     if (draggedFolder && onDropFolder) {
       onDropFolder(draggedFolder, targetId);
@@ -258,22 +271,56 @@ function DriveFolderPath({ rootLabel, path, onOpen, onDropFiles, onDropFolder, c
     }
     if (ids.length && onDropFiles) onDropFiles(ids, targetId);
   };
+
+  const getCrumbDropBindings = (targetId) => {
+    if (!canDrop) return {};
+    let handledByUnified = false;
+    const unified = getDropProps
+      ? getDropProps(`folder:${targetId}`, {
+          mode: "inside",
+          onDrop: (dragData) => {
+            handledByUnified = true;
+            if (dragData.itemType === "folder" && dragData.folderPath && onDropFolder) {
+              onDropFolder(dragData.folderPath, targetId);
+            } else if (dragData.itemType === "file" && dragData.fileIds?.length && onDropFiles) {
+              onDropFiles(dragData.fileIds, targetId);
+            }
+          },
+        })
+      : {};
+    return {
+      "data-drop-over": unified["data-drop-over"],
+      onDragOver: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        unified.onDragOver?.(e);
+      },
+      onDragLeave: (e) => {
+        unified.onDragLeave?.(e);
+      },
+      onDrop: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        unified.onDrop?.(e);
+        if (
+          handledByUnified ||
+          e.dataTransfer?.types?.includes?.("application/x-personal-space-drag")
+        ) {
+          return;
+        }
+        handleLegacyDrop(e, targetId);
+      },
+    };
+  };
+
   return (
     <nav className="pw-drive-path" aria-label="Folder path">
       <button
         type="button"
-        className={`pw-drive-crumb ${dragOverCrumb === "" ? "drag-over" : ""}`}
+        className="pw-drive-crumb"
         aria-current={!path.length ? "location" : undefined}
         onClick={() => onOpen("")}
-        onDragOver={(e) => {
-          if (!canDrop) return;
-          e.preventDefault();
-          if (dragOverCrumb !== "") setDragOverCrumb("");
-        }}
-        onDragLeave={() => {
-          if (dragOverCrumb === "") setDragOverCrumb(null);
-        }}
-        onDrop={(e) => handleDrop(e, "")}
+        {...getCrumbDropBindings("")}
       >
         <FolderOpen size={15} aria-hidden="true" />
         {rootLabel}
@@ -283,18 +330,10 @@ function DriveFolderPath({ rootLabel, path, onOpen, onDropFiles, onDropFolder, c
           <ChevronRight size={14} aria-hidden="true" />
           <button
             type="button"
-            className={`pw-drive-crumb ${dragOverCrumb === id ? "drag-over" : ""}`}
+            className="pw-drive-crumb"
             aria-current={index === path.length - 1 ? "location" : undefined}
             onClick={() => onOpen(id)}
-            onDragOver={(e) => {
-              if (!canDrop) return;
-              e.preventDefault();
-              if (dragOverCrumb !== id) setDragOverCrumb(id);
-            }}
-            onDragLeave={() => {
-              if (dragOverCrumb === id) setDragOverCrumb(null);
-            }}
-            onDrop={(e) => handleDrop(e, id)}
+            {...getCrumbDropBindings(id)}
           >
             {name}
           </button>
@@ -318,11 +357,11 @@ function GoogleDrive() {
   const [copyResult, setCopyResult] = useState(null);
   const [morePending, setMorePending] = useState(false);
   const [filter, setFilter] = useState("");
-  const accounts = data.driveAccounts || [];
+  const accounts = data?.driveAccounts || [];
   const account = accounts.find(({ key }) => key === params.get("account")) || accounts[0];
   const accountKey = account?.key;
   const folderId = params.get("folder") || "root";
-  const canUseDrive = serverConnected && !data.settings.offline;
+  const canUseDrive = serverConnected && !data?.settings?.offline;
   const canLoad = canUseDrive && Boolean(accountKey);
   const result = driveResult?.accountKey === accountKey && driveResult?.folderId === folderId && driveResult?.retry === retry
     ? driveResult
@@ -384,7 +423,7 @@ function GoogleDrive() {
         throw new Error("The server did not confirm the copy.");
       }
       mergeDriveImport(saved);
-      notify(copyDialog.item.type === "folder" ? "Folder added to App Drive" : "File added to App Drive");
+      notify(copyDialog.item.type === "folder" ? "Folder added to Library" : "File added to Library");
       setCopyResult({ name: copyDialog.item.name, folder: saved.folder });
       setCopyDialog(null);
     } catch (error) {
@@ -430,11 +469,11 @@ function GoogleDrive() {
     try {
       await api.disconnectIntegration(accountKey);
       setData((current) => {
-        const driveAccounts = current.driveAccounts.filter(({ key }) => key !== accountKey);
+        const driveAccounts = (current?.driveAccounts || []).filter(({ key }) => key !== accountKey);
         return {
           ...current,
           driveAccounts,
-          connections: { ...current.connections, [accountKey]: false, drive: driveAccounts.length > 0 },
+          connections: { ...(current?.connections || {}), [accountKey]: false, drive: driveAccounts.length > 0 },
         };
       });
       notify("Google Drive account disconnected");
@@ -459,7 +498,7 @@ function GoogleDrive() {
         title="Google Drive"
         description="Browse files from your connected Google accounts."
       >
-        {providers.googleOAuthConfigured && (
+        {providers?.googleOAuthConfigured && (
           <Button
             kind="primary"
             disabled={!canUseDrive || pending}
@@ -483,7 +522,7 @@ function GoogleDrive() {
               setParams({ account: event.target.value });
             }}
           />
-          {needsReconnect && providers.googleOAuthConfigured && (
+          {needsReconnect && providers?.googleOAuthConfigured && (
             <Button
               disabled={!canUseDrive || pending}
               onClick={() => connect(accountKey)}
@@ -511,7 +550,7 @@ function GoogleDrive() {
           )}
         </div>
       )}
-      {data.settings.offline && (
+      {data?.settings?.offline && (
         <div className="pw-notice">
           Offline mode. New provider connections and uncached files are
           unavailable.
@@ -530,11 +569,11 @@ function GoogleDrive() {
       )}
       {copyResult && (
         <div className="pw-explorer-result">
-          <p role="status"><strong>{copyResult.name}</strong> was added to App Drive.</p>
+          <p role="status"><strong>{copyResult.name}</strong> was added to Library.</p>
           <Button onClick={() => {
             const folder = copyResult.folder ? `?${new URLSearchParams({ folder: copyResult.folder })}` : "";
             navigate(`/workspace/app-drive${folder}`);
-          }}>View in App Drive</Button>
+          }}>View in Library</Button>
         </div>
       )}
       {canLoad && !result?.code && !oauthFailed && (
@@ -573,7 +612,7 @@ function GoogleDrive() {
                           {file.sizeBytes > 0 && <small>{formatFileSize(file.sizeBytes)}</small>}
                         </span>
                       </a>
-                      <Button icon={Copy} onClick={() => prepareCopy(file)}>Add to App Drive</Button>
+                      <Button icon={Copy} onClick={() => prepareCopy(file)}>Add to Library</Button>
                     </div>
                   ))}
                 </div>
@@ -589,18 +628,18 @@ function GoogleDrive() {
       )}
       {copyDialog && (
         <Modal
-          title={copyDialog.item.type === "folder" ? "Copy folder to App Drive" : "Add file to App Drive"}
+          title={copyDialog.item.type === "folder" ? "Copy folder to Library" : "Add file to Library"}
           onClose={() => { if (!copying) setCopyDialog(null); }}
         >
           <p><strong>{copyDialog.item.name}</strong></p>
           <p className="pw-muted">
-            Text files within the copy limits are saved in App Drive. Videos and other files stay linked to their Google Drive originals.
+            Text files within the copy limits are saved in Library. Videos and other files stay linked to their Google Drive originals.
           </p>
           {copyError && <p className="pw-error" role="alert">{copyError}</p>}
           <div className="pw-row-wrap">
             <Button disabled={copying} onClick={() => setCopyDialog(null)}>Cancel</Button>
             <Button disabled={copying} kind="primary" onClick={copyItem}>
-              {copying ? "Adding to App Drive..." : "Add to App Drive"}
+              {copying ? "Adding to Library..." : "Add to Library"}
             </Button>
           </div>
         </Modal>
@@ -816,7 +855,7 @@ export default function Workspace() {
   const [action, setAction] = useState(null);
   const [folderAction, setFolderAction] = useState(null);
   const [renameFolderVal, setRenameFolderVal] = useState("");
-  const [dragOverFolder, setDragOverFolder] = useState(null);
+  const { getDragProps, getDropProps } = useUnifiedDrag({ type: "workspace-item" });
   const [name, setName] = useState("");
   const [destination, setDestination] = useState("Personal");
   const [confirm, setConfirm] = useState(null);
@@ -843,7 +882,7 @@ export default function Workspace() {
 
   useEffect(() => {
     const onWorkspaceAction = (e) => {
-      const actionType = e?.detail?.type;
+      const actionType = typeof e?.detail === "string" ? e.detail : e?.detail?.type;
       if (actionType === "new-folder") {
         setNewFolderName("");
         setFolderError("");
@@ -868,8 +907,8 @@ export default function Workspace() {
       "Personal",
       "Projects",
       "Travel",
-      ...(data.folders || []),
-      ...data.files.map((f) => f.folder).filter(Boolean),
+      ...(data?.folders || []),
+      ...(data?.files || []).map((f) => f.folder).filter(Boolean),
     ]),
   );
   // Ensure every parent segment of nested paths (e.g. "Projects/Backend") is also tracked
@@ -886,10 +925,10 @@ export default function Workspace() {
   const isAppDrive = view === "app-drive";
   const isFiltering =
     Boolean(query.trim()) || favorites || type !== "All types";
-  const activeFiles = data.files.filter((f) => !f.deleted);
+  const activeFiles = (data?.files || []).filter((f) => !f.deleted);
   const defaultFolders = ["Personal", "Projects", "Travel"];
 
-  // Compute direct child folders inside currentFolder (App Drive folder explorer)
+  // Compute direct child folders inside currentFolder (Library folder explorer)
   const visibleFolders =
     trash || (!isAppDrive && !currentFolder)
       ? []
@@ -906,7 +945,7 @@ export default function Workspace() {
           })
           .sort((a, b) => a.localeCompare(b));
 
-  const files = data.files.filter((f) => {
+  const files = (data?.files || []).filter((f) => {
     if (!!f.deleted !== trash) return false;
     if (favorites && !f.favorite) return false;
     if (query.trim() && !f.name.toLowerCase().includes(query.trim().toLowerCase()))
@@ -917,7 +956,7 @@ export default function Workspace() {
       return f.folder === currentFolder;
     }
     if (isAppDrive && !isFiltering) {
-      // At App Drive root, show files that aren't placed inside a folder (folders appear right above)
+      // At Library root, show files that aren't placed inside a folder (folders appear right above)
       return !f.folder || !allFolders.includes(f.folder);
     }
     return true;
@@ -928,7 +967,7 @@ export default function Workspace() {
   );
 
   const title = isAppDrive
-    ? "App Drive"
+    ? "Library"
     : trash
       ? "Trash"
       : "All Documents";
@@ -1126,18 +1165,18 @@ export default function Workspace() {
 
   function moveFilesToFolder(fileIds, targetFolderPath) {
     const idSet = new Set(Array.isArray(fileIds) ? fileIds : [fileIds]);
-    const movable = data.files.filter(
+    const movable = (data?.files || []).filter(
       (f) => idSet.has(f.id) && (f.folder || "") !== (targetFolderPath || ""),
     );
     if (!movable.length) return;
-    const destLabel = targetFolderPath ? targetFolderPath.split("/").pop() : "App Drive";
+    const destLabel = targetFolderPath ? targetFolderPath.split("/").pop() : "Library";
     commit(
       movable.length === 1
         ? `Moved “${movable[0].name}” to ${destLabel}`
         : `Moved ${movable.length} files to ${destLabel}`,
       (d) => ({
         ...d,
-        files: d.files.map((f) =>
+        files: (d.files || []).map((f) =>
           idSet.has(f.id) ? { ...f, folder: targetFolderPath } : f,
         ),
       }),
@@ -1159,7 +1198,7 @@ export default function Workspace() {
       notify(`A folder named “${leaf}” already exists there.`);
       return;
     }
-    const destLabel = dest ? dest.split("/").pop() : "App Drive";
+    const destLabel = dest ? dest.split("/").pop() : "Library";
     commit(`Moved folder “${leaf}” to ${destLabel}`, (d) => {
       const existingFolders = Array.from(
         new Set([...(d.folders || []), sourceFolder]),
@@ -1190,7 +1229,7 @@ export default function Workspace() {
   }
 
   function openExportToDrive(fileList) {
-    const accounts = data.driveAccounts || [];
+    const accounts = data?.driveAccounts || [];
     setExportAccount(accounts[0]?.key || "");
     setExportDriveError("");
     setExportDriveFiles(fileList);
@@ -1205,7 +1244,7 @@ export default function Workspace() {
       const payloadFiles = exportDriveFiles.map((f) => ({
         name: f.name,
         type: f.type,
-        content: drafts[f.id] ?? f.content ?? "",
+        content: drafts?.[f.id] ?? f.content ?? "",
       }));
       const res = await api.exportToDrive({
         account: exportAccount,
@@ -1234,6 +1273,7 @@ export default function Workspace() {
       progress: 15,
     });
     const records = [];
+    const uploadErrors = [];
     for (const f of chosen) {
       const ext = f.name.split(".").pop().toLowerCase();
       const fileType =
@@ -1255,17 +1295,38 @@ export default function Workspace() {
         continue;
       }
       let content = "";
+      let annotations;
+      let cachedBuf = null;
       if (["txt", "md", "json", "csv", "srt", "vtt", "sub", "ass", "ssa"].includes(fileType))
         content = await f.text();
-      if (fileType === "docx")
-        content =
-          "<h1>Imported Word file</h1><p>This document has been imported into your workspace library.</p>";
-      if (fileType === "xlsx")
-        content = JSON.stringify([
-          ["Imported workbook", "Notes"],
-          ["Original file", "Preserved"],
-        ]);
-      const duplicate = data.files.some(
+      if (fileType === "docx") {
+        try {
+          cachedBuf = await f.arrayBuffer();
+          const decoded = importDocxBuffer(cachedBuf);
+          content = decoded.html || "<p></p>";
+          if (decoded.pageSetup) {
+            annotations = { ...decoded.pageSetup, pageSetup: decoded.pageSetup };
+          }
+        } catch {
+          content =
+            "<h1>Imported Word file</h1><p>This document has been imported into your Library.</p>";
+          notify(`${f.name}: could not decode DOCX contents; imported as editable placeholder.`);
+        }
+      }
+      if (fileType === "xlsx") {
+        try {
+          cachedBuf = await f.arrayBuffer();
+          const decodedWb = importXlsxBuffer(cachedBuf);
+          content = serializeWorkbook(decodedWb);
+        } catch {
+          content = JSON.stringify([
+            ["Imported workbook", "Notes"],
+            ["Original file", "Preserved"],
+          ]);
+          notify(`${f.name}: could not decode XLSX contents; imported as editable placeholder.`);
+        }
+      }
+      const duplicate = (data?.files || []).some(
         (x) => x.name === f.name.replace(/\.[^.]+$/, "") && !x.deleted,
       );
       const id = uid();
@@ -1274,10 +1335,14 @@ export default function Workspace() {
         f.name.replace(/\.[^.]+$/, "") + (duplicate ? " (imported copy)" : "");
       const blobUrl = URL.createObjectURL(f);
       let uploadedRow = null;
+      let uploadError = "";
+      const canTryServer =
+        !data?.settings?.offline &&
+        (typeof navigator === "undefined" || navigator.onLine !== false);
 
       if (fileType === "video") {
         rememberSessionMediaUrl(id, blobUrl);
-        if (serverConnected && !data.settings.offline) {
+        if (canTryServer) {
           try {
             const res = await api.uploadFileStream(
               f,
@@ -1298,13 +1363,14 @@ export default function Workspace() {
               },
             );
             uploadedRow = res?.data || null;
-          } catch {
-            // Keep instant local blob playback even if server is offline
+          } catch (err) {
+            uploadError = err?.message || "Video upload failed";
           }
         }
-      } else if (serverConnected && !data.settings.offline) {
+      } else if (canTryServer) {
         try {
-          const buf = await f.arrayBuffer();
+          setUpload({ name: `Uploading ${f.name}…`, progress: 55 });
+          const buf = cachedBuf || (await f.arrayBuffer());
           const bytes = new Uint8Array(buf);
           let binary = "";
           for (let i = 0; i < bytes.byteLength; i++) {
@@ -1317,15 +1383,20 @@ export default function Workspace() {
             type: fileType,
             mimeType: f.type || "application/octet-stream",
             folder: targetFolder,
-            source: "App Drive upload · original preserved",
+            source: "Library upload · original preserved",
             content,
+            ...(annotations ? { annotations } : {}),
             base64Data: btoa(binary),
             modified: TODAY,
           });
           uploadedRow = res?.data || null;
-        } catch {
-          // Fallback to local state if upload fails
+        } catch (err) {
+          uploadError = err?.message || "Server upload failed";
         }
+      }
+
+      if (uploadError) {
+        uploadErrors.push(`${f.name}: ${uploadError}`);
       }
 
       records.push({
@@ -1342,24 +1413,51 @@ export default function Workspace() {
             ? uploadedRow?.storageKey
               ? "Local disk stream · zero DB bloat"
               : "Offline session video · original preserved"
-              : uploadedRow?.storageKey
-              ? "App Drive copy · original preserved"
-              : "Local import · original preserved",
+            : uploadedRow?.storageKey
+              ? "Library copy · original preserved"
+              : "Local import · not yet on server",
         content,
+        ...(annotations ? { annotations } : {}),
         url: blobUrl,
         temporary: !uploadedRow?.storageKey,
         modified: TODAY,
-        pending: data.settings.offline,
+        pending: data?.settings?.offline || Boolean(uploadError),
       });
     }
-    if (records.length)
-      commit(
+    if (records.length) {
+      setUpload({ name: "Syncing to Neon…", progress: 85 });
+      const synced = await commit(
         `${records.length} file ${records.length === 1 ? "copy" : "copies"} imported`,
-        (d) => ({ ...d, files: [...d.files, ...records] }),
+        (d) => ({ ...d, files: [...(d.files || []), ...records] }),
         isAppDrive ? "/workspace/app-drive" : "/workspace/all-documents",
+        { silent: true, forceSync: true },
       );
-    setUpload(records.length ? { name: "Import complete", progress: 100 } : null);
-    setTimeout(() => setUpload(null), 2000);
+      if (uploadErrors.length > 0) {
+        notify(`Saved locally only — ${uploadErrors[0]}`);
+        setUpload({ name: "Saved locally (server upload failed)", progress: 100 });
+      } else if (synced) {
+        notify(
+          `${records.length} file ${records.length === 1 ? "copy" : "copies"} saved to Neon`,
+          true,
+        );
+        setUpload({ name: "Saved to Neon", progress: 100 });
+      } else if (data?.settings?.offline) {
+        notify(
+          `${records.length} file ${records.length === 1 ? "copy" : "copies"} saved offline (queued for sync)`,
+          true,
+        );
+        setUpload({ name: "Saved offline", progress: 100 });
+      } else {
+        notify(
+          `${records.length} file ${records.length === 1 ? "copy" : "copies"} saved locally (sync pending)`,
+          true,
+        );
+        setUpload({ name: "Saved locally (sync pending)", progress: 100 });
+      }
+    } else {
+      setUpload(null);
+    }
+    setTimeout(() => setUpload(null), 2500);
   }
 
   async function linkOfflineLocalVideo() {
@@ -1448,11 +1546,11 @@ export default function Workspace() {
   function downloadSelection() {
     const fileMap = new Map();
     for (const id of selected) {
-      const f = data.files.find((item) => item.id === id);
+      const f = (data?.files || []).find((item) => item.id === id);
       if (f) fileMap.set(f.id, f);
     }
     for (const fp of selectedFolders) {
-      for (const f of data.files) {
+      for (const f of data?.files || []) {
         if (!f.deleted && (f.folder === fp || f.folder?.startsWith(fp + "/"))) {
           fileMap.set(f.id, f);
         }
@@ -1467,15 +1565,50 @@ export default function Workspace() {
     const getFilename = (file) => {
       const ext =
         file.type === "xlsx"
-          ? ".json"
+          ? ".xlsx"
           : file.type === "docx"
-            ? ".html"
+            ? ".docx"
             : file.type === "note"
               ? ".txt"
               : "." + file.type;
       return file.name.toLowerCase().endsWith(ext.toLowerCase())
         ? file.name
         : file.name + ext;
+    };
+
+    const buildExportPayload = (file) => {
+      const raw = drafts?.[file.id] ?? file.content ?? "";
+      if (file.type === "docx") {
+        const pageSetup = {
+          ...(file.annotations?.pageSetup || {}),
+          ...(file.annotations || {}),
+        };
+        const bytes = exportDocxBuffer({
+          html: String(raw),
+          title: file.name,
+          pageSetup,
+        });
+        return {
+          bytes,
+          data: bytes,
+          mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        };
+      }
+      if (file.type === "xlsx") {
+        const wb = parseWorkbook(raw, false);
+        const bytes = exportXlsxBuffer(wb, evaluateFormula);
+        return {
+          bytes,
+          data: bytes,
+          mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        };
+      }
+      const text = String(raw);
+      return {
+        bytes: strToU8(text),
+        data: text,
+        mime: file.mimeType || "text/plain",
+      };
     };
 
     // Single file selected -> download directly without zipping
@@ -1485,8 +1618,8 @@ export default function Workspace() {
         notify("Google Drive links can be opened from the file list.");
         return;
       }
-      const content = drafts[file.id] ?? file.content ?? "";
-      download(getFilename(file), content, file.mimeType || "text/plain");
+      const payload = buildExportPayload(file);
+      download(getFilename(file), payload.data, payload.mime);
       notify(`Downloaded ${file.name}`);
       return;
     }
@@ -1507,14 +1640,14 @@ export default function Workspace() {
         selectedFolders.length > 0 && file.folder
           ? `${file.folder}/${getFilename(file)}`
           : getFilename(file);
-      bundle[entryName] = strToU8(String(drafts[file.id] ?? file.content ?? ""));
+      bundle[entryName] = buildExportPayload(file).bytes;
     }
     if (!Object.keys(bundle).length) {
       notify("No downloadable local files in this selection.");
       return;
     }
     download(
-      "personal-workspace-files.zip",
+      "folio-library-files.zip",
       zipSync(bundle),
       "application/zip",
     );
@@ -1555,6 +1688,7 @@ export default function Workspace() {
           }}
           onDropFiles={moveFilesToFolder}
           onDropFolder={moveFolderToFolder}
+          getDropProps={getDropProps}
         >
           {currentFolder && (
             <Button
@@ -1579,7 +1713,7 @@ export default function Workspace() {
         <SearchField
           value={query}
           onChange={setQuery}
-          placeholder={isAppDrive ? "Search App Drive" : "Search documents…"}
+          placeholder={isAppDrive ? "Search Library…" : "Search documents…"}
         />
         <div className="pw-docs-toolbar-actions">
           <IconButton
@@ -1679,7 +1813,7 @@ export default function Workspace() {
                     ? ` — ${activeFolderDownload.error || "Failed"}`
                     : ""}
             </span>
-            <span className="pw-muted" style={{ fontSize: "0.85em" }}>
+            <span className="pw-muted pw-tabular" style={{ fontSize: "0.85em" }}>
               {activeFolderDownload.progress}%
             </span>
           </div>
@@ -1697,7 +1831,7 @@ export default function Workspace() {
       )}
       {(selectMode || selected.length > 0 || selectedFolders.length > 0) && (
         <div className="pw-selection-toolbar pw-bulk-bar pw-bulk-compact">
-          <span className="pw-bulk-count">
+          <span className="pw-bulk-count pw-tabular">
             {selected.length + selectedFolders.length} selected
           </span>
           <div className="pw-bulk-actions">
@@ -1821,14 +1955,14 @@ export default function Workspace() {
                     setSelectionMenuOpen(false);
                   }}
                 >
-                  Bring to Max ({selected.length})
+                  Ask Folio AI ({selected.length})
                 </Button>
                 <Button
                   type="button"
                   icon={Cloud}
                   onClick={() => {
                     openExportToDrive(
-                      data.files.filter((f) => selected.includes(f.id)),
+                      (data?.files || []).filter((f) => selected.includes(f.id)),
                     );
                     setSelectionMenuOpen(false);
                   }}
@@ -1921,28 +2055,52 @@ export default function Workspace() {
                   );
                 }
                 const isFolderSelected = selectedFolders.includes(folderPath);
+                let handledByUnified = false;
+                const folderId = `folder:${folderPath}`;
+                const folderDragProps = !trash
+                  ? getDragProps(folderId, { itemType: "folder", folderPath })
+                  : { draggable: false };
+                const folderDropProps = !trash
+                  ? getDropProps(folderId, {
+                      mode: "inside",
+                      onDrop: (dragData) => {
+                        handledByUnified = true;
+                        if (dragData.itemType === "folder" && dragData.folderPath) {
+                          moveFolderToFolder(dragData.folderPath, folderPath);
+                        } else if (dragData.itemType === "file" && dragData.fileIds?.length) {
+                          moveFilesToFolder(dragData.fileIds, folderPath);
+                        }
+                      },
+                    })
+                  : {};
                 return (
                   <div
                     key={folderPath}
-                    className={`pw-drive-folder-item ${grid ? "tile" : ""} ${isFolderSelected ? "selected" : ""} ${dragOverFolder === folderPath ? "drag-over" : ""}`}
-                    draggable={!trash}
+                    className={`pw-drive-folder-item ${grid ? "tile" : ""} ${isFolderSelected ? "selected" : ""}`}
+                    {...folderDragProps}
+                    {...folderDropProps}
                     onDragStart={(e) => {
+                      cancelLongPress();
+                      folderDragProps.onDragStart?.(e);
                       e.dataTransfer.setData("text/pw-folder-path", folderPath);
                     }}
                     onDragOver={(e) => {
+                      if (trash) return;
                       e.preventDefault();
                       e.stopPropagation();
-                      if (dragOverFolder !== folderPath)
-                        setDragOverFolder(folderPath);
-                    }}
-                    onDragLeave={() => {
-                      if (dragOverFolder === folderPath)
-                        setDragOverFolder(null);
+                      folderDropProps.onDragOver?.(e);
                     }}
                     onDrop={(e) => {
+                      if (trash) return;
                       e.preventDefault();
                       e.stopPropagation();
-                      setDragOverFolder(null);
+                      folderDropProps.onDrop?.(e);
+                      if (
+                        handledByUnified ||
+                        e.dataTransfer?.types?.includes?.("application/x-personal-space-drag")
+                      ) {
+                        return;
+                      }
                       const draggedFolder = e.dataTransfer.getData("text/pw-folder-path");
                       if (draggedFolder) {
                         moveFolderToFolder(draggedFolder, folderPath);
@@ -2080,18 +2238,26 @@ export default function Workspace() {
                     }
                     navigate("/workspace/editor/" + f.id);
                   };
+                  const dragIds = selected.includes(f.id) ? selected : [f.id];
+                  const fileDragProps = !trash
+                    ? getDragProps(`file:${f.id}`, {
+                        itemType: "file",
+                        fileId: f.id,
+                        fileIds: dragIds,
+                      })
+                    : { draggable: false };
                   return grid ? (
                     <div
                       className={`pw-file-row tile${isSelected ? " selected" : ""}`}
                       key={f.id}
-                      draggable={!trash}
+                      {...fileDragProps}
                       onPointerDown={() => startLongPress(f.id)}
                       onPointerUp={cancelLongPress}
                       onPointerLeave={cancelLongPress}
                       onPointerCancel={cancelLongPress}
                       onDragStart={(e) => {
                         cancelLongPress();
-                        const dragIds = selected.includes(f.id) ? selected : [f.id];
+                        fileDragProps.onDragStart?.(e);
                         e.dataTransfer.setData("text/pw-file-id", f.id);
                         e.dataTransfer.setData("text/pw-file-ids", JSON.stringify(dragIds));
                       }}
@@ -2182,14 +2348,14 @@ export default function Workspace() {
                     <div
                       className={`pw-file-row${isSelected ? " selected" : ""}`}
                       key={f.id}
-                      draggable={!trash}
+                      {...fileDragProps}
                       onPointerDown={() => startLongPress(f.id)}
                       onPointerUp={cancelLongPress}
                       onPointerLeave={cancelLongPress}
                       onPointerCancel={cancelLongPress}
                       onDragStart={(e) => {
                         cancelLongPress();
-                        const dragIds = selected.includes(f.id) ? selected : [f.id];
+                        fileDragProps.onDragStart?.(e);
                         e.dataTransfer.setData("text/pw-file-id", f.id);
                         e.dataTransfer.setData("text/pw-file-ids", JSON.stringify(dragIds));
                       }}
@@ -2209,14 +2375,14 @@ export default function Workspace() {
                           <span className={`pw-file-status-pill ${statusKind}`}>
                             {statusLabel}
                           </span>{" "}
-                          {f.folder || "App Drive"}
+                          {f.folder || "Library"}
                           {f.sizeBytes ? ` · ${formatFileSize(f.sizeBytes)}` : ""}
                           {f.pending ? " · Pending sync" : ""}
-                          {drafts[f.id] !== undefined ? " · Draft" : ""}
+                          {drafts?.[f.id] !== undefined ? " · Draft" : ""}
                         </small>
                       </button>
                       <Badge>{f.type === "drive-link" ? "LINK" : f.type.toUpperCase()}</Badge>
-                      <span className="pw-file-date">
+                      <span className="pw-file-date pw-tabular">
                         {f.modified === TODAY ? "Today" : f.modified}
                       </span>
                       {trash ? (
@@ -2275,14 +2441,7 @@ export default function Workspace() {
                 })
               ) : (
                 <Empty
-                  mascot={
-                    trash
-                      ? "max/poses/max_pose_rest_01.png"
-                      : isAppDrive
-                        ? "max/costumes/max_costume_files_01.png"
-                        : "max/costumes/max_costume_notes_01.png"
-                  }
-                  mascotAlt="Max ready to help with documents"
+                  icon={trash ? Trash2 : FolderOpen}
                   title={
                     trash
                       ? "Nothing set aside."
@@ -2295,12 +2454,12 @@ export default function Workspace() {
                       ? "Deleted documents will appear here."
                       : currentFolder
                         ? "Create a document, add a subfolder, or import files right into this folder."
-                        : "Create a document, import a local file, or let Max draft a note for you."
+                        : "Create a document, import a local file, or ask Folio AI to draft a note for you."
                   }
                   helperAction={
                     !trash
                       ? {
-                          label: "Draft with Max",
+                          label: "Draft with Folio AI",
                           onClick: () => setAssistant("max"),
                         }
                       : undefined
@@ -2323,10 +2482,10 @@ export default function Workspace() {
       </div>
       <div className="pw-bottom-note" data-offline-rev={offlineVersion}>
         <Folder size={16} />
-        <span>
+        <span className="pw-tabular">
           {files.length} documents ·{" "}
-          {serverConnected && !data.settings.offline
-            ? "Synced with Neon workspace."
+          {serverConnected && !data?.settings?.offline
+            ? "Synced with Neon."
             : "Saved on this device."}
           {getTotalOpfsStorageBytes() > 0
             ? ` · Offline media: ${formatFileSize(getTotalOpfsStorageBytes())}`
@@ -2357,7 +2516,7 @@ export default function Workspace() {
           >
             <Select
               label="Destination folder"
-              options={[{ value: "", label: "App Drive (Root)" }, ...allFolders]}
+              options={[{ value: "", label: "Library (Root)" }, ...allFolders]}
               value={moveTarget}
               onChange={(e) => setMoveTarget(e.target.value)}
             />
@@ -2379,7 +2538,7 @@ export default function Workspace() {
             if (!exportingDrive) setExportDriveFiles(null);
           }}
         >
-          {!(data.driveAccounts || []).length ? (
+          {!(data?.driveAccounts || []).length ? (
             <div className="pw-form">
               <p className="pw-muted">
                 Connect a Google account in Settings → Connected Apps first to export files to Google Drive.
@@ -2413,7 +2572,7 @@ export default function Workspace() {
               </p>
               <Select
                 label="Google account"
-                options={(data.driveAccounts || []).map((acc, idx) => ({
+                options={(data?.driveAccounts || []).map((acc, idx) => ({
                   value: acc.key,
                   label:
                     acc.label && !acc.label.includes("@")
@@ -2451,7 +2610,7 @@ export default function Workspace() {
                   kind="primary"
                   type="submit"
                   icon={Cloud}
-                  disabled={exportingDrive || !serverConnected || data.settings.offline}
+                  disabled={exportingDrive || !serverConnected || data?.settings?.offline}
                 >
                   {exportingDrive ? "Exporting…" : "Export to Drive"}
                 </Button>
@@ -2581,7 +2740,7 @@ export default function Workspace() {
             />
             <Select
               label="Move to folder"
-              options={[{ value: "", label: "App Drive" }, ...allFolders]}
+              options={[{ value: "", label: "Library" }, ...allFolders]}
               value={destination}
               onChange={(e) => setDestination(e.target.value)}
             />
@@ -2597,7 +2756,7 @@ export default function Workspace() {
                   setAction(null);
                 }}
               >
-                Bring to Max
+                Ask Folio AI
               </Button>
               <Button
                 type="button"
@@ -2660,12 +2819,43 @@ export default function Workspace() {
                       `/api/v1/files/${action.id}/download`,
                       "_blank",
                     );
-                  } else
+                  } else if (action.type === "docx") {
+                    const raw = drafts?.[action.id] ?? action.content ?? "";
+                    const bytes = exportDocxBuffer({
+                      html: String(raw),
+                      title: action.name,
+                      pageSetup: {
+                        ...(action.annotations?.pageSetup || {}),
+                        ...(action.annotations || {}),
+                      },
+                    });
+                    download(
+                      action.name.toLowerCase().endsWith(".docx")
+                        ? action.name
+                        : `${action.name}.docx`,
+                      bytes,
+                      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    );
+                  } else if (action.type === "xlsx") {
+                    const raw = drafts?.[action.id] ?? action.content ?? "";
+                    const bytes = exportXlsxBuffer(
+                      parseWorkbook(raw, false),
+                      evaluateFormula,
+                    );
+                    download(
+                      action.name.toLowerCase().endsWith(".xlsx")
+                        ? action.name
+                        : `${action.name}.xlsx`,
+                      bytes,
+                      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    );
+                  } else {
                     download(
                       action.name +
-                        (action.type === "docx" ? ".html" : "." + action.type),
-                      action.content,
+                        (action.type === "note" ? ".txt" : "." + action.type),
+                      drafts?.[action.id] ?? action.content ?? "",
                     );
+                  }
                 }}
               >
                 {action.annotations?.driveFileId ? "Open in Google" : "Download"}
@@ -2694,7 +2884,7 @@ export default function Workspace() {
       {confirm && (
         <Confirm
           title="Permanently remove this file?"
-          text={`“${confirm.name}” will be permanently removed from your workspace library. The original device file is unchanged.`}
+          text={`“${confirm.name}” will be permanently removed from your Library. The original device file is unchanged.`}
           danger
           onClose={() => setConfirm(null)}
           onConfirm={() => {
@@ -2702,7 +2892,7 @@ export default function Workspace() {
             removeOfflineSubtitle(confirm.id);
             commit("File permanently removed", (d) => ({
               ...d,
-              files: d.files.filter((f) => f.id !== confirm.id),
+              files: (d.files || []).filter((f) => f.id !== confirm.id),
             }));
             setSelected((s) => s.filter((id) => id !== confirm.id));
           }}
@@ -2711,7 +2901,7 @@ export default function Workspace() {
       {confirmEmptyTrash && (
         <Confirm
           title="Empty Trash permanently?"
-          text={`All ${files.length} trashed ${files.length === 1 ? "file" : "files"} will be permanently removed from your workspace and offline cache.`}
+          text={`All ${files.length} trashed ${files.length === 1 ? "file" : "files"} will be permanently removed from your Library and offline cache.`}
           danger
           onClose={() => setConfirmEmptyTrash(false)}
           onConfirm={() => {
@@ -2721,7 +2911,7 @@ export default function Workspace() {
             });
             commit("Trash emptied", (d) => ({
               ...d,
-              files: d.files.filter((f) => !f.deleted),
+              files: (d.files || []).filter((f) => !f.deleted),
             }));
             setSelected([]);
             setConfirmEmptyTrash(false);

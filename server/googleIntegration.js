@@ -66,7 +66,7 @@ export function getResendConfig() {
   reloadEnv();
   const apiKey = (process.env.RESEND_API_KEY || "").trim();
   const from = (
-    process.env.RESEND_FROM || "Personal Workspace <onboarding@resend.dev>"
+    process.env.RESEND_FROM || "Folio <onboarding@resend.dev>"
   ).trim();
   return {
     apiKey,
@@ -555,10 +555,10 @@ export async function generateCompanionResponse({
     orderedConnectors = [...cloudFirst, ...kosmosFallback];
   }
 
-  const isBadi = companion === "badi";
-  const persona = isBadi
-    ? "You are Badi, the warm, encouraging lifestyle, workout, nutrition, measurements, and everyday wellbeing dog companion inside Jon's Personal Workspace."
-    : "You are Max, the thoughtful, organized planning, study, tasks, projects, routines, goals, and documents dog companion inside Jon's Personal Workspace.";
+  const isLifestyleFocus = companion === "badi";
+  const persona = isLifestyleFocus
+    ? "You are Folio AI, the calm, professional personal assistant inside Folio, currently focused on lifestyle, workouts, nutrition, body check-ins, and everyday wellbeing."
+    : "You are Folio AI, the calm, professional personal assistant inside Folio, helping across planning, tasks, projects, routines, goals, library documents, and lifestyle.";
 
   const fileSummary = files.length
     ? files
@@ -577,7 +577,7 @@ export async function generateCompanionResponse({
   const systemPrompt = [
     persona,
     `Today's date is ${today}.`,
-    "You have DIRECT read-only access to the user's live Personal Workspace data below (never claim you lack access to their library, documents, tasks, goals, or lifestyle records):",
+    "You have DIRECT read-only access to the user's live Folio data below (never claim you lack access to their library, documents, tasks, goals, or lifestyle records):",
     `Document Library & Files (${files.length} total): ${fileSummary}.`,
     `Active workspace tasks (${tasks.length}): ${tasks.length ? tasks.slice(0, 20).map((t) => `[id:${t.id}] "${t.title}" (${t.status}, priority:${t.priority || "Medium"}, ${t.scheduled_date || "unscheduled"} ${t.scheduled_time || ""})`).join("; ") : "none yet"}.`,
     `Active projects (${projects.length}): ${projects.length ? projects.slice(0, 8).map((p) => `"${p.title}"`).join(", ") : "none yet"}.`,
@@ -597,7 +597,7 @@ export async function generateCompanionResponse({
     "",
     "Respond ONLY with a valid JSON object matching this exact schema (no markdown code fences):",
     "{",
-    '  "reply": "Your warm, concise reply in character (1-3 sentences).",',
+    '  "reply": "Your clear, concise, professional reply (1-3 sentences).",',
     '  "table": null OR { "title": "Table title", "columns": ["Col 1", "Col 2", ...], "rows": [{ "cells": ["Val 1", "Val 2", ...], "path": "/workspace/editor/FILE_ID or /plan/tasks or null" }] },',
     '  "proposal": null OR one of these 13 action types:',
     '    1. Single task: { "type": "task", "title": "...", "date": "YYYY-MM-DD", "time": "HH:MM", "duration": 45, "priority": "Low"|"Medium"|"High"|"Urgent"|"None", "project": "Personal", "repeat": "Weekdays"|"Daily"|"Weekly"|"Never", "reminder": "10 minutes before"|"30 minutes before"|"None", "notes": "", "checklist": [{ "title": "Step 1", "done": false }] }',
@@ -615,7 +615,7 @@ export async function generateCompanionResponse({
     '   13. Create new workout preset: { "type": "workout_preset", "title": "Preset title", "equipment": "No equipment"|"Dumbbells"|"Full gym", "duration": 25, "exercises": [{ "name": "Push-ups", "sets": 3, "reps": "12", "rest": 45 }] }',
     "}",
     "Rules:",
-    "- STRICT WORKSPACE-ONLY SCOPE: Only answer using the user's Personal Workspace data above and the 13 workspace actions listed. NEVER include external sources, web search results, external URLs, markdown links, or outside citations in your reply. If asked about anything outside Personal Workspace, briefly explain that you only help with actions and records inside this workspace.",
+    "- STRICT WORKSPACE-ONLY SCOPE: Only answer using the user's Folio data above and the 13 workspace actions listed. NEVER include external sources, web search results, external URLs, markdown links, or outside citations in your reply. If asked about anything outside Folio, briefly explain that you only help with actions and records inside this workspace.",
     "- Pick the most accurate proposal type for what the user asked (or showed in an image).",
     "- ALWAYS use `task_update` when the user asks to edit, update, rename, reschedule, change date/time, change priority/status/project/repeat/reminder, add notes, or add checklist steps to an existing task from Active workspace tasks. NEVER say you updated a task with `proposal: null`.",
     "- ALWAYS use `task_delete` when the user asks to delete, remove, or cancel an existing task from Active workspace tasks.",
@@ -1380,11 +1380,11 @@ export async function sendPinResetEmail({
     throw err;
   }
 
-  const subject = "Personal Workspace — Reset your 6-digit PIN";
+  const subject = "Folio — Reset your 6-digit PIN";
   const text = [
-    "Hi Jon,",
+    "Hi,",
     "",
-    "You requested to reset your 6-digit Personal Workspace PIN.",
+    "You requested to reset your 6-digit Folio PIN.",
     "Open the link below to launch the PIN Reset UI and set your new PIN:",
     "",
     resetUrl,
@@ -1397,17 +1397,17 @@ export async function sendPinResetEmail({
   <body style="margin:0;padding:28px;background:#f6f5f2;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#1c1b18;">
     <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e6e3dc;border-radius:16px;padding:32px;">
       <p style="margin:0 0 8px;font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:#6e6a63;font-weight:600;">
-        Personal Workspace
+        Folio
       </p>
       <h1 style="margin:0 0 12px;font-size:22px;line-height:1.3;color:#1c1b18;">
-        Reset your workspace PIN
+        Reset your Folio PIN
       </h1>
       <p style="margin:0 0 24px;font-size:15px;line-height:1.6;color:#4a4740;">
-        Click the button below to open the Personal Workspace PIN Reset UI and set a new six-digit PIN.
+        Click the button below to open the Folio PIN Reset screen and set a new six-digit PIN.
       </p>
       <div style="margin:0 0 24px;">
-        <a href="${resetUrl}" style="display:inline-block;background:#4169e1;color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:13px 24px;border-radius:10px;">
-          Reset Workspace PIN
+        <a href="${resetUrl}" style="display:inline-block;background:#007AFF;color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:13px 24px;border-radius:10px;">
+          Reset PIN
         </a>
       </div>
       <p style="margin:0 0 8px;font-size:13px;color:#6e6a63;">

@@ -1,0 +1,4810 @@
+/* ==========================================================================
+   Folio — Core Workspace Views Stylesheet (Plan, Goals, Library, Lifestyle, Inbox)
+   Phase 4 Native Minimalist Redesign (governed by DESIGN.md)
+   All rules are strictly scoped under .pw-root to override legacy src/styles.css.
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   1. Unified Native Accent & Per-Space Legacy Override Reset
+   -------------------------------------------------------------------------- */
+.pw-root .pw-app[data-space],
+.pw-root .pw-app[data-space="plan"],
+.pw-root .pw-app[data-space="goals"],
+.pw-root .pw-app[data-space="workspace"],
+.pw-root .pw-app[data-space="lifestyle"],
+.pw-root .pw-app[data-space="inbox"] {
+  --brand: #007aff;
+  --brand-hover: #0066d6;
+  --brand-soft: rgba(0, 122, 255, 0.11);
+  --focus-ring: rgba(0, 122, 255, 0.28);
+}
+
+.pw-root[data-theme="dark"] .pw-app[data-space],
+.pw-root[data-theme="dark"] .pw-app[data-space="plan"],
+.pw-root[data-theme="dark"] .pw-app[data-space="goals"],
+.pw-root[data-theme="dark"] .pw-app[data-space="workspace"],
+.pw-root[data-theme="dark"] .pw-app[data-space="lifestyle"],
+.pw-root[data-theme="dark"] .pw-app[data-space="inbox"] {
+  --brand: #0a84ff;
+  --brand-hover: #3198ff;
+  --brand-soft: rgba(10, 132, 255, 0.18);
+  --focus-ring: rgba(10, 132, 255, 0.36);
+}
+
+/* Neutralize legacy 3D bottom-shadow primary buttons from styles.css */
+.pw-root .pw-btn.primary {
+  background: var(--brand);
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: 0 1px 2px rgba(0, 122, 255, 0.24);
+}
+
+.pw-root[data-theme="dark"] .pw-btn.primary {
+  color: #ffffff;
+}
+
+.pw-root .pw-btn.primary:hover:not(:disabled) {
+  background: var(--brand-hover);
+  filter: none;
+  transform: none;
+  box-shadow: 0 2px 6px rgba(0, 122, 255, 0.28);
+}
+
+.pw-root .pw-btn.primary:active:not(:disabled) {
+  transform: scale(0.97);
+  box-shadow: none;
+}
+
+/* --------------------------------------------------------------------------
+   2. Shared View Layout, Typography, Forms & Surfaces
+   -------------------------------------------------------------------------- */
+.pw-root .pw-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.pw-root .pw-muted {
+  color: var(--muted);
+}
+
+.pw-root .pw-actions,
+.pw-root .pw-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pw-root .pw-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pw-root .pw-page-title {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.pw-root .pw-page-title > div:first-child {
+  min-width: 0;
+}
+
+.pw-root .pw-page-title h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
+  color: var(--ink);
+}
+
+.pw-root .pw-page-title p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.pw-root .pw-page-title > .pw-actions {
+  flex-shrink: 0;
+}
+
+/* Inline view filter & action toolbar (overrides frosted top-bar .pw-toolbar in primitives.css) */
+.pw-root .pw-content .pw-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-height: auto;
+  padding: 0;
+  margin: 14px 0 18px;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: 0;
+}
+
+.pw-root .pw-section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 20px 0 10px;
+}
+
+.pw-root .pw-bottom-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 18px 0 6px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--subtle);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pw-root .pw-bottom-note > span:last-child:not(:first-child) {
+  margin-right: auto;
+}
+
+.pw-root .pw-desktop-only {
+  display: inline-flex;
+}
+
+.pw-root .pw-mobile-only,
+.pw-root .pw-mobile-type-tag,
+.pw-root .pw-mobile-filter-btn {
+  display: none;
+}
+
+.pw-root .pw-list-surface {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  box-shadow: none;
+}
+
+/* Scoped inside .pw-list-surface so Settings rows in shell.css remain untouched */
+.pw-root .pw-list-surface .pw-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--divider);
+  font-size: 13.5px;
+}
+
+.pw-root .pw-list-surface .pw-setting-row:last-child {
+  border-bottom: 0;
+}
+
+.pw-root .pw-list-surface .pw-setting-row strong {
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.pw-root .pw-list-surface .pw-setting-row p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Forms & Disclosures inside views & modals */
+.pw-root .pw-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pw-root .pw-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pw-root .pw-three-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pw-root .pw-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.pw-root .pw-modal-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pw-root .pw-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 13.5px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.pw-root .pw-checkbox input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--brand);
+}
+
+.pw-root .pw-day-choices {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pw-root .pw-day-choices button {
+  min-width: 42px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.pw-root .pw-day-choices button:hover {
+  background: var(--subtle);
+  color: var(--ink);
+}
+
+.pw-root .pw-day-choices button[aria-pressed="true"] {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.pw-root .pw-inline-add {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  color: var(--muted);
+  border-top: 1px solid var(--divider);
+  background: transparent;
+}
+
+.pw-root .pw-inline-add input {
+  flex: 1;
+  min-width: 0;
+  border: 0 !important;
+  background: transparent !important;
+  padding: 4px 0 !important;
+  min-height: 28px !important;
+  font-size: 13.5px !important;
+  color: var(--ink);
+  box-shadow: none !important;
+}
+
+.pw-root .pw-disclosure {
+  border-top: 1px solid var(--divider);
+  border-bottom: 1px solid var(--divider);
+  margin-top: 16px;
+}
+
+.pw-root .pw-disclosure summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 13px 0;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  list-style: none;
+}
+
+.pw-root .pw-disclosure summary::-webkit-details-marker {
+  display: none;
+}
+
+.pw-root .pw-disclosure > div {
+  padding: 0 0 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pw-root .pw-disclosure p {
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.pw-root .pw-notice {
+  background: var(--subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.pw-root .pw-notice p {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+
+/* --------------------------------------------------------------------------
+   3. Plan View (Calendar, Tasks, Focus, Projects, Routines, Automations, History)
+   -------------------------------------------------------------------------- */
+.pw-root .pw-week-strip {
+  display: none;
+}
+
+.pw-root .pw-calendar-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 14px 0 12px;
+}
+
+.pw-root .pw-calendar-toolbar h2 {
+  margin: 0 6px 0 0;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.pw-root .pw-calendar-toolbar .pw-btn {
+  min-height: 30px;
+  padding: 4px 11px;
+  font-size: 12.5px !important;
+}
+
+.pw-root .pw-calendar-toolbar .pw-icon-btn {
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+}
+
+.pw-root .pw-cal-segments-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pw-root .pw-calendar-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pw-root .pw-calendar-options > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pw-root .pw-calendar-options select {
+  background: transparent !important;
+  border: 0 !important;
+  padding: 2px 18px 2px 4px !important;
+  min-height: 24px !important;
+  font-size: 12px !important;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.pw-root .pw-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-left: 10px;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-dot:first-child {
+  margin-left: 0;
+}
+
+.pw-root .pw-dot.blue {
+  background: var(--brand);
+}
+
+.pw-root .pw-dot.teal {
+  background: var(--teal);
+}
+
+.pw-root .pw-dot.peach {
+  background: var(--peach);
+}
+
+.pw-root .pw-calendar-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 18px;
+  align-items: start;
+}
+
+.pw-root .pw-calendar-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.pw-root .pw-calendar-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  padding: 10px 0;
+  border-bottom: 1px solid var(--divider);
+  background: var(--canvas);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  text-align: center;
+}
+
+.pw-root .pw-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.pw-root .pw-calendar-cell {
+  min-height: 110px;
+  padding: 7px 6px;
+  border-right: 1px solid var(--divider);
+  border-bottom: 1px solid var(--divider);
+  position: relative;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.pw-root .pw-calendar-cell:nth-child(7n) {
+  border-right: 0;
+}
+
+.pw-root .pw-calendar-cell:nth-last-child(-n + 7) {
+  border-bottom: 0;
+}
+
+.pw-root .pw-calendar-cell.muted {
+  background: var(--canvas);
+}
+
+.pw-root .pw-calendar-cell.muted .pw-date-num {
+  color: var(--muted);
+  opacity: 0.5;
+}
+
+.pw-root .pw-calendar-cell.selected {
+  background: var(--brand-soft);
+}
+
+.pw-root .pw-date-num {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px !important;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 0 4px 1px;
+  padding: 0;
+  cursor: pointer;
+}
+
+.pw-root .pw-date-num:hover:not(.today) {
+  background: var(--subtle);
+}
+
+.pw-root .pw-date-num.today {
+  background: var(--brand);
+  color: #ffffff;
+  font-weight: 650;
+}
+
+.pw-root[data-theme="dark"] .pw-date-num.today {
+  color: #ffffff;
+}
+
+.pw-root .pw-calendar-event {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  margin-top: 3px;
+  padding: 4px 6px;
+  border: 0;
+  border-left: 2.5px solid var(--brand);
+  border-radius: 5px;
+  background: var(--brand-soft);
+  color: var(--brand) !important;
+  text-align: left;
+  overflow: hidden;
+  font-size: 11.5px !important;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.pw-root .pw-calendar-event strong {
+  font-size: 11.5px;
+  font-weight: 600;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pw-root .pw-calendar-event span {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+.pw-root .pw-calendar-event.workout,
+.pw-root .pw-calendar-event.reminder {
+  background: var(--teal-soft);
+  border-left-color: var(--teal);
+  color: var(--teal) !important;
+}
+
+.pw-root .pw-calendar-event.goal {
+  background: var(--peach-soft);
+  border-left-color: var(--peach);
+  color: var(--peach) !important;
+}
+
+.pw-root .pw-calendar-event.done {
+  opacity: 0.52;
+  text-decoration: line-through;
+}
+
+.pw-root .pw-calendar-event:hover {
+  filter: brightness(0.96);
+}
+
+.pw-root[data-theme="dark"] .pw-calendar-event:hover {
+  filter: brightness(1.12);
+}
+
+.pw-root .pw-date-add {
+  position: absolute;
+  top: 6px;
+  right: 5px;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.pw-root .pw-calendar-cell:hover .pw-date-add,
+.pw-root .pw-date-add:focus-visible {
+  opacity: 1;
+  color: var(--ink);
+  box-shadow: var(--shadow-xs);
+}
+
+.pw-root .pw-overflow {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px !important;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  padding: 3px 4px;
+  cursor: pointer;
+}
+
+.pw-root .pw-overflow:hover {
+  color: var(--brand);
+}
+
+/* Week, Day & Agenda Calendar Views */
+.pw-root .pw-week-scroll {
+  overflow-x: auto;
+}
+
+.pw-root .pw-week-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(96px, 1fr));
+  min-width: 672px;
+}
+
+.pw-root .pw-week-grid > section {
+  border-right: 1px solid var(--divider);
+  min-width: 0;
+}
+
+.pw-root .pw-week-grid > section:last-child {
+  border-right: 0;
+}
+
+.pw-root .pw-week-grid header {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--divider);
+  background: var(--canvas);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  text-align: center;
+}
+
+.pw-root .pw-week-hour {
+  min-height: 58px;
+  padding: 4px;
+  border-bottom: 1px solid var(--divider);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pw-root .pw-week-hour:last-child {
+  border-bottom: 0;
+}
+
+.pw-root .pw-week-hour > button:first-child {
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  font-size: 11px !important;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  padding: 1px 2px;
+  cursor: pointer;
+}
+
+.pw-root .pw-week-hour > button:first-child:hover {
+  color: var(--brand);
+}
+
+.pw-root .pw-week-event {
+  width: 100%;
+  padding: 5px 7px;
+  border: 0;
+  border-left: 2.5px solid var(--brand);
+  border-radius: 5px;
+  background: var(--brand-soft);
+  color: var(--brand) !important;
+  font-size: 11.5px !important;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pw-root .pw-day-timeline {
+  padding: 16px 18px;
+}
+
+.pw-root .pw-day-timeline h3 {
+  margin: 0 0 16px;
+  font-size: 15px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.pw-root .pw-hour-row {
+  display: flex;
+  gap: 14px;
+  min-height: 52px;
+}
+
+.pw-root .pw-hour-row > span {
+  width: 44px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  padding-top: 4px;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-hour-row > div {
+  flex: 1;
+  min-width: 0;
+  border-top: 1px solid var(--divider);
+  padding: 6px 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pw-root .pw-empty-slot {
+  position: absolute;
+  right: 0;
+  top: 6px;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--muted);
+  opacity: 0.45;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.pw-root .pw-hour-row:hover .pw-empty-slot {
+  opacity: 1;
+  background: var(--subtle);
+  color: var(--ink);
+}
+
+.pw-root .pw-agenda-event {
+  width: calc(100% - 30px);
+  padding: 8px 10px;
+  border: 0;
+  border-left: 3px solid var(--brand);
+  border-radius: 6px;
+  background: var(--brand-soft);
+  color: var(--brand) !important;
+  font-size: 13px !important;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pw-root .pw-agenda-list {
+  padding: 18px;
+}
+
+.pw-root .pw-agenda-list section + section {
+  margin-top: 22px;
+}
+
+.pw-root .pw-agenda-list h3 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pw-root .pw-agenda-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 11px 6px;
+  border: 0;
+  border-bottom: 1px solid var(--divider);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pw-root .pw-agenda-item:hover {
+  background: var(--subtle);
+  border-radius: var(--radius-xs);
+}
+
+.pw-root .pw-agenda-item > span {
+  min-width: 48px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.pw-root .pw-agenda-item div {
+  flex: 1;
+  min-width: 0;
+}
+
+.pw-root .pw-agenda-item strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.pw-root .pw-agenda-item small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Calendar Right-Hand Agenda Aside */
+.pw-root .pw-calendar-aside {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px;
+  font-size: 13px;
+}
+
+.pw-root .pw-agenda-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+}
+
+.pw-root .pw-agenda-heading span {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.pw-root .pw-agenda-heading strong {
+  font-size: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.pw-root .pw-calendar-aside > .pw-muted {
+  font-size: 12px;
+  margin: 0 0 14px;
+}
+
+.pw-root .pw-today-event {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 0 0 14px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  position: relative;
+  cursor: pointer;
+}
+
+.pw-root .pw-timeline-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--brand);
+  margin-top: 5px;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-today-event:not(:last-child):before {
+  content: "";
+  position: absolute;
+  left: 3.5px;
+  top: 16px;
+  bottom: 3px;
+  width: 1px;
+  background: var(--divider);
+}
+
+.pw-root .pw-today-event.workout .pw-timeline-dot,
+.pw-root .pw-today-event.reminder .pw-timeline-dot {
+  background: var(--teal);
+}
+
+.pw-root .pw-today-event.goal .pw-timeline-dot {
+  background: var(--peach);
+}
+
+.pw-root .pw-today-event small {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.pw-root .pw-today-event strong {
+  display: block;
+  margin: 2px 0;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.pw-root .pw-today-event div > span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.pw-root .pw-calendar-aside > .pw-btn {
+  font-size: 12.5px !important;
+  margin-top: 4px;
+}
+
+.pw-root .pw-aside-note {
+  padding: 12px 0;
+  margin-top: 12px;
+  border-top: 1px solid var(--divider);
+}
+
+.pw-root .pw-aside-note h3 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pw-root .pw-aside-note p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.pw-root .pw-unscheduled {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 12px 0;
+  border: 0;
+  border-top: 1px solid var(--divider);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12.5px !important;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pw-root .pw-unscheduled > svg:last-child {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.pw-root .pw-timezone {
+  display: block;
+  margin-top: 8px;
+  font-size: 11.5px !important;
+  color: var(--muted);
+}
+
+.pw-root .pw-plain-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 0;
+  border: 0;
+  border-bottom: 1px solid var(--divider);
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px !important;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pw-root .pw-plain-row:last-child {
+  border-bottom: 0;
+}
+
+.pw-root .pw-plain-row:hover {
+  color: var(--brand);
+}
+
+/* Tasks & Focus Timer */
+.pw-root .pw-task-filters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pw-root .pw-task-list {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.pw-root .pw-task-date-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.pw-root .pw-task-date-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 2px 4px;
+  border-bottom: 1px solid var(--divider);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pw-root .pw-task-date-heading.overdue {
+  color: var(--red);
+}
+
+.pw-root .pw-task-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 16px;
+  min-height: 58px;
+  border-bottom: 1px solid var(--divider);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.pw-root .pw-task-row:last-child {
+  border-bottom: 0;
+}
+
+.pw-root .pw-task-row:hover {
+  background: var(--subtle);
+}
+
+.pw-root .pw-check {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-xs);
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  color: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.pw-root .pw-check:hover {
+  border-color: var(--brand);
+}
+
+.pw-root .pw-check.checked {
+  background: var(--teal);
+  border-color: var(--teal);
+  color: #ffffff;
+}
+
+.pw-root .pw-task-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pw-root .pw-task-title strong {
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.pw-root .pw-task-title strong.struck,
+.pw-root .pw-task-title.struck strong {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+.pw-root .pw-task-title > span {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pw-root .pw-task-time {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.pw-root .pw-priority {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 56px;
+  font-size: 12px !important;
+  font-weight: 550;
+  color: var(--muted);
+}
+
+.pw-root .pw-priority.urgent,
+.pw-root .pw-priority.high {
+  color: var(--red);
+}
+
+.pw-root .pw-priority.medium {
+  color: var(--teal);
+}
+
+.pw-root .pw-priority.low {
+  color: var(--muted);
+}
+
+.pw-root .pw-checklist {
+  padding-top: 6px;
+}
+
+.pw-root .pw-checklist h3 {
+  margin: 0 0 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.pw-root .pw-checklist .pw-inline-add {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.pw-root .pw-focus {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 16px;
+  padding: 24px 16px;
+}
+
+.pw-root .pw-focus > strong {
+  font-family: var(--font-display);
+  font-size: 56px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+  color: var(--brand);
+}
+
+/* TaskDialog Inline Library Picker (strictly scoped under .pw-task-drive-picker so assistant.css is untouched) */
+.pw-root .pw-task-drive-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--canvas);
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-crumbs button {
+  border: 0;
+  background: transparent;
+  color: var(--brand);
+  font-size: 12px;
+  font-weight: 550;
+  padding: 2px 5px;
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-crumbs button:hover {
+  background: var(--brand-soft);
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-picker-search {
+  width: 100%;
+  margin: 0;
+  min-height: 34px !important;
+  height: 34px;
+  padding: 0 10px !important;
+  border-radius: var(--radius-sm) !important;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px !important;
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-picker-item:hover {
+  background: var(--subtle);
+  border-color: var(--border);
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-picker-item.folder {
+  background: var(--subtle);
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-picker-item.selected {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-check {
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-picker-item.selected .pw-rag-check {
+  background: var(--brand);
+  border-color: var(--brand);
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-item-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-item-copy strong {
+  font-size: 13px;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-item-copy small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-picker-empty {
+  margin: 0;
+  padding: 12px 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.pw-root .pw-task-attachments-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-pill-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-pill-open span {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-pill-remove {
+  width: 24px;
+  height: 26px;
+  border: 0;
+  border-left: 1px solid var(--divider);
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.pw-root .pw-task-drive-picker .pw-rag-pill-remove:hover {
+  background: var(--subtle);
+  color: var(--red);
+}
+
+/* Projects, Routines, Automations, History */
+.pw-root .pw-project-layout {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.pw-root .pw-project-link {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 12px 13px;
+  margin-bottom: 6px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pw-root .pw-project-link:hover {
+  background: var(--subtle);
+}
+
+.pw-root .pw-project-link.active {
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: var(--shadow-xs);
+}
+
+.pw-root .pw-project-link div {
+  flex: 1;
+  min-width: 0;
+}
+
+.pw-root .pw-project-link strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pw-root .pw-project-link small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.pw-root .pw-project-detail {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 22px;
+}
+
+.pw-root .pw-project-detail h2 {
+  margin: 10px 0 6px;
+  font-size: 18px;
+}
+
+.pw-root .pw-project-detail > p {
+  color: var(--muted);
+  font-size: 13.5px;
+  margin-bottom: 18px;
+}
+
+.pw-root .pw-chain {
+  margin: 22px 0;
+}
+
+.pw-root .pw-chain-step {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 8px 22px;
+  border-radius: var(--radius-sm);
+  position: relative;
+}
+
+.pw-root .pw-chain-step:not(:last-child):before {
+  content: "";
+  position: absolute;
+  left: 24px;
+  top: 44px;
+  bottom: 0;
+  width: 1px;
+  background: var(--divider);
+}
+
+.pw-root .pw-chain-check {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--canvas);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px !important;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.pw-root .pw-chain-check.checked {
+  background: var(--teal-soft);
+  color: var(--teal);
+  border-color: transparent;
+}
+
+.pw-root .pw-chain-step > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.pw-root .pw-chain-step strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.pw-root .pw-chain-step p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pw-root .pw-chain-step.pending-order strong {
+  color: var(--ink-secondary);
+}
+
+.pw-root .pw-chain-step.blocked strong {
+  color: var(--muted);
+}
+
+.pw-root .pw-routines {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 18px;
+}
+
+.pw-root .pw-routine {
+  padding: 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: none;
+}
+
+.pw-root .pw-routine h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.pw-root .pw-routine p {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin: 5px 0 0;
+}
+
+.pw-root .pw-routine ol {
+  padding-left: 20px;
+  margin: 16px 0;
+  color: var(--ink-secondary);
+  font-size: 13.5px;
+}
+
+.pw-root .pw-routine li {
+  padding: 5px 4px;
+}
+
+.pw-root .pw-list-surface .pw-routine {
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--divider);
+}
+
+.pw-root .pw-list-surface .pw-routine:last-child {
+  border-bottom: 0;
+}
+
+.pw-root .pw-automation {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 20px;
+  margin-top: 14px;
+  box-shadow: none;
+}
+
+.pw-root .pw-rule-flow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.pw-root .pw-rule-flow div {
+  flex: 1;
+  min-width: 0;
+  padding: 13px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+  border: 1px solid var(--border);
+}
+
+.pw-root .pw-rule-flow small {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.pw-root .pw-rule-flow strong {
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.pw-root .pw-history-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.pw-root .pw-history-row:last-child {
+  border-bottom: 0;
+}
+
+.pw-root .pw-history-row > svg {
+  color: var(--teal);
+  flex-shrink: 0;
+}
+
+.pw-root .pw-history-row > button:not(.pw-btn) {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pw-root .pw-history-row strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.pw-root .pw-history-row p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+/* --------------------------------------------------------------------------
+   4. Goals View (Bucket List, In Progress, Milestones, Completed, Achievements)
+   -------------------------------------------------------------------------- */
+.pw-root .pw-goals-meta {
+  margin: 12px 0 16px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.pw-root .pw-goal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.pw-root .pw-goal-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  min-width: 0;
+  box-shadow: none;
+  transition:
+    border-color var(--dur-base) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out);
+}
+
+.pw-root .pw-goal-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-xs);
+}
+
+.pw-root .pw-goal-cover {
+  height: 136px;
+  padding: 18px 20px;
+  display: flex;
+  align-items: flex-end;
+  background-color: var(--brand-soft);
+  background-size: cover;
+  background-position: center;
+  position: relative;
+}
+
+.pw-root .pw-goal-cover > span {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  max-width: 220px;
+  color: var(--brand);
+}
+
+.pw-root .pw-goal-cover .pw-icon-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--border);
+  color: var(--brand);
+}
+
+.pw-root .pw-goal-card.wellbeing .pw-goal-cover {
+  background-color: var(--teal-soft);
+}
+
+.pw-root .pw-goal-card.wellbeing .pw-goal-cover > span {
+  color: var(--teal);
+}
+
+.pw-root .pw-goal-card.creative .pw-goal-cover {
+  background-color: var(--peach-soft);
+}
+
+.pw-root .pw-goal-card.creative .pw-goal-cover > span {
+  color: var(--peach);
+}
+
+.pw-root .pw-goal-card.personal .pw-goal-cover {
+  background-color: var(--subtle);
+}
+
+.pw-root .pw-goal-card.personal .pw-goal-cover > span {
+  color: var(--ink-secondary);
+}
+
+.pw-root .pw-goal-body {
+  padding: 18px 20px 20px;
+}
+
+.pw-root .pw-goal-category {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+
+.pw-root .pw-goal-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 5px 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pw-root .pw-goal-heading h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.pw-root .pw-goal-heading svg {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.pw-root .pw-goal-body > p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.55;
+  min-height: 40px;
+}
+
+.pw-root .pw-goal-body .pw-progress-wrap {
+  margin: 16px 0;
+}
+
+.pw-root .pw-goal-body .pw-row-between > .pw-muted {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pw-root .pw-abstract-detail {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--divider);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pw-root .pw-abstract-detail p {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.pw-root .pw-goal-foot {
+  margin-top: 10px;
+}
+
+.pw-root .pw-milestone-list > section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 18px 20px;
+  margin-bottom: 14px;
+}
+
+.pw-root .pw-milestone-list h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.pw-root .pw-milestone-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--divider);
+  font-size: 13.5px;
+  cursor: pointer;
+}
+
+.pw-root .pw-milestone-row:last-child {
+  border-bottom: 0;
+}
+
+.pw-root .pw-milestone-row > span {
+  flex: 1;
+}
+
+.pw-root .pw-milestone-row span.struck {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+.pw-root .pw-milestone-row input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--brand);
+}
+
+.pw-root .pw-milestone-row .pw-badge {
+  flex: 0 0 auto;
+}
+
+/* Mascot-free Achievements Hero + Trophy Grid */
+.pw-root .pw-achievement-intro {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  margin: 12px 0 22px;
+  padding: 20px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.pw-root .pw-achievement-emblem {
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius-md);
+  background: var(--brand-soft);
+  border: 1px solid var(--border);
+  color: var(--brand);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-achievement-intro h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 650;
+}
+
+.pw-root .pw-achievement-intro p {
+  margin: 4px 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pw-root .pw-trophy-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.pw-root .pw-trophy {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 20px 16px;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-base) var(--ease-out),
+    background-color var(--dur-base) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out);
+}
+
+.pw-root .pw-trophy:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-xs);
+}
+
+.pw-root .pw-trophy-art {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 84px;
+  color: var(--peach);
+}
+
+.pw-root .pw-trophy-art.bronze {
+  color: var(--peach);
+}
+
+.pw-root .pw-trophy-art.silver {
+  color: var(--muted);
+}
+
+.pw-root .pw-trophy-art > span {
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.pw-root .pw-trophy h3 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 8px 0 6px;
+  color: var(--ink);
+}
+
+.pw-root .pw-trophy p {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+  min-height: 36px;
+  margin-bottom: 12px;
+}
+
+.pw-root .pw-trophy.locked .pw-trophy-art {
+  opacity: 0.45;
+}
+
+.pw-root .pw-trophy-detail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 0;
+  text-align: center;
+}
+
+.pw-root .pw-trophy-detail > svg {
+  color: var(--teal);
+}
+
+.pw-root .pw-trophy-detail > .pw-progress-wrap {
+  width: 100%;
+}
+
+.pw-root .pw-trophy-detail > p {
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.pw-root .pw-memory {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--divider);
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.pw-root .pw-memory:last-child {
+  border-bottom: 0;
+}
+
+.pw-root .pw-memory p {
+  flex: 1;
+}
+
+.pw-root .pw-cover-preview {
+  max-height: 180px;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+
+/* --------------------------------------------------------------------------
+   5. Workspace / Library View (Google Drive & Library Explorer)
+   -------------------------------------------------------------------------- */
+.pw-root .pw-connection-banner {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 24px;
+  margin: 18px 0;
+}
+
+.pw-root .pw-connection-banner > svg {
+  color: var(--brand);
+  flex-shrink: 0;
+}
+
+.pw-root .pw-connection-banner > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.pw-root .pw-connection-banner h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.pw-root .pw-connection-banner p {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 6px 0 0;
+  max-width: 56ch;
+}
+
+.pw-root .pw-drive-account-controls {
+  align-items: flex-end;
+  margin-bottom: 14px;
+}
+
+.pw-root .pw-drive-account-controls > .pw-field {
+  max-width: 100%;
+}
+
+.pw-root .pw-drive-account-controls select,
+.pw-root .pw-drive-account-controls > .pw-btn {
+  min-height: 36px;
+}
+
+.pw-root .pw-drive-feedback {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.pw-root .pw-drive-feedback > .pw-btn {
+  justify-self: start;
+}
+
+.pw-root .pw-explorer-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-block: 14px;
+}
+
+.pw-root .pw-explorer-toolbar > .pw-drive-path {
+  flex: 1 1 320px;
+  min-width: 0;
+  margin: 0;
+}
+
+.pw-root .pw-explorer-toolbar > .pw-search {
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 340px;
+}
+
+.pw-root .pw-drive-path {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
+.pw-root .pw-drive-crumb-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+
+.pw-root .pw-drive-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 550;
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+
+.pw-root .pw-drive-crumb:hover {
+  background: var(--subtle);
+  color: var(--ink);
+}
+
+.pw-root .pw-drive-crumb[aria-current="location"],
+.pw-root .pw-drive-crumb.active {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.pw-root .pw-drive-crumb.drag-over,
+.pw-root .pw-drive-crumb[data-drop-over="true"] {
+  background: var(--brand-soft);
+  color: var(--brand);
+  outline: 1.5px solid var(--brand);
+}
+
+.pw-root .pw-drive-save-offline {
+  margin-left: auto;
+}
+
+.pw-root .pw-drive-new-folder {
+  margin-left: auto;
+  font-size: 12.5px !important;
+}
+
+.pw-root .pw-explorer-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-block: 14px;
+}
+
+.pw-root .pw-explorer-sections {
+  display: grid;
+  gap: 18px;
+}
+
+.pw-root .pw-explorer-sections h2 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.pw-root .pw-explorer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+}
+
+.pw-root .pw-explorer-row + .pw-explorer-row {
+  border-top: 1px solid var(--divider);
+}
+
+.pw-root .pw-explorer-name {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 11px;
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.pw-root .pw-explorer-name > svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.pw-root .pw-explorer-name:hover strong {
+  color: var(--brand);
+}
+
+.pw-root .pw-explorer-name small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pw-root .pw-explorer-more {
+  margin-top: 12px;
+}
+
+/* Library Toolbar, Filters & Selection Bar */
+.pw-root .pw-docs-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.pw-root .pw-docs-toolbar .pw-search {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: none !important;
+  min-width: 0;
+}
+
+.pw-root .pw-docs-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.pw-root .pw-docs-toolbar-actions .pw-icon-btn,
+.pw-root .pw-filter-symbol-btn {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  flex: 0 0 34px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+}
+
+.pw-root .pw-docs-toolbar-actions .pw-icon-btn.selected,
+.pw-root .pw-filter-symbol-btn.selected {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.pw-root .pw-file-filters-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.pw-root .pw-file-filter-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--muted);
+}
+
+.pw-root .pw-file-filter-field select {
+  flex: 1 1 auto;
+  min-width: 140px;
+  min-height: 32px !important;
+  padding: 4px 24px 4px 10px;
+  font-size: 13px !important;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.pw-root .pw-upload-progress {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+
+.pw-root .pw-upload-progress .pw-progress-wrap {
+  flex: 1;
+}
+
+.pw-root .pw-selection-toolbar.pw-bulk-bar.pw-bulk-compact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 10px;
+  padding: 8px 12px;
+  margin: 0 0 12px;
+  border-radius: var(--radius-md);
+  background: var(--brand-soft);
+  border: 1px solid var(--border);
+  color: var(--brand);
+}
+
+.pw-root .pw-bulk-count {
+  font-weight: 650;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pw-root .pw-bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-bulk-actions .pw-icon-btn {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+/* Explorer Sections, Folders & File Cards */
+.pw-root .pw-drive-explorer {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.pw-root .pw-drive-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pw-root .pw-drive-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+}
+
+.pw-root .pw-drive-section-head > span {
+  font-size: 11.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.pw-root .pw-app-explorer-section .pw-drive-section-head > span {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 11.5px;
+}
+
+.pw-root .pw-drive-inline-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--brand);
+  font-size: 12.5px;
+  font-weight: 550;
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+
+.pw-root .pw-drive-inline-add:hover {
+  background: var(--brand-soft);
+}
+
+.pw-root .pw-drive-folder-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.pw-root .pw-drive-folder-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.pw-root .pw-drive-folder-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--divider);
+  background: var(--surface);
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+
+.pw-root .pw-drive-folder-item:last-child {
+  border-bottom: 0;
+}
+
+.pw-root .pw-drive-folder-item:hover {
+  background: var(--subtle);
+}
+
+.pw-root .pw-drive-folder-item.tile {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 11px 10px 11px 12px;
+  background: var(--surface);
+}
+
+.pw-root .pw-drive-folder-item.tile:hover {
+  border-color: var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+  transform: none;
+}
+
+/* Override legacy styles.css:10607-10608 !important */
+.pw-root .pw-drive-folder-item.drag-over,
+.pw-root .pw-drive-folder-item[data-drop-over="true"] {
+  border-color: var(--brand) !important;
+  background: var(--brand-soft) !important;
+}
+
+.pw-root .pw-drive-folder-item.selected,
+.pw-root .pw-file-row.selected,
+.pw-root .pw-file-row.tile.selected {
+  border-color: var(--brand) !important;
+  background: var(--brand-soft) !important;
+  box-shadow: inset 0 0 0 1px var(--brand);
+}
+
+.pw-root .pw-drive-folder-open {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+}
+
+.pw-root .pw-drive-folder-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-sm);
+  background: var(--brand-soft);
+  color: var(--brand);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-drive-folder-item.selected .pw-drive-folder-icon {
+  background: var(--brand);
+  color: #ffffff;
+}
+
+.pw-root .pw-drive-folder-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.pw-root .pw-drive-folder-copy strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-root .pw-drive-folder-copy small {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+/* File Grid & Table Views */
+.pw-root .pw-file-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 12px;
+}
+
+.pw-root .pw-files-table {
+  display: flex;
+  flex-direction: column;
+}
+
+.pw-root .pw-file-table-head {
+  display: grid;
+  grid-template-columns: 1fr 80px 100px 68px;
+  gap: 12px;
+  padding: 10px 16px 10px 58px;
+  border-bottom: 1px solid var(--divider);
+  background: var(--canvas);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.pw-root .pw-file-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--divider);
+  min-height: 60px;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.pw-root .pw-file-row:last-child {
+  border-bottom: 0;
+}
+
+.pw-root .pw-file-row:hover {
+  background: var(--subtle);
+}
+
+.pw-root .pw-file-row.tile {
+  display: flex !important;
+  flex-direction: column;
+  align-items: stretch !important;
+  gap: 0 !important;
+  padding: 10px !important;
+  min-height: auto;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  position: relative;
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.pw-root .pw-file-row.tile:hover {
+  border-color: var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+}
+
+.pw-root .pw-file-tile-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  min-width: 0;
+  width: 100%;
+}
+
+.pw-root .pw-file-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  width: 32px;
+  min-width: 32px;
+  height: 36px;
+  border-radius: var(--radius-xs);
+  background: var(--subtle);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.pw-root .pw-file-icon.note,
+.pw-root .pw-file-icon.docx {
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.pw-root .pw-file-icon.xlsx,
+.pw-root .pw-file-icon.csv {
+  color: var(--teal);
+  background: var(--teal-soft);
+}
+
+.pw-root .pw-file-icon.pdf {
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+.pw-root .pw-file-icon.image {
+  color: var(--peach);
+  background: var(--peach-soft);
+}
+
+.pw-root .pw-file-icon.video {
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+.pw-root .pw-file-row.tile .pw-file-tile-head .pw-file-icon {
+  width: 26px !important;
+  height: 26px !important;
+  min-width: 26px !important;
+  margin: 0 !important;
+  border-radius: 6px;
+}
+
+.pw-root .pw-file-name {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pw-root .pw-file-row.tile .pw-file-tile-head .pw-file-name {
+  flex: 1 1 auto !important;
+  flex-basis: auto !important;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.pw-root .pw-file-name strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-root .pw-file-row.tile .pw-file-tile-head .pw-file-name strong {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.pw-root .pw-file-name small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-root .pw-file-row.tile .pw-file-tile-head .pw-icon-btn {
+  position: static !important;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+}
+
+.pw-root .pw-file-cover {
+  width: 100%;
+  height: 128px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--canvas);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  text-align: left;
+  cursor: pointer;
+  position: relative;
+}
+
+.pw-root .pw-file-cover-text {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+
+.pw-root .pw-file-cover-text strong {
+  display: block;
+  font-size: 12px;
+  color: var(--ink);
+  margin-bottom: 3px;
+}
+
+.pw-root .pw-file-cover-img {
+  padding: 0;
+}
+
+.pw-root .pw-file-cover-img img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.pw-root .pw-file-cover-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.pw-root .pw-file-cover-table td {
+  border: 1px solid var(--divider);
+  padding: 2px 4px;
+  max-width: 60px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-root .pw-file-cover-table tr:first-child td {
+  background: var(--subtle);
+  font-weight: 650;
+}
+
+.pw-root .pw-file-cover-media {
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--muted);
+  background: var(--subtle);
+}
+
+.pw-root .pw-file-cover-media span {
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+}
+
+.pw-root .pw-file-tile-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.pw-root .pw-file-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.pw-root .pw-file-status-pill.downloaded {
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+
+.pw-root .pw-file-status-pill.linked {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.pw-root .pw-file-status-pill.local {
+  background: var(--subtle);
+  color: var(--muted);
+}
+
+.pw-root .pw-file-row > .pw-badge {
+  min-width: 52px;
+  max-width: 72px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-file-date {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  width: 100px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-file-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-star-active {
+  color: var(--peach);
+}
+
+.pw-root .pw-type-chooser {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.pw-root .pw-type-chooser > button {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  padding: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pw-root .pw-type-chooser > button:hover {
+  border-color: var(--brand);
+  background: var(--subtle);
+}
+
+.pw-root .pw-type-chooser .pw-file-icon {
+  width: 36px;
+  height: 42px;
+  gap: 2px;
+}
+
+.pw-root .pw-type-chooser .pw-file-icon small {
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.pw-root .pw-type-chooser > button > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.pw-root .pw-type-chooser strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pw-root .pw-type-chooser p {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 3px 0 0;
+  line-height: 1.4;
+}
+
+.pw-root .pw-type-chooser > button > svg {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+/* --------------------------------------------------------------------------
+   6. Lifestyle View (Overview, Workouts, Nutrition, Measurements, Streaks)
+   -------------------------------------------------------------------------- */
+/* Mascot-free Apple Health-style Hero Card */
+.pw-root .pw-lifestyle-welcome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 22px 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  margin: 8px 0 20px;
+  box-shadow: none;
+}
+
+.pw-root .pw-lifestyle-welcome > div:first-child {
+  max-width: 480px;
+}
+
+.pw-root .pw-lifestyle-welcome h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--ink);
+}
+
+.pw-root .pw-lifestyle-welcome p {
+  font-size: 13.5px;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 8px 0 16px;
+}
+
+.pw-root .pw-lifestyle-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-lifestyle-stats > div {
+  min-width: 112px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pw-root .pw-lifestyle-stats strong {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.pw-root .pw-lifestyle-stats span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.pw-root .pw-lifestyle-next {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.pw-root .pw-lifestyle-next > section {
+  padding: 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: none;
+}
+
+.pw-root .pw-lifestyle-next .pw-section-label {
+  margin: 0 0 10px;
+}
+
+.pw-root .pw-lifestyle-next h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.pw-root .pw-lifestyle-next h2 small {
+  font-size: 12.5px;
+  color: var(--muted);
+  font-weight: 450;
+}
+
+.pw-root .pw-lifestyle-next p {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 8px 0 16px;
+}
+
+.pw-root .pw-checkin-link {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--divider);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pw-root .pw-checkin-link:last-child {
+  border-bottom: 0;
+}
+
+.pw-root .pw-checkin-link:hover {
+  background: var(--subtle);
+}
+
+.pw-root .pw-checkin-link > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.pw-root .pw-checkin-link > svg:first-child {
+  color: var(--teal);
+  flex-shrink: 0;
+}
+
+.pw-root .pw-checkin-link > svg:last-child {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.pw-root .pw-checkin-link strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.pw-root .pw-checkin-link p {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* Workouts & Presets */
+.pw-root .pw-workout-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 16px;
+}
+
+.pw-root .pw-workout-preset {
+  padding: 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: none;
+}
+
+.pw-root .pw-workout-preset-main {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  margin-bottom: 16px;
+}
+
+.pw-root .pw-workout-line-icon {
+  color: var(--teal);
+  padding-top: 4px;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-workout-preset h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+}
+
+.pw-root .pw-workout-preset p {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 4px 0 0;
+}
+
+.pw-root .pw-preset-exercises {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pw-root .pw-preset-exercises span + span:before {
+  content: "·";
+  margin-right: 10px;
+}
+
+.pw-root .pw-active-workout {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 22px;
+  margin: 14px 0 22px;
+}
+
+.pw-root .pw-active-workout > h2 {
+  font-size: 20px;
+  margin: 12px 0 0;
+}
+
+.pw-root .pw-active-workout > p {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 6px 0 18px;
+}
+
+.pw-root .pw-workout-timer {
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+}
+
+.pw-root .pw-workout-exercise {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  border-bottom: 1px solid var(--divider);
+  padding: 15px 0;
+}
+
+.pw-root .pw-workout-exercise h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.pw-root .pw-workout-exercise p {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  margin: 4px 0 0;
+}
+
+.pw-root .pw-set-buttons {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pw-root .pw-set-buttons button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-size: 12.5px !important;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.pw-root .pw-set-buttons button:hover {
+  background: var(--subtle);
+  color: var(--ink);
+}
+
+.pw-root .pw-set-buttons .done {
+  background: var(--teal);
+  color: #ffffff;
+  border-color: transparent;
+}
+
+.pw-root .pw-active-workout > .pw-row-wrap {
+  margin-top: 18px;
+}
+
+.pw-root .pw-rest-timer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--teal-soft);
+  color: var(--teal);
+  padding: 10px 14px;
+  margin-top: 14px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+
+.pw-root .pw-rest-timer .pw-btn {
+  margin-left: auto;
+}
+
+.pw-root .pw-exercise-form {
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pw-root .pw-exercise-form .pw-row-between {
+  font-size: 13px;
+}
+
+/* Nutrition */
+.pw-root .pw-nutrition-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 28px;
+  padding: 22px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  margin-bottom: 18px;
+  align-items: center;
+  box-shadow: none;
+}
+
+.pw-root .pw-nutrition-summary > div > span {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.pw-root .pw-nutrition-summary strong {
+  display: block;
+  margin: 6px 0 4px;
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+}
+
+.pw-root .pw-nutrition-summary strong small {
+  font-size: 13.5px;
+  font-weight: 450;
+  color: var(--muted);
+  letter-spacing: 0;
+}
+
+.pw-root .pw-nutrition-summary p {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.pw-root .pw-nutrition-summary .pw-field {
+  max-width: 220px;
+}
+
+.pw-root .pw-nutrition-summary .pw-progress-wrap {
+  margin-top: 12px;
+}
+
+.pw-root .pw-nutrition-summary > div > small {
+  display: block;
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.pw-root .pw-meal-groups > section {
+  margin: 14px 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  box-shadow: none;
+}
+
+.pw-root .pw-meal-groups > section.compact {
+  padding: 12px 18px;
+}
+
+.pw-root .pw-meal-groups h2 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 650;
+}
+
+.pw-root .pw-meal-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 34px;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.pw-root .pw-meal-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 0;
+  border-top: 1px solid var(--divider);
+}
+
+.pw-root .pw-meal-row > img {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+
+.pw-root .pw-meal-row > svg {
+  color: var(--muted);
+  margin: 0 6px;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-meal-row > button:not(.pw-icon-btn) {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+}
+
+.pw-root .pw-meal-row strong {
+  font-size: 13.5px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.pw-root .pw-meal-row p {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  margin: 2px 0 0;
+}
+
+.pw-root .pw-empty-meal {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 12px 0 2px;
+  font-size: 13px !important;
+  cursor: pointer;
+}
+
+.pw-root .pw-empty-meal:hover {
+  color: var(--brand);
+}
+
+.pw-root .pw-photo-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.pw-root .pw-photo-preview > img {
+  width: 112px;
+  height: 84px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+
+/* Measurements & Streaks */
+.pw-root .pw-measurement-current {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 16px 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.pw-root .pw-measurement-current.pw-measurement-bmi-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.pw-root .pw-measurement-current > section {
+  padding: 20px;
+  box-shadow: none;
+}
+
+.pw-root .pw-measurement-current > section + section {
+  border-left: 1px solid var(--divider);
+}
+
+.pw-root .pw-measurement-current span {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--muted);
+}
+
+.pw-root .pw-measurement-current strong {
+  display: block;
+  margin: 10px 0 6px;
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+}
+
+.pw-root .pw-measurement-current strong small {
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--muted);
+}
+
+.pw-root .pw-measurement-current p {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.pw-root .pw-bmi-card {
+  background: var(--teal-soft);
+  border-color: var(--divider) !important;
+}
+
+.pw-root .pw-bmi-card strong {
+  color: var(--teal);
+}
+
+.pw-root .pw-measurement-chart {
+  padding: 20px;
+  margin: 14px 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: none;
+}
+
+.pw-root .pw-measurement-chart h2 {
+  margin: 0 0 14px;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.pw-root .pw-measurement-chart > p {
+  font-size: 12px;
+  margin-top: 12px;
+}
+
+.pw-root .pw-measurement-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 22px;
+  min-height: 168px;
+  border-bottom: 1px solid var(--divider);
+  padding-bottom: 10px;
+  overflow-x: auto;
+}
+
+.pw-root .pw-measurement-bars > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  min-width: 48px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.pw-root .pw-measurement-bars > div > div {
+  width: 34px;
+  background: var(--teal);
+  border-radius: 5px 5px 0 0;
+}
+
+.pw-root .pw-reminder-setting {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 16px 0;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.pw-root .pw-reminder-setting > svg {
+  color: var(--teal);
+  flex-shrink: 0;
+}
+
+.pw-root .pw-reminder-setting > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.pw-root .pw-reminder-setting strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.pw-root .pw-reminder-setting p {
+  font-size: 12px;
+  margin: 3px 0 0;
+  color: var(--muted);
+}
+
+/* Mascot-free Streaks Summary Card */
+.pw-root .pw-streak-intro {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 20px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  margin: 8px 0 22px;
+}
+
+.pw-root .pw-streak-emblem {
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius-md);
+  background: var(--teal-soft);
+  border: 1px solid var(--border);
+  color: var(--teal);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-streak-intro h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.pw-root .pw-streak-intro p {
+  font-size: 13px;
+  color: var(--muted);
+  max-width: 54ch;
+  margin: 6px 0 0;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.pw-root .pw-week-activity {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0 22px;
+}
+
+.pw-root .pw-week-activity > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 14px 6px;
+  border-radius: var(--radius-md);
+}
+
+.pw-root .pw-week-activity span {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--muted);
+}
+
+.pw-root .pw-week-activity strong {
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink);
+}
+
+.pw-root .pw-week-activity small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.pw-root .pw-week-activity .done {
+  background: var(--teal-soft);
+  border-color: transparent;
+  color: var(--teal);
+}
+
+.pw-root .pw-week-activity .done span,
+.pw-root .pw-week-activity .done strong,
+.pw-root .pw-week-activity .done small {
+  color: var(--teal);
+}
+
+.pw-root .pw-week-activity .rest {
+  background: var(--subtle);
+  border-color: transparent;
+  color: var(--muted);
+}
+
+.pw-root .pw-week-activity .rest strong {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.pw-root .pw-streak-settings {
+  padding: 20px;
+  box-shadow: none;
+}
+
+.pw-root .pw-streak-settings h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.pw-root .pw-streak-settings > p {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.55;
+  max-width: 65ch;
+  margin: 8px 0 16px;
+}
+
+.pw-root .pw-streak-settings h3 {
+  margin: 20px 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* --------------------------------------------------------------------------
+   7. Inbox View (Apple Mail Two-Pane Reader & Attachments)
+   -------------------------------------------------------------------------- */
+.pw-root .pw-inbox-source {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--muted);
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.pw-root .pw-account-strip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.pw-root .pw-account-strip:last-child {
+  border-bottom: 0;
+}
+
+.pw-root .pw-account-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--brand);
+  flex-shrink: 0;
+}
+
+.pw-root .pw-account-strip .pw-account-dot {
+  width: 9px;
+  height: 9px;
+}
+
+.pw-root .pw-account-dot.account-1 {
+  background: var(--brand);
+}
+
+.pw-root .pw-account-dot.account-2 {
+  background: var(--teal);
+}
+
+.pw-root .pw-account-dot.account-3 {
+  background: var(--peach);
+}
+
+.pw-root .pw-account-strip > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.pw-root .pw-account-strip strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pw-root .pw-account-strip p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pw-root .pw-email-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 0.9fr) minmax(0, 1.15fr);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  min-height: 540px;
+}
+
+.pw-root .pw-email-list {
+  border-right: 1px solid var(--divider);
+  min-width: 0;
+}
+
+.pw-root .pw-email-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--divider);
+  background: var(--surface);
+  text-align: left;
+  position: relative;
+  cursor: pointer;
+}
+
+.pw-root .pw-email-row:hover {
+  background: var(--subtle);
+}
+
+.pw-root .pw-email-row.selected {
+  background: var(--brand-soft);
+}
+
+.pw-root .pw-email-row > div:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+
+.pw-root .pw-sender-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--subtle);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-sender-avatar.account-1 {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.pw-root .pw-sender-avatar.account-2 {
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+
+.pw-root .pw-sender-avatar.account-3 {
+  background: var(--peach-soft);
+  color: var(--peach);
+}
+
+.pw-root .pw-email-row .pw-row-between {
+  gap: 8px;
+}
+
+.pw-root .pw-email-row .pw-row-between strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-root .pw-email-row .pw-row-between small {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.pw-root .pw-email-row h3 {
+  margin: 4px 0 3px;
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-root .pw-email-row.unread h3 {
+  font-weight: 650;
+}
+
+.pw-root .pw-email-row p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-root .pw-email-row div > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 6px;
+}
+
+.pw-root .pw-unread-dot {
+  position: absolute;
+  left: 5px;
+  top: 26px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brand);
+}
+
+.pw-root .pw-email-reader {
+  padding: 20px 24px;
+  min-width: 0;
+}
+
+.pw-root .pw-email-reader-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pw-root .pw-email-reader-top .pw-btn {
+  font-size: 12.5px !important;
+}
+
+.pw-root .pw-email-reader > h2 {
+  margin: 18px 0 16px;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.pw-root .pw-reader-sender {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pw-root .pw-reader-sender strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pw-root .pw-reader-sender p {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 2px 0 0;
+}
+
+.pw-root .pw-reader-sender > small {
+  margin-left: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.pw-root .pw-email-body {
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--ink);
+  margin: 22px 0;
+  overflow-wrap: anywhere;
+}
+
+.pw-root .pw-email-body p {
+  margin: 6px 0;
+}
+
+.pw-root .pw-reader-attachment {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  text-align: left;
+  padding: 12px 14px;
+  cursor: pointer;
+}
+
+.pw-root .pw-reader-attachment:hover {
+  background: var(--subtle);
+  border-color: var(--border-strong);
+}
+
+.pw-root .pw-reader-attachment span {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.pw-root .pw-reader-attachment small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.pw-root .pw-reader-footnote {
+  font-size: 12px !important;
+  color: var(--muted);
+  border-top: 1px solid var(--divider);
+  padding-top: 14px;
+  margin-top: 22px !important;
+}
+
+.pw-root .pw-email-idle {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  min-height: 380px;
+  text-align: center;
+  color: var(--muted);
+  gap: 10px;
+}
+
+.pw-root .pw-email-idle > svg {
+  color: var(--muted);
+  opacity: 0.5;
+}
+
+.pw-root .pw-email-idle h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pw-root .pw-email-idle p {
+  font-size: 13px;
+}
+
+.pw-root .pw-attachment-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.pw-root .pw-attachment-row:last-child {
+  border-bottom: 0;
+}
+
+.pw-root .pw-attachment-row > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.pw-root .pw-attachment-row strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+.pw-root .pw-attachment-row p {
+  font-size: 12px;
+  margin: 2px 0 0;
+  color: var(--muted);
+}
+
+.pw-root .pw-attachment-content {
+  white-space: pre-wrap;
+  font-family: var(--font-body);
+  font-size: 13px;
+  line-height: 1.65;
+  padding: 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--canvas);
+  margin: 14px 0;
+  overflow-wrap: anywhere;
+}
+
+/* --------------------------------------------------------------------------
+   8. Container & Responsive Breakpoints (Aligned with shell.css & assistant.css)
+   -------------------------------------------------------------------------- */
+/* Adapt narrow .pw-main when the right-hand AI Inspector is open on desktop */
+@container (max-width: 850px) {
+  .pw-root .pw-calendar-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pw-root .pw-calendar-aside {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 20px;
+  }
+
+  .pw-root .pw-calendar-aside > .pw-agenda-heading,
+  .pw-root .pw-calendar-aside > .pw-muted,
+  .pw-root .pw-unscheduled {
+    grid-column: 1 / -1;
+  }
+
+  .pw-root .pw-routines,
+  .pw-root .pw-project-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pw-root .pw-trophy-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 630px) {
+  .pw-root .pw-goal-grid,
+  .pw-root .pw-lifestyle-next,
+  .pw-root .pw-nutrition-summary,
+  .pw-root .pw-email-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pw-root .pw-email-list {
+    border-right: 0;
+  }
+
+  .pw-root .pw-email-reader {
+    display: none;
+  }
+
+  .pw-root .pw-email-layout.has-reader .pw-email-list {
+    display: none;
+  }
+
+  .pw-root .pw-email-layout.has-reader .pw-email-reader {
+    display: block;
+    min-height: 460px;
+  }
+
+  .pw-root .pw-lifestyle-welcome .pw-btn {
+    font-size: 14px !important;
+    white-space: nowrap;
+    text-align: center;
+  }
+}
+
+/* Tablet / Sidebar Collapse Breakpoint (matches shell.css <= 900px) */
+@media (max-width: 900px) {
+  .pw-root .pw-calendar-layout,
+  .pw-root .pw-project-layout,
+  .pw-root .pw-routines,
+  .pw-root .pw-nutrition-summary,
+  .pw-root .pw-measurement-current.pw-measurement-bmi-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pw-root .pw-project-layout > aside {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+
+  .pw-root .pw-project-link {
+    min-width: 190px;
+    margin-bottom: 0;
+  }
+
+  .pw-root .pw-measurement-current > section + section {
+    border-left: 0;
+    border-top: 1px solid var(--divider);
+  }
+
+  .pw-root .pw-email-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pw-root .pw-email-list {
+    border-right: 0;
+  }
+
+  .pw-root .pw-email-reader {
+    display: none;
+  }
+
+  .pw-root .pw-email-layout.has-reader .pw-email-list {
+    display: none;
+  }
+
+  .pw-root .pw-email-layout.has-reader .pw-email-reader {
+    display: block;
+    min-height: 480px;
+  }
+}
+
+/* Mobile Ergonomics (matches & explicitly overrides legacy styles.css <= 780px !important rules) */
+@media (max-width: 780px) {
+  .pw-root .pw-desktop-only {
+    display: none !important;
+  }
+
+  .pw-root .pw-mobile-only {
+    display: inline-flex !important;
+  }
+
+  .pw-root .pw-mobile-type-tag {
+    display: inline !important;
+    font-weight: 600;
+    color: var(--brand);
+  }
+
+  .pw-root .pw-mobile-filter-btn {
+    display: inline-flex;
+  }
+
+  .pw-root .pw-page-title {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  /* Mobile top header displays active view title; hide duplicate H1 */
+  .pw-root .pw-page-title h1 {
+    display: none;
+  }
+
+  .pw-root .pw-page-title p {
+    margin-top: 0;
+    font-size: 13.5px;
+  }
+
+  .pw-root .pw-page-title > .pw-actions {
+    width: 100%;
+    display: flex;
+    gap: 8px;
+  }
+
+  .pw-root .pw-page-title > .pw-actions > .pw-btn {
+    flex: 1;
+    justify-content: center;
+    min-height: 44px;
+    font-size: 13.5px !important;
+  }
+
+  .pw-root .pw-content .pw-btn {
+    font-size: 13.5px !important;
+  }
+
+  .pw-root .pw-content .pw-btn.sm {
+    font-size: 12.5px !important;
+  }
+
+  .pw-root .pw-bottom-note {
+    font-size: 12px !important;
+    line-height: 1.5;
+  }
+
+  .pw-root .pw-icon-btn {
+    min-width: 44px;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--radius-sm);
+  }
+
+  .pw-root .pw-segments {
+    width: 100%;
+    display: flex;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    flex-wrap: nowrap;
+  }
+
+  .pw-root .pw-segments::-webkit-scrollbar {
+    display: none;
+  }
+
+  .pw-root .pw-segments button {
+    flex: 1 0 auto;
+    min-height: 40px;
+    padding: 6px 12px;
+    font-size: 13px !important;
+  }
+
+  .pw-root .pw-form-grid,
+  .pw-root .pw-three-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Plan Calendar Mobile Strip & Compact Grid (overrides styles.css:11634-11678 !important) */
+  .pw-root .pw-week-strip {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+
+  .pw-root .pw-week-chip {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-height: 60px;
+    padding: 7px 4px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  .pw-root .pw-week-chip span {
+    font-size: 11.5px;
+    font-weight: 550;
+    color: var(--muted);
+  }
+
+  .pw-root .pw-week-chip strong {
+    font-family: var(--font-display);
+    font-size: 15px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pw-root .pw-week-chip em {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--brand);
+    font-style: normal;
+  }
+
+  .pw-root .pw-week-chip.today:not(.active) {
+    border-color: var(--brand);
+    background: var(--brand-soft);
+  }
+
+  .pw-root .pw-week-chip.active {
+    background: var(--brand);
+    border-color: var(--brand);
+    color: #ffffff;
+  }
+
+  .pw-root .pw-week-chip.active span {
+    color: rgba(255, 255, 255, 0.88);
+  }
+
+  .pw-root .pw-week-chip.active em {
+    background: #ffffff;
+  }
+
+  .pw-root[data-theme="dark"] .pw-week-chip.active,
+  .pw-root[data-theme="dark"] .pw-week-chip.active span {
+    color: #ffffff;
+  }
+
+  .pw-root[data-theme="dark"] .pw-week-chip.active em {
+    background: #ffffff;
+  }
+
+  .pw-root .pw-calendar-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .pw-root .pw-calendar-toolbar > .pw-row-wrap:first-child {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .pw-root .pw-calendar-toolbar .pw-btn {
+    min-height: 38px;
+    font-size: 13px !important;
+  }
+
+  .pw-root .pw-task-filters,
+  .pw-root .pw-calendar-options {
+    display: none;
+  }
+
+  .pw-root .pw-task-filters.open,
+  .pw-root .pw-calendar-options.open {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 12px;
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    margin-bottom: 12px;
+  }
+
+  .pw-root .pw-task-filters.open .pw-row-wrap {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pw-root .pw-calendar-layout {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 14px !important;
+  }
+
+  .pw-root .pw-calendar-grid {
+    gap: 2px !important;
+  }
+
+  .pw-root .pw-calendar-cell {
+    min-height: 58px;
+    padding: 5px 3px;
+    align-items: center;
+  }
+
+  .pw-root .pw-date-num {
+    font-size: 13px !important;
+    min-width: 28px;
+    min-height: 28px;
+  }
+
+  .pw-root .pw-calendar-cell .pw-date-add {
+    display: none;
+  }
+
+  .pw-root .pw-calendar-event {
+    width: 7px;
+    height: 7px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    margin: 2px;
+  }
+
+  .pw-root .pw-calendar-event strong,
+  .pw-root .pw-calendar-event span {
+    display: none;
+  }
+
+  .pw-root .pw-calendar-aside {
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--radius-md) !important;
+    padding: 14px !important;
+  }
+
+  .pw-root .pw-today-event {
+    padding: 10px 4px !important;
+    border-radius: var(--radius-sm) !important;
+    gap: 10px !important;
+  }
+
+  .pw-root .pw-today-event strong {
+    font-size: 14px !important;
+  }
+
+  .pw-root .pw-today-event small,
+  .pw-root .pw-today-event div > span {
+    font-size: 12.5px !important;
+  }
+
+  /* Tasks Mobile */
+  .pw-root .pw-task-row {
+    padding: 12px;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .pw-root .pw-task-title strong {
+    white-space: normal;
+    line-height: 1.35;
+    font-size: 14.5px;
+  }
+
+  .pw-root .pw-task-title > span {
+    font-size: 12px !important;
+    line-height: 1.45;
+  }
+
+  .pw-root .pw-task-row .pw-priority {
+    font-size: 12px !important;
+  }
+
+  .pw-root .pw-task-row > .pw-task-time {
+    display: none;
+  }
+
+  .pw-root .pw-history-row p {
+    font-size: 12.5px !important;
+    line-height: 1.45;
+  }
+
+  .pw-root .pw-rule-flow {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pw-root .pw-rule-flow > svg {
+    align-self: center;
+    transform: rotate(90deg);
+  }
+
+  .pw-root .pw-rule-flow small {
+    font-size: 11px !important;
+    line-height: 1.4;
+  }
+
+  /* Goals Mobile */
+  .pw-root .pw-goal-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .pw-root .pw-goal-category {
+    font-size: 11.5px !important;
+    line-height: 1.4;
+  }
+
+  .pw-root .pw-goal-body > p {
+    font-size: 13.5px !important;
+    line-height: 1.55;
+  }
+
+  .pw-root .pw-goal-body .pw-row-between > .pw-muted {
+    font-size: 12px !important;
+  }
+
+  .pw-root .pw-achievement-intro {
+    flex-direction: column;
+    text-align: center;
+    gap: 12px;
+  }
+
+  .pw-root .pw-achievement-intro p {
+    font-size: 13px !important;
+  }
+
+  .pw-root .pw-trophy-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .pw-root .pw-trophy h3 {
+    font-size: 14px !important;
+    line-height: 1.35;
+  }
+
+  .pw-root .pw-trophy p {
+    font-size: 12px !important;
+    line-height: 1.5;
+  }
+
+  /* Library / Workspace Mobile (overrides styles.css:10345 & 11832-11872 !important) */
+  .pw-root .pw-docs-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pw-root .pw-docs-toolbar-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(44px, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
+  .pw-root .pw-docs-toolbar-actions .pw-icon-btn,
+  .pw-root .pw-filter-symbol-btn {
+    width: 100%;
+    height: 44px;
+    min-width: 44px;
+  }
+
+  .pw-root .pw-drive-crumb,
+  .pw-root .pw-drive-inline-add {
+    min-height: 40px !important;
+    padding: 6px 10px !important;
+    font-size: 13px !important;
+  }
+
+  .pw-root .pw-drive-folder-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .pw-root .pw-file-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+  }
+
+  .pw-root .pw-file-table-head {
+    display: none;
+  }
+
+  .pw-root .pw-file-row:not(.tile) {
+    padding: 12px;
+    gap: 10px;
+    min-height: 62px;
+  }
+
+  .pw-root .pw-file-row:not(.tile) > .pw-badge,
+  .pw-root .pw-file-row:not(.tile) > .pw-file-date,
+  .pw-root .pw-file-row:not(.tile) .pw-file-row-actions > .pw-icon-btn:first-child {
+    display: none !important;
+  }
+
+  .pw-root .pw-file-row.tile {
+    padding: 10px !important;
+    gap: 6px !important;
+  }
+
+  .pw-root .pw-file-row.tile > .pw-badge,
+  .pw-root .pw-file-row.tile > .pw-file-date {
+    display: none !important;
+  }
+
+  .pw-root .pw-file-row .pw-file-name strong {
+    font-size: 14px;
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .pw-root .pw-file-row .pw-file-name small {
+    font-size: 11.5px !important;
+  }
+
+  /* Lifestyle Mobile */
+  .pw-root .pw-lifestyle-welcome {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 18px;
+    gap: 14px;
+  }
+
+  .pw-root .pw-lifestyle-welcome p {
+    font-size: 13.5px !important;
+    line-height: 1.55;
+  }
+
+  .pw-root .pw-lifestyle-welcome .pw-btn {
+    font-size: 14px !important;
+    white-space: nowrap;
+    text-align: center;
+  }
+
+  .pw-root .pw-lifestyle-stats {
+    width: 100%;
+  }
+
+  .pw-root .pw-lifestyle-stats > div {
+    flex: 1 1 100px;
+  }
+
+  .pw-root .pw-lifestyle-next {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .pw-root .pw-lifestyle-next p {
+    font-size: 13px !important;
+  }
+
+  .pw-root .pw-checkin-link p {
+    font-size: 12.5px !important;
+  }
+
+  .pw-root .pw-workout-preset p {
+    font-size: 13px !important;
+  }
+
+  .pw-root .pw-preset-exercises {
+    font-size: 12px !important;
+  }
+
+  .pw-root .pw-workout-exercise {
+    flex-wrap: wrap;
+  }
+
+  .pw-root .pw-workout-exercise p {
+    font-size: 12px !important;
+  }
+
+  .pw-root .pw-set-buttons button {
+    width: 44px;
+    height: 44px;
+    font-size: 13px !important;
+  }
+
+  .pw-root .pw-nutrition-summary p {
+    font-size: 13px !important;
+  }
+
+  .pw-root .pw-measurement-current span,
+  .pw-root .pw-measurement-current p {
+    font-size: 12px !important;
+  }
+
+  .pw-root .pw-meal-row {
+    padding: 12px 0;
+    gap: 10px;
+  }
+
+  .pw-root .pw-meal-row > strong {
+    font-size: 13.5px !important;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .pw-root .pw-streak-intro {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .pw-root .pw-streak-intro p {
+    font-size: 13px !important;
+  }
+
+  .pw-root .pw-week-activity {
+    gap: 5px;
+  }
+
+  .pw-root .pw-week-activity > div {
+    padding: 10px 3px;
+  }
+
+  .pw-root .pw-week-activity span {
+    font-size: 12px !important;
+  }
+
+  .pw-root .pw-week-activity small {
+    display: none;
+  }
+
+  .pw-root .pw-streak-settings .pw-day-choices button {
+    min-width: 44px;
+    min-height: 44px;
+    font-size: 13px !important;
+  }
+
+  .pw-root .pw-connection-banner {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 18px;
+  }
+
+  /* Inbox Mobile */
+  .pw-root .pw-inbox-source {
+    font-size: 12.5px !important;
+  }
+
+  .pw-root .pw-account-strip {
+    flex-wrap: wrap;
+  }
+
+  .pw-root .pw-email-row .pw-row-between small,
+  .pw-root .pw-email-row div > span {
+    font-size: 11.5px !important;
+  }
+
+  .pw-root .pw-email-row p {
+    font-size: 12.5px !important;
+    line-height: 1.45;
+  }
+
+  .pw-root .pw-reader-sender strong {
+    font-size: 13.5px !important;
+  }
+
+  .pw-root .pw-reader-sender p {
+    font-size: 12px !important;
+  }
+}
+
+@media (max-width: 520px) {
+  .pw-root .pw-trophy-grid,
+  .pw-root .pw-type-chooser {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pw-root .pw-explorer-row {
+    flex-wrap: wrap;
+  }
+
+  .pw-root .pw-explorer-name {
+    flex-basis: 100%;
+  }
+
+  .pw-root .pw-explorer-toolbar > .pw-search {
+    max-width: none;
+  }
+
+  .pw-root .pw-file-filters-panel {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pw-root .pw-file-filter-field {
+    justify-content: space-between;
+  }
+}
+
+/* Override legacy styles.css:11939 !important */
+@media (max-width: 420px) {
+  .pw-root .pw-drive-folder-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}

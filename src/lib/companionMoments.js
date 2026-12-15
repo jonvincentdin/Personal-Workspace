@@ -52,25 +52,23 @@ export function buildPendingReminders(data) {
     reminders.push({
       id: "urgent-tasks",
       kind: "urgent",
-      tone: "coral",
-      dog: "max",
-      mascot: "max/poses/max_pose_reminder_01.png",
-      eyebrow: "Urgent check-in",
+      tone: "peach",
+      eyebrow: "Schedule reminder",
       title:
         overdue.length > 0
-          ? `${overdue.length} OVERDUE ${overdue.length === 1 ? "TASK" : "TASKS"}!`
-          : `${urgentToday.length} PRIORITY ${urgentToday.length === 1 ? "TASK" : "TASKS"} TODAY!`,
+          ? `${overdue.length} overdue ${overdue.length === 1 ? "task" : "tasks"}`
+          : `${urgentToday.length} priority ${urgentToday.length === 1 ? "task" : "tasks"} today`,
       message:
         preview.length > 0
-          ? `Max spotted: ${preview.map((t) => `“${t.title}”`).join(" · ")}. Want to jump in or reschedule?`
-          : "Max noticed a few important tasks that need your attention.",
+          ? `Needs attention: ${preview.map((t) => `“${t.title}”`).join(" · ")}.`
+          : "A few important tasks need your attention today.",
       stats: [
         { label: "Overdue", value: String(overdue.length) },
         { label: "Priority today", value: String(urgentToday.length) },
         { label: "Open tasks", value: String(tasks.length) },
       ],
-      primaryAction: { label: "Open Tasks now", path: "/plan/tasks" },
-      secondaryAction: { label: "Ask Max to reschedule", assistant: "max" },
+      primaryAction: { label: "Open Tasks", path: "/plan/tasks" },
+      secondaryAction: { label: "Reschedule with AI", assistant: "max" },
       dismissLabel: "Later",
       count: totalUrgent,
     });
@@ -93,13 +91,11 @@ export function buildPendingReminders(data) {
       id: "bmi-checkin",
       kind: "reminder",
       tone: "teal",
-      dog: "badi",
-      mascot: "badi/poses/badi_pose_reminder_01.png",
-      eyebrow: "Body & BMI check-in",
-      title: latest ? "TIME TO UPDATE BMI!" : "LOG YOUR FIRST BMI!",
+      eyebrow: "Monthly check-in",
+      title: latest ? "Time to update measurements" : "Log your first measurement",
       message: latest
-        ? `Your last check-in was ${latest.date} (${latest.weight} kg · ${latest.height} cm). Even if nothing changed, logging keeps your trend accurate.`
-        : "Record your height & weight once a month so Badi can calculate your BMI and track your progress.",
+        ? `Last logged ${latest.date} (${latest.weight} kg · ${latest.height} cm). Logging keeps your monthly trend accurate.`
+        : "Record your height and weight once a month to track BMI and long-term trends.",
       stats: latest
         ? [
             { label: "Last BMI", value: bmiInfo ? String(bmiInfo.bmi) : "—" },
@@ -110,8 +106,8 @@ export function buildPendingReminders(data) {
             { label: "Check-in day", value: `Day ${checkInDay}` },
             { label: "Logged", value: "0" },
           ],
-      primaryAction: { label: "Update BMI now", path: "/lifestyle/measurements" },
-      secondaryAction: { label: "Log with Badi", assistant: "badi" },
+      primaryAction: { label: "Update BMI", path: "/lifestyle/measurements" },
+      secondaryAction: { label: "Log with AI", assistant: "badi" },
       dismissLabel: "Skip for now",
       count: 1,
     });
@@ -122,22 +118,24 @@ export function buildPendingReminders(data) {
   });
   const trainingDays = data.settings?.trainingDays || [];
   const trainedToday = (data.sessions || []).some((s) => s.date === TODAY);
-  if (!muted.trainingReminders && trainingDays.includes(todayWeekday) && !trainedToday) {
+  if (
+    !muted.trainingReminders &&
+    trainingDays.includes(todayWeekday) &&
+    !trainedToday
+  ) {
     const streak = computeWorkoutStreak(data.sessions, trainingDays);
     const nextPreset = (data.presets || []).find((p) => !p.archived);
     reminders.push({
       id: "training-day",
       kind: "reminder",
-      tone: "emerald",
-      dog: "badi",
-      mascot: "badi/costumes/badi_costume_home-workout_01.png",
-      eyebrow: "Training day nudge",
-      title: "READY TO MOVE TODAY?",
+      tone: "teal",
+      eyebrow: "Training day",
+      title: "Scheduled workout today",
       message: nextPreset
         ? `Today (${todayWeekday}) is on your training rhythm. “${nextPreset.title}” takes about ${nextPreset.duration} min.`
-        : `Today (${todayWeekday}) is on your training rhythm. Create a quick preset or start a session with Badi!`,
+        : `Today (${todayWeekday}) is on your training rhythm. Create a preset or start a session.`,
       stats: [
-        { label: "Current streak", value: `${streak}d` },
+        { label: "Streak", value: `${streak}d` },
         { label: "Sessions", value: String((data.sessions || []).length) },
         {
           label: "Next preset",
@@ -145,10 +143,10 @@ export function buildPendingReminders(data) {
         },
       ],
       primaryAction: {
-        label: nextPreset ? "Go to Workouts" : "Create a Preset",
+        label: nextPreset ? "Open Workouts" : "Create Preset",
         path: nextPreset ? "/lifestyle/workouts" : "/lifestyle/workout-presets",
       },
-      secondaryAction: { label: "Ask Badi", assistant: "badi" },
+      secondaryAction: { label: "Ask AI", assistant: "badi" },
       dismissLabel: "Rest today",
       count: 1,
     });
@@ -158,7 +156,8 @@ export function buildPendingReminders(data) {
     if (n.read) return false;
     if (
       muted.neonSync &&
-      (n.category === "Activity" || /neon|saved on this device/i.test(n.detail || ""))
+      (n.category === "Activity" ||
+        /neon|saved on this device/i.test(n.detail || ""))
     )
       return false;
     if (muted.systemAlerts && n.category === "System") return false;
@@ -168,12 +167,10 @@ export function buildPendingReminders(data) {
     reminders.push({
       id: "unread-notifications",
       kind: "notification",
-      tone: "violet",
-      dog: "duo",
-      mascot: "duo/duo_welcome_01.png",
-      eyebrow: "Workspace updates",
-      title: `${unreadNotifs.length} NEW UPDATES!`,
-      message: `Latest: ${unreadNotifs[0].title}. Review your recent workspace activity or mark everything caught up.`,
+      tone: "blue",
+      eyebrow: "Workspace activity",
+      title: `${unreadNotifs.length} unread updates`,
+      message: `Latest: ${unreadNotifs[0].title}. Review recent activity or mark all as read.`,
       stats: [
         { label: "Unread", value: String(unreadNotifs.length) },
         { label: "Latest", value: unreadNotifs[0].time || "Now" },
@@ -213,36 +210,34 @@ export function buildDailySnapshotMoment(data) {
     ? computeBmi(latestMeasure.weight, latestMeasure.height)
     : null;
   const totalDay = doneToday + openToday;
-  const progress = totalDay > 0 ? Math.round((doneToday / totalDay) * 100) : 100;
+  const progress =
+    totalDay > 0 ? Math.round((doneToday / totalDay) * 100) : 100;
 
   return {
     id: "daily-snapshot",
     kind: "celebration",
-    tone: "gold",
-    dog: "duo",
-    mascot:
-      doneToday > 0 && openToday === 0
-        ? "duo/duo_celebration_01.png"
-        : "duo/duo_welcome_01.png",
-    eyebrow: "Your live pulse",
+    tone: "teal",
+    eyebrow: "Daily summary",
     title:
       doneToday > 0 && openToday === 0
-        ? "YOU’RE CRUSHING IT!"
-        : "MAX & BADI CHECK-IN!",
+        ? "All scheduled tasks complete"
+        : "Today at a glance",
     message:
       openToday > 0
-        ? `You’ve finished ${doneToday} today with ${openToday} left to go. Keep your pace steady!`
-        : "Everything scheduled for today is clear! Great time to work on a goal, log a meal, or recharge.",
+        ? `Completed ${doneToday} today with ${openToday} remaining.`
+        : "Everything scheduled for today is clear.",
     progress,
     progressLabel:
-      totalDay > 0 ? `${doneToday} of ${totalDay} daily tasks done` : "Day clear",
+      totalDay > 0
+        ? `${doneToday} of ${totalDay} daily tasks done`
+        : "Schedule clear",
     stats: [
       { label: "Done today", value: String(doneToday) },
       { label: "Streak", value: `${streak}d` },
       { label: "Today kcal", value: todayKcal ? `${todayKcal}` : "0" },
       { label: "BMI", value: bmi ? String(bmi.bmi) : "—" },
     ],
-    primaryAction: { label: "Awesome, let’s go!", closeOnly: true },
+    primaryAction: { label: "Done", closeOnly: true },
     secondaryAction: { label: "Open Tasks", path: "/plan/tasks" },
   };
 }

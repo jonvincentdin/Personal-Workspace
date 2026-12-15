@@ -452,7 +452,7 @@ export async function getWorkspaceState(userId) {
       firstDay: u?.first_day || "Monday",
       theme: u?.theme || "light",
       quiet: Boolean(u?.quiet_mode),
-      companionName: u?.companion_name || "Max & Badi",
+      companionName: u?.companion_name || "Folio AI",
       badge: u?.badge || undefined,
     },
     settings: {
@@ -894,10 +894,13 @@ export async function syncWorkspaceSnapshot(userId, snapshot, knownLibrary) {
 
     if (Array.isArray(snapshot.files)) {
       const keepFileIds = snapshot.files.map((f) => f.id);
+      const hasKnownFiles = Array.isArray(knownLibrary?.files);
       await client.query(
-        `DELETE FROM files WHERE user_id = $1 AND NOT (id = ANY($2::text[]))
-           AND (NOT starts_with(id, 'drive-import-') OR id = ANY($3::text[]))`,
-        [userId, keepFileIds, knownFiles],
+        hasKnownFiles
+          ? `DELETE FROM files WHERE user_id = $1 AND NOT (id = ANY($2::text[]))
+               AND id = ANY($3::text[])`
+          : `DELETE FROM files WHERE user_id = $1 AND NOT (id = ANY($2::text[]))`,
+        hasKnownFiles ? [userId, keepFileIds, knownFiles] : [userId, keepFileIds],
       );
       for (const f of snapshot.files) {
         await client.query(

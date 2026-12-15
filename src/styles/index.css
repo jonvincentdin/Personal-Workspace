@@ -1,0 +1,9 @@
+/* Modular Native Design System Entry Point
+   Legacy src/styles.css fully retired in Phase 5. */
+@import "./tokens.css";
+@import "./reset.css";
+@import "./primitives.css";
+@import "./shell.css";
+@import "./assistant.css";
+@import "./views.css";
+@import "./editors.css";

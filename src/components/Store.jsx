@@ -218,9 +218,16 @@ export function StoreProvider({ children }) {
   const hydratedFromServerRef = useRef(false);
   const userMutatedRef = useRef(false);
   const pendingSyncRef = useRef(pendingSyncCount);
+  const syncInFlightRef = useRef(false);
+  const queuedSyncRef = useRef(null);
+  const mutationSeqRef = useRef(0);
+  const pinVerifiedRef = useRef(false);
   useEffect(() => {
     dataRef.current = data;
   }, [data]);
+  useEffect(() => {
+    pinVerifiedRef.current = pinVerified;
+  }, [pinVerified]);
   useEffect(() => {
     pendingSyncRef.current = pendingSyncCount;
     try {
@@ -272,10 +279,25 @@ export function StoreProvider({ children }) {
         if (hasServerPin) {
           localStorage.setItem("pw-pin-hash", "configured");
         }
-        setPinVerified(Boolean(s.pinVerified));
+        const isPinVerified = Boolean(s.pinVerified);
+        setPinVerified(isPinVerified);
+        pinVerifiedRef.current = isPinVerified;
         setServerConnected(true);
+        // Unblock the splash screen as soon as session & PIN status are known.
+        setAuthReady(true);
+
+        // Do not fetch /workspace while PIN-locked — a 423 response would falsely mark the server offline.
+        if (effectivePinConfigured && !isPinVerified) {
+          return s;
+        }
+
+        const seqAtStart = mutationSeqRef.current;
         const wsRes = await api.getWorkspace();
-        if (wsRes?.data) {
+        if (
+          wsRes?.data &&
+          mutationSeqRef.current === seqAtStart &&
+          !syncInFlightRef.current
+        ) {
           knownLibraryRef.current = libraryEntries(wsRes.data);
           const savedMutes = loadMutedPrefs();
           const hasLocalPending = pendingSyncRef.current > 0;
@@ -352,7 +374,7 @@ export function StoreProvider({ children }) {
     return () => clearTimeout(id);
   }, [fetchServerWorkspace]);
 
-  const pushToServer = useCallback(async (snapshot, force = false) => {
+  const runSinglePush = useCallback(async (snapshot, force = false) => {
     const current = snapshot || dataRef.current;
     if (!current.settings?.syncEnabled) {
       setSyncState("pending");
@@ -377,6 +399,7 @@ export function StoreProvider({ children }) {
       ...current,
       files: (current.files || []).map((f) => ({ ...f, pending: false })),
     };
+    const seqAtStart = mutationSeqRef.current;
     try {
       setSyncState("syncing");
       if (!hydratedFromServerRef.current) {
@@ -414,26 +437,28 @@ export function StoreProvider({ children }) {
       });
       if (res?.data) {
         knownLibraryRef.current = libraryEntries(res.data);
-        const savedMutes = loadMutedPrefs();
-        const syncedData = {
-          ...structuredClone(initialData),
-          ...res.data,
-          files: (res.data.files || []).map((f) => {
-            const localMatch = (current.files || []).find((lf) => lf.id === f.id);
-            return localMatch?.url ? { ...f, url: localMatch.url } : f;
-          }),
-          settings: {
-            ...initialData.settings,
-            ...(res.data.settings || {}),
-            mutedNotifications: {
-              ...initialData.settings.mutedNotifications,
-              ...(current.settings?.mutedNotifications || {}),
-              ...(savedMutes || {}),
+        if (mutationSeqRef.current === seqAtStart) {
+          const savedMutes = loadMutedPrefs();
+          const syncedData = {
+            ...structuredClone(initialData),
+            ...res.data,
+            files: (res.data.files || []).map((f) => {
+              const localMatch = (current.files || []).find((lf) => lf.id === f.id);
+              return localMatch?.url ? { ...f, url: localMatch.url } : f;
+            }),
+            settings: {
+              ...initialData.settings,
+              ...(res.data.settings || {}),
+              mutedNotifications: {
+                ...initialData.settings.mutedNotifications,
+                ...(current.settings?.mutedNotifications || {}),
+                ...(savedMutes || {}),
+              },
             },
-          },
-        };
-        setData(syncedData);
-        dataRef.current = syncedData;
+          };
+          setData(syncedData);
+          dataRef.current = syncedData;
+        }
         setServerConnected(true);
         setSyncState("synced");
         setLastSyncedAt(res.meta?.syncedAt || new Date().toISOString());
@@ -445,6 +470,36 @@ export function StoreProvider({ children }) {
     }
     return false;
   }, []);
+
+  const pushToServer = useCallback(
+    async (snapshot, force = false) => {
+      if (syncInFlightRef.current) {
+        return new Promise((resolve) => {
+          const prev = queuedSyncRef.current;
+          queuedSyncRef.current = {
+            snapshot: snapshot || dataRef.current,
+            force: Boolean(force || prev?.force),
+            resolvers: [...(prev?.resolvers || []), resolve],
+          };
+        });
+      }
+      syncInFlightRef.current = true;
+      let ok;
+      try {
+        ok = await runSinglePush(snapshot, force);
+        while (queuedSyncRef.current) {
+          const nextJob = queuedSyncRef.current;
+          queuedSyncRef.current = null;
+          const nextOk = await runSinglePush(nextJob.snapshot, nextJob.force);
+          for (const resolve of nextJob.resolvers) resolve(nextOk);
+        }
+      } finally {
+        syncInFlightRef.current = false;
+      }
+      return Boolean(ok);
+    },
+    [runSinglePush],
+  );
 
   // Keep shared Neon database in sync across browser tabs, standalone app windows, and online/offline transitions
   useEffect(() => {
@@ -483,20 +538,22 @@ export function StoreProvider({ children }) {
     };
   }, [fetchServerWorkspace, pushToServer]);
 
-  // Scheduled background sync interval when Automatic + scheduled is active
+  // Scheduled background sync + lightweight 30s cross-device refresh while tab is visible
   useEffect(() => {
     const s = data.settings;
-    if (
-      !s?.syncEnabled ||
-      s?.offline ||
-      s?.mode !== "Automatic" ||
-      !s?.scheduled
-    ) {
+    if (!s?.syncEnabled || s?.offline || s?.mode !== "Automatic") {
       return;
     }
-    const intervalMs = Math.max(1, Number(s.interval || 10)) * 60_000;
+    const intervalMs = s?.scheduled
+      ? Math.min(30_000, Math.max(1, Number(s.interval || 10)) * 60_000)
+      : 30_000;
     const id = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      if (syncInFlightRef.current) return;
+      if (pinConfigured && !pinVerifiedRef.current) return;
       if (pendingSyncRef.current > 0) {
         pushToServer(dataRef.current, true);
       } else {
@@ -506,6 +563,7 @@ export function StoreProvider({ children }) {
     return () => clearInterval(id);
   }, [
     data.settings,
+    pinConfigured,
     pushToServer,
     fetchServerWorkspace,
   ]);
@@ -556,6 +614,7 @@ export function StoreProvider({ children }) {
 
   function commit(title, transform, path, options = {}) {
     const before = dataRef.current;
+    mutationSeqRef.current += 1;
     if (hydratedFromServerRef.current && options.undo !== false) {
       userMutatedRef.current = true;
     }
@@ -594,16 +653,16 @@ export function StoreProvider({ children }) {
     };
     dataRef.current = next;
     setData(next);
-    if (!muted.toasts) {
+    if (!muted.toasts && !options.silent) {
       notify(title, options.undo !== false);
     }
 
     if (isSyncable) {
-      pushToServer(next, false);
-    } else {
-      setPendingSyncCount((n) => n + 1);
-      setSyncState(changed.settings?.offline ? "offline" : "pending");
+      return pushToServer(next, Boolean(options.forceSync));
     }
+    setPendingSyncCount((n) => n + 1);
+    setSyncState(changed.settings?.offline ? "offline" : "pending");
+    return Promise.resolve(false);
   }
 
   function undo() {
@@ -651,15 +710,11 @@ export function StoreProvider({ children }) {
         id: `task-done-${uid()}`,
         kind: "celebration",
         tone: allClear ? "gold" : "cobalt",
-        dog: allClear ? "duo" : "max",
-        mascot: allClear
-          ? "duo/duo_celebration_01.png"
-          : "max/costumes/max_costume_achievements_01.png",
         eyebrow: allClear ? "Daily list cleared" : "Task completed",
-        title: allClear ? "ALL CLEAR TODAY!" : "CONGRATULATIONS!",
+        title: allClear ? "All clear today" : "Task completed",
         message: allClear
-          ? "Max and Badi are giving you a paw high-five — every task for today is done!"
-          : "Nice momentum! Another step checked off and synced to your workspace.",
+          ? "Every task scheduled for today is complete."
+          : "Progress synced to your workspace.",
         progress: pct,
         progressLabel:
           totalDay > 0
@@ -711,11 +766,9 @@ export function StoreProvider({ children }) {
         id: `workout-done-${uid()}`,
         kind: "celebration",
         tone: "emerald",
-        dog: "badi",
-        mascot: "badi/costumes/badi_costume_achievements_01.png",
         eyebrow: "Workout finished",
-        title: "WORKOUT CRUSHED!",
-        message: `Badi’s proud of you — “${itemOrChanges.title || "Session"}” is locked into your streak.`,
+        title: "Workout logged",
+        message: `“${itemOrChanges.title || "Session"}” has been added to your training streak.`,
         stats: [
           { label: "Minutes", value: `${itemOrChanges.minutes || 0}m` },
           { label: "Streak", value: `${streak}d` },

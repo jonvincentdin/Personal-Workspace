@@ -1,0 +1,128 @@
+/* ==========================================================================
+   Personal Space — Native macOS / Apple Craft Design Tokens
+   Single source of truth for colors, surfaces, hairlines, radii & elevation.
+   ========================================================================== */
+
+.pw-root {
+  /* Typography */
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+  --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Surfaces (Light) */
+  --canvas: #f7f7f9;
+  --surface: #ffffff;
+  --surface-elevated: #ffffff;
+  --subtle: #efeff3;
+  --subtle-hover: #e6e6ec;
+  --rail: rgba(245, 245, 248, 0.8);
+  --glass-bg: rgba(255, 255, 255, 0.78);
+  --glass-blur: blur(20px) saturate(180%);
+
+  /* Ink & Hairlines (Light) */
+  --ink: #15171c;
+  --ink-secondary: #3f4450;
+  --muted: #636875;
+  --border: rgba(17, 24, 39, 0.09);
+  --border-strong: rgba(17, 24, 39, 0.16);
+  --divider: rgba(17, 24, 39, 0.07);
+
+  /* Accent & Semantics (Light) */
+  --brand: #007aff;
+  --brand-hover: #0066d6;
+  --brand-soft: rgba(0, 122, 255, 0.11);
+  --focus-ring: rgba(0, 122, 255, 0.28);
+
+  --teal: #108a6e;
+  --teal-soft: rgba(16, 138, 110, 0.11);
+  --peach: #c76b1e;
+  --peach-soft: rgba(199, 107, 30, 0.12);
+  --red: #d92d20;
+  --red-soft: rgba(217, 45, 32, 0.11);
+
+  /* Radii */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+  --radius: 12px;
+
+  /* Elevation (Restrained — hairlines first, shadows for floating layers) */
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 10px 30px rgba(15, 23, 42, 0.09), 0 2px 8px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 22px 54px rgba(15, 23, 42, 0.16), 0 4px 14px rgba(15, 23, 42, 0.06);
+  --shadow: var(--shadow-md);
+  --shadow-soft: var(--shadow-sm);
+
+  /* Motion Curves */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 110ms;
+  --dur-base: 180ms;
+  --dur-slow: 260ms;
+
+  /* Z-index Scale */
+  --z-sticky: 20;
+  --z-sidebar: 30;
+  --z-toolbar: 40;
+  --z-inspector: 45;
+  --z-popover: 60;
+  --z-toast: 80;
+  --z-modal: 100;
+
+  /* Base Application Defaults */
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.5;
+  letter-spacing: -0.006em;
+  accent-color: var(--brand);
+  color-scheme: light;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.pw-root[data-theme="dark"] {
+  /* Surfaces (Dark) */
+  --canvas: #111215;
+  --surface: #191b20;
+  --surface-elevated: #21242b;
+  --subtle: #22252c;
+  --subtle-hover: #2a2e37;
+  --rail: rgba(22, 24, 29, 0.8);
+  --glass-bg: rgba(28, 31, 38, 0.82);
+
+  /* Ink & Hairlines (Dark) */
+  --ink: #f4f5f7;
+  --ink-secondary: #cfd4de;
+  --muted: #949ba8;
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --divider: rgba(255, 255, 255, 0.07);
+
+  /* Accent & Semantics (Dark) */
+  --brand: #0a84ff;
+  --brand-hover: #3198ff;
+  --brand-soft: rgba(10, 132, 255, 0.18);
+  --focus-ring: rgba(10, 132, 255, 0.36);
+
+  --teal: #34d399;
+  --teal-soft: rgba(52, 211, 153, 0.15);
+  --peach: #f59e0b;
+  --peach-soft: rgba(245, 158, 11, 0.16);
+  --red: #ff5a5f;
+  --red-soft: rgba(255, 90, 95, 0.16);
+
+  /* Elevation (Dark) */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.32);
+  --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.62);
+  --shadow: var(--shadow-md);
+  --shadow-soft: var(--shadow-sm);
+
+  color-scheme: dark;
+}

@@ -1,4 +1,4 @@
-const CACHE_NAME = "personal-space-shell-v1";
+const CACHE_NAME = "folio-shell-v3";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
@@ -19,7 +19,8 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-// Network-first for app shell; NEVER cache /api/ so Neon data stays live and shared
+// Cache-first for Vite's content-hashed /assets/* (bundles, fonts);
+// Network-first for HTML/app shell; NEVER cache /api/ so Neon data stays live.
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
@@ -27,6 +28,24 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) {
     return;
   }
+
+  if (url.pathname.startsWith("/assets/")) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then((cache) =>
+        cache.match(request).then((cached) => {
+          if (cached) return cached;
+          return fetch(request).then((response) => {
+            if (response && response.status === 200 && response.type === "basic") {
+              cache.put(request, response.clone());
+            }
+            return response;
+          });
+        }),
+      ),
+    );
+    return;
+  }
+
   event.respondWith(
     fetch(request)
       .then((response) => {

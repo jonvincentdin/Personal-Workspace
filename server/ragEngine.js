@@ -293,11 +293,11 @@ export function retrieveDocumentContext({
   };
 }
 
-export function buildDeterministicRagAnswer({ query = "", ragResult, companion = "max" }) {
+export function buildDeterministicRagAnswer({ query = "", ragResult }) {
   const { selectedChunks = [], sources = [] } = ragResult || {};
   if (!selectedChunks.length || !sources.length) return null;
 
-  const name = companion === "badi" ? "Badi" : "Max";
+  const name = "Folio AI";
   const docNames = sources.map((s) => `“${s.name}”`).join(", ");
   const topExcerpts = selectedChunks.slice(0, 3).map((c) => {
     const clean = c.text.replace(/\s+/g, " ").trim();

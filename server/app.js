@@ -88,6 +88,13 @@ export function resetRateLimitsForTest() {
 export function createApp() {
   const app = express();
   app.disable("x-powered-by");
+  app.set("etag", false);
+
+  // Never cache live API responses (binary stream/download routes override this explicitly).
+  app.use("/api/v1", (_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    next();
+  });
 
   // Vercel rewrites every /api/v1/* request to one static function endpoint.
   // Restore the original API route before Express matches its handlers.
@@ -2844,7 +2851,7 @@ function buildWorkspaceTableQuery(text, ctx) {
     return {
       reply: meals.length
         ? `Here are your ${meals.length} recent nutrition entries.`
-        : "No meals logged yet. Tell Badi what you ate or attach a photo!",
+        : "No meals logged yet. Tell Folio AI what you ate or attach a photo.",
       table: {
         title: `Meals (${meals.length})`,
         columns: ["Food", "Meal", "Calories", "Protein"],
@@ -2866,7 +2873,7 @@ function buildWorkspaceTableQuery(text, ctx) {
     return {
       reply: presets.length
         ? `You have ${presets.length} workout ${presets.length === 1 ? "preset" : "presets"} ready to start.`
-        : "No workout presets saved yet. Ask Badi to build one for you!",
+        : "No workout presets saved yet. Ask Folio AI to build one for you.",
       table: {
         title: `Workout Presets (${presets.length})`,
         columns: ["Preset", "Duration", "Equipment"],
@@ -2887,7 +2894,7 @@ function buildWorkspaceTableQuery(text, ctx) {
     return {
       reply: measurements.length
         ? `Here are your ${measurements.length} latest body check-ins.`
-        : "No body measurements logged yet. You can log one with Badi anytime!",
+        : "No body measurements logged yet. You can log one with Folio AI anytime.",
       table: {
         title: `Measurements (${measurements.length})`,
         columns: ["Date", "Weight", "Height", "BMI"],
@@ -3407,7 +3414,7 @@ function buildWorkspaceTableQuery(text, ctx) {
             res,
             502,
             "AI_PROVIDER_ERROR",
-            `Max & Badi AI API error: ${aiErr.message}`,
+            `Folio AI API error: ${aiErr.message}`,
           );
         }
       }

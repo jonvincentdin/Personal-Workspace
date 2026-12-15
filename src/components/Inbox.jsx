@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { motion } from "motion/react";
 import {
   Mail,
   ArrowLeft,
@@ -12,11 +13,13 @@ import {
 import { useStore } from "./Store";
 import { emails } from "../data/fixtures";
 import { api } from "../lib/apiClient";
+import { FADE_FAST } from "../lib/motion";
 import {
   Button,
   IconButton,
   Badge,
   PageTitle,
+  Toolbar,
   SearchField,
   Empty,
   Modal,
@@ -26,7 +29,9 @@ import {
 export default function Inbox() {
   const { view } = useParams();
   const navigate = useNavigate();
-  const { data, notify, providers, serverConnected } = useStore();
+  const store = useStore() || {};
+  const { data, notify, providers, serverConnected } = store;
+  const safeNotify = notify || (() => {});
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState(null);
   const [attachment, setAttachment] = useState(null);
@@ -35,7 +40,12 @@ export default function Inbox() {
   const [hasLoadedLive, setHasLoadedLive] = useState(false);
   const [accountErrors, setAccountErrors] = useState([]);
 
-  const googleAccounts = data.driveAccounts || [];
+  const googleAccounts = data?.driveAccounts || [];
+  const connections = data?.connections || {};
+  const offline = Boolean(data?.settings?.offline);
+  const googleOAuthConfigured = Boolean(providers?.googleOAuthConfigured);
+  const profileFirstName = (data?.profile?.name || "Jon").split(" ")[0];
+
   const accountKeyParam = view?.startsWith("account-")
     ? decodeURIComponent(view.slice("account-".length))
     : null;
@@ -51,24 +61,29 @@ export default function Inbox() {
   const connected = activeAccount
     ? true
     : googleAccounts.length > 0 ||
-      Object.entries(data.connections).some(
+      Object.entries(connections).some(
         ([k, v]) => k.startsWith("gmail") && v,
       );
 
   const loadMessages = useCallback(async () => {
-    if (!serverConnected || data.settings.offline || !connected) return;
+    if (!serverConnected || offline || !connected) return;
     try {
       setLoading(true);
       const res = await api.getMailMessages();
-      setLiveMessages(Array.isArray(res.data) ? res.data : []);
-      setAccountErrors(Array.isArray(res.errors) ? res.errors : []);
+      setLiveMessages(Array.isArray(res?.data) ? res.data : []);
+      setAccountErrors(Array.isArray(res?.errors) ? res.errors : []);
       setHasLoadedLive(true);
     } catch (err) {
-      setAccountErrors([{ email: "Gmail", reason: err?.message || "Could not reach Gmail API." }]);
+      setAccountErrors([
+        {
+          email: "Gmail",
+          reason: err?.message || "Could not reach Gmail API.",
+        },
+      ]);
     } finally {
       setLoading(false);
     }
-  }, [serverConnected, data.settings.offline, connected]);
+  }, [serverConnected, offline, connected]);
 
   useEffect(() => {
     const id = setTimeout(() => {
@@ -77,22 +92,32 @@ export default function Inbox() {
     return () => clearTimeout(id);
   }, [loadMessages]);
 
-  const sourceMessages = connected && hasLoadedLive ? liveMessages : liveMessages.length ? liveMessages : emails;
+  const sourceMessages =
+    connected && hasLoadedLive
+      ? liveMessages
+      : liveMessages.length
+        ? liveMessages
+        : emails || [];
+  const searchLower = search.toLowerCase();
   const rows = sourceMessages.filter(
     (m) =>
       (!activeAccount ||
         m.accountKey === activeAccount.key ||
-        (activeAccount.email && m.accountEmail?.toLowerCase() === activeAccount.email.toLowerCase())) &&
+        (activeAccount.email &&
+          m.accountEmail?.toLowerCase() === activeAccount.email.toLowerCase())) &&
       (view !== "unread" || m.unread) &&
       (view !== "attachments" || m.attachment) &&
-      (!data.settings.offline || m.cached) &&
-      (m.subject + " " + m.sender + " " + m.snippet)
+      (!offline || m.cached) &&
+      `${m.subject || ""} ${m.sender || ""} ${m.snippet || ""}`
         .toLowerCase()
-        .includes(search.toLowerCase()),
+        .includes(searchLower),
   );
 
   const activeAccountIndex = activeAccount
-    ? Math.max(1, googleAccounts.findIndex((a) => a.key === activeAccount.key) + 1)
+    ? Math.max(
+        1,
+        googleAccounts.findIndex((a) => a.key === activeAccount.key) + 1,
+      )
     : 1;
   const title = activeAccount
     ? getAccountDisplayName(activeAccount, activeAccountIndex)
@@ -103,16 +128,16 @@ export default function Inbox() {
         : "All Inboxes";
 
   async function refresh() {
-    if (data.settings.offline) {
-      notify("Offline mode: only cached messages are available.");
+    if (offline) {
+      safeNotify("Offline mode: only cached messages are available.");
       return;
     }
-    if (!providers.googleOAuthConfigured) {
-      notify("Gmail sign-in is unavailable on this deployment.");
+    if (!googleOAuthConfigured) {
+      safeNotify("Gmail sign-in is unavailable on this deployment.");
       return;
     }
     await loadMessages();
-    notify("Inbox refreshed from Gmail API");
+    safeNotify("Inbox refreshed from Gmail API");
   }
 
   return (
@@ -120,7 +145,7 @@ export default function Inbox() {
       <PageTitle title={title} description="A quiet place to catch up.">
         <Button
           icon={RefreshCw}
-          disabled={loading || data.settings.offline}
+          disabled={loading || offline}
           onClick={refresh}
         >
           {loading ? "Refreshing…" : "Refresh"}
@@ -129,17 +154,24 @@ export default function Inbox() {
       <div className="pw-inbox-source">
         <Badge>Read-only inbox</Badge>
         <span>
-          {providers.googleOAuthConfigured
+          {googleOAuthConfigured
             ? "Focused reading mode · Unread state is preserved"
             : "Gmail sign-in is unavailable on this deployment."}
         </span>
       </div>
       {accountErrors.length > 0 && (
-        <div className="pw-notice" role="status" style={{ marginBottom: 12 }}>
-          <strong>Some mailboxes need attention:</strong>{" "}
-          {accountErrors.map((e) => `${e.email}: ${e.reason}`).join(" · ")}{" "}
+        <div
+          className="pw-notice pw-row-wrap"
+          role="status"
+          style={{ marginTop: 12 }}
+        >
+          <span>
+            <strong>Some mailboxes need attention:</strong>{" "}
+            {accountErrors.map((e) => `${e.email}: ${e.reason}`).join(" · ")}
+          </span>
           <Button
             kind="text"
+            className="sm"
             onClick={() => navigate("/settings?section=connected-apps")}
           >
             Open Connected Apps
@@ -147,107 +179,136 @@ export default function Inbox() {
         </div>
       )}
       {activeAccount && (
-        <div className="pw-account-strip">
-          <span className={`pw-account-dot account-${activeAccountIndex}`} />
-          <div>
-            <strong>{getAccountDisplayName(activeAccount, activeAccountIndex)}</strong>
-            <p>
-              {providers.googleOAuthConfigured
-                ? "Authorized read-only mailbox · Managed in Settings → Connected Apps"
-                : "Google OAuth not configured"}
-            </p>
+        <div className="pw-list-surface" style={{ marginTop: 14 }}>
+          <div className="pw-account-strip">
+            <span className={`pw-account-dot account-${activeAccountIndex}`} />
+            <div>
+              <strong>
+                {getAccountDisplayName(activeAccount, activeAccountIndex)}
+              </strong>
+              <p>
+                {googleOAuthConfigured
+                  ? "Authorized read-only mailbox · Managed in Settings → Connected Apps"
+                  : "Google OAuth not configured"}
+              </p>
+            </div>
+            <Badge tone="teal">Connected</Badge>
+            <Button
+              className="sm"
+              onClick={() => navigate("/settings?section=connected-apps")}
+            >
+              Manage in Settings
+            </Button>
           </div>
-          <Badge tone="teal">Connected</Badge>
-          <Button onClick={() => navigate("/settings?section=connected-apps")}>
-            Manage in Settings
-          </Button>
         </div>
       )}
-      <div className="pw-toolbar">
+      <Toolbar>
         <SearchField
           value={search}
           onChange={setSearch}
           placeholder="Search this inbox…"
         />
-        <span className="pw-muted">
+        <span className="pw-muted pw-tabular">
           {rows.length} {view === "attachments" ? "attachments" : "threads"}
-          {data.settings.offline ? " · Cached only" : ""}
+          {offline ? " · Cached only" : ""}
         </span>
-      </div>
+      </Toolbar>
       {!connected ? (
         <Empty
-          mascot="max/costumes/max_costume_emails_01.png"
-          mascotAlt="Max with a mail pouch"
+          icon={Mail}
           title={
-            providers.googleOAuthConfigured
+            googleOAuthConfigured
               ? "No Gmail account connected."
               : "Gmail is unavailable."
           }
           text={
-            providers.googleOAuthConfigured
+            googleOAuthConfigured
               ? "Connect your Gmail account with read-only scope to view messages."
               : undefined
           }
-          helperAction={providers.googleOAuthConfigured ? {
-            label: "Open Connected Apps",
-            onClick: () => navigate("/settings?section=connected-apps"),
-          } : undefined}
+          helperAction={
+            googleOAuthConfigured
+              ? {
+                  label: "Open Connected Apps",
+                  onClick: () => navigate("/settings?section=connected-apps"),
+                }
+              : undefined
+          }
         />
       ) : view === "attachments" ? (
-        <div className="pw-list-surface">
+        <motion.div
+          key="attachments"
+          className="pw-list-surface"
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={FADE_FAST}
+        >
           {rows.length ? (
             rows.map((m) => (
               <div className="pw-attachment-row" key={m.id}>
-                <Paperclip size={20} />
+                <Paperclip size={18} strokeWidth={1.75} />
                 <div>
                   <strong>{m.attachment}</strong>
-                  <p>
-                    {m.sender} · Account {m.account}
+                  <p className="pw-tabular">
+                    {m.sender} · Account {m.account || 1}
+                    {m.time ? ` · ${m.time}` : ""}
                   </p>
                 </div>
-                <Button onClick={() => setAttachment(m)}>View</Button>
+                <Button className="sm" onClick={() => setAttachment(m)}>
+                  View
+                </Button>
                 <IconButton
                   label={`Download ${m.attachment}`}
                   onClick={() =>
                     download(
                       m.attachment,
-                      `Attachment for ${m.subject}\n\n${m.body}`,
+                      `Attachment for ${m.subject || "message"}\n\n${m.body || ""}`,
                     )
                   }
                 >
-                  <Download size={18} />
+                  <Download size={16} />
                 </IconButton>
               </div>
             ))
           ) : (
             <Empty
+              icon={Paperclip}
               title="No attachments found."
               text="Messages with attachments will appear here."
             />
           )}
-        </div>
+        </motion.div>
       ) : (
-        <div className={`pw-email-layout ${selected ? "has-reader" : ""}`}>
+        <motion.div
+          key={view || "all-inboxes"}
+          className={`pw-email-layout ${selected ? "has-reader" : ""}`}
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={FADE_FAST}
+        >
           <section className="pw-email-list" aria-label="Email threads">
             {rows.length ? (
               rows.map((m) => (
                 <button
                   key={m.id}
+                  type="button"
                   className={`pw-email-row ${selected?.id === m.id ? "selected" : ""} ${m.unread ? "unread" : ""}`}
                   onClick={() => setSelected(m)}
                 >
-                  <div className={`pw-sender-avatar account-${m.account}`}>
+                  <div className={`pw-sender-avatar account-${m.account || 1}`}>
                     {m.initial}
                   </div>
                   <div>
                     <div className="pw-row-between">
                       <strong>{m.sender}</strong>
-                      <small>{m.time}</small>
+                      <small className="pw-tabular">{m.time}</small>
                     </div>
                     <h3>{m.subject}</h3>
                     <p>{m.snippet}</p>
                     <span>
-                      <span className={`pw-account-dot account-${m.account || 1}`} />{" "}
+                      <span
+                        className={`pw-account-dot account-${m.account || 1}`}
+                      />{" "}
                       {m.accountLabel && !m.accountLabel.includes("@")
                         ? m.accountLabel
                         : m.accountEmail
@@ -256,32 +317,40 @@ export default function Inbox() {
                       {m.attachment && <Paperclip size={12} />}
                     </span>
                   </div>
-                  {m.unread && <span className="pw-unread-dot" />}
+                  {m.unread && (
+                    <span className="pw-unread-dot" aria-hidden="true" />
+                  )}
                 </button>
               ))
             ) : (
               <Empty
+                icon={Mail}
                 title="A little quiet in your inbox."
                 text="No messages match this view."
               />
             )}
           </section>
-          <section className="pw-email-reader">
+          <section className="pw-email-reader" aria-label="Message reader">
             {selected ? (
-              <>
+              <motion.div
+                key={selected.id}
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={FADE_FAST}
+              >
                 <div className="pw-email-reader-top">
                   <IconButton
                     label="Back to messages"
                     onClick={() => setSelected(null)}
                   >
-                    <ArrowLeft size={19} />
+                    <ArrowLeft size={18} />
                   </IconButton>
                   <Badge>Read-only</Badge>
                   <Button
                     kind="text"
                     icon={ArrowUpRight}
                     onClick={() =>
-                      notify("Message synced from connected Gmail account.")
+                      safeNotify("Message synced from connected Gmail account.")
                     }
                   >
                     Source details
@@ -290,30 +359,30 @@ export default function Inbox() {
                 <h2>{selected.subject}</h2>
                 <div className="pw-reader-sender">
                   <div
-                    className={`pw-sender-avatar account-${selected.account}`}
+                    className={`pw-sender-avatar account-${selected.account || 1}`}
                   >
                     {selected.initial}
                   </div>
                   <div>
                     <strong>{selected.sender}</strong>
-                    <p>
-                      to {(data.profile.name || "Jon").split(" ")[0]} · Account{" "}
-                      {selected.account}
+                    <p className="pw-tabular">
+                      to {profileFirstName} · Account {selected.account || 1}
                     </p>
                   </div>
-                  <small>{selected.time}</small>
+                  <small className="pw-tabular">{selected.time}</small>
                 </div>
                 <div className="pw-email-body">
-                  {selected.body.split("\n").map((p, i) => (
+                  {(selected.body || "").split("\n").map((p, i) => (
                     <p key={i}>{p || "\u00a0"}</p>
                   ))}
                 </div>
                 {selected.attachment && (
                   <button
+                    type="button"
                     className="pw-reader-attachment"
                     onClick={() => setAttachment(selected)}
                   >
-                    <Paperclip size={20} />
+                    <Paperclip size={18} />
                     <span>
                       {selected.attachment}
                       <small>Saved attachment</small>
@@ -324,16 +393,16 @@ export default function Inbox() {
                 <p className="pw-reader-footnote">
                   Reading here does not change Gmail’s unread status.
                 </p>
-              </>
+              </motion.div>
             ) : (
               <div className="pw-email-idle">
-                <Mail size={38} strokeWidth={1} />
+                <Mail size={36} strokeWidth={1.25} />
                 <h2>A little time to catch up.</h2>
                 <p>Choose a message to read it here.</p>
               </div>
             )}
           </section>
-        </div>
+        </motion.div>
       )}
       {attachment && (
         <Modal
@@ -341,13 +410,18 @@ export default function Inbox() {
           onClose={() => setAttachment(null)}
         >
           <Badge>Attachment</Badge>
-          <pre className="pw-attachment-content">{attachment.body}</pre>
-          <Button
-            icon={Download}
-            onClick={() => download(attachment.attachment, attachment.body)}
-          >
-            Download local copy
-          </Button>
+          <pre className="pw-attachment-content">{attachment.body || ""}</pre>
+          <div className="pw-form-actions">
+            <Button
+              kind="primary"
+              icon={Download}
+              onClick={() =>
+                download(attachment.attachment, attachment.body || "")
+              }
+            >
+              Download local copy
+            </Button>
+          </div>
         </Modal>
       )}
     </>

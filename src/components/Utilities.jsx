@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { motion } from "motion/react";
 import {
   Bell,
   Check,
@@ -14,13 +15,19 @@ import {
   Sun,
   Heart,
   HardDrive,
-  MessageSquare,
+  Sparkles,
   LockKeyhole,
   Copy,
   Eye,
   EyeOff,
   Plus,
   LogOut,
+  CheckSquare,
+  Target,
+  FileText,
+  Layers,
+  CornerDownLeft,
+  Settings as SettingsIcon,
 } from "lucide-react";
 import { useStore } from "./Store";
 import { initialData, navigation, route, uid } from "../data/fixtures";
@@ -43,74 +50,199 @@ import {
   Modal,
   Confirm,
   Toggle,
-  Mascot,
   download,
 } from "./ui";
+import { SPRING_SHEET } from "../lib/motion";
 
-export function CommandSearch({ onClose }) {
+export function CommandSearch({ onClose, onToggleAi }) {
   const { data } = useStore();
   const [query, setQuery] = useState("");
+  const [selectedIndex, setSelectedIndex] = useState(0);
   const navigate = useNavigate();
-  const items = [
-    ...Object.entries(navigation).flatMap(([space, views]) =>
-      views.map((view) => ({
-        title: view,
-        detail: space,
-        path: route(space, view),
-      })),
-    ),
-    ...data.tasks
-      .filter((t) => !t.archived)
-      .map((t) => ({ title: t.title, detail: "Task", path: "/plan/tasks" })),
-    ...data.goals
-      .filter((g) => !g.archived)
-      .map((g) => ({
-        title: g.title,
-        detail: "Goal",
-        path: "/goals/bucket-list",
-      })),
-    ...data.files
-      .filter((f) => !f.deleted)
-      .map((f) => ({
-        title: f.name,
-        detail: f.type.toUpperCase(),
-        path: "/workspace/editor/" + f.id,
-      })),
-  ]
-    .filter((i) =>
-      (i.title + " " + i.detail).toLowerCase().includes(query.toLowerCase()),
-    )
-    .slice(0, 16);
+  const inputRef = useRef(null);
+
+  const items = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const all = [
+      ...(onToggleAi
+        ? [
+            {
+              id: "action-ai",
+              title: "Toggle Folio AI",
+              detail: "Action · ⌘J",
+              kind: "ai",
+              action: onToggleAi,
+            },
+          ]
+        : []),
+      {
+        id: "action-settings",
+        title: "Open Settings",
+        detail: "Preferences",
+        kind: "settings",
+        path: "/settings",
+      },
+      ...Object.entries(navigation).flatMap(([space, views]) =>
+        views.map((view) => ({
+          id: `view-${space}-${view}`,
+          title: view === "App Drive" ? "Library" : view,
+          detail: space === "workspace" ? "Library" : space,
+          kind: "view",
+          path: route(space, view),
+        })),
+      ),
+      ...(data.tasks || [])
+        .filter((t) => !t.archived)
+        .map((t) => ({
+          id: `task-${t.id}`,
+          title: t.title,
+          detail: "Task",
+          kind: "task",
+          path: "/plan/tasks",
+        })),
+      ...(data.goals || [])
+        .filter((g) => !g.archived)
+        .map((g) => ({
+          id: `goal-${g.id}`,
+          title: g.title,
+          detail: "Goal",
+          kind: "goal",
+          path: "/goals/bucket-list",
+        })),
+      ...(data.files || [])
+        .filter((f) => !f.deleted)
+        .map((f) => ({
+          id: `file-${f.id}`,
+          title: f.name,
+          detail: (f.type || "file").toUpperCase(),
+          kind: "file",
+          path: "/workspace/editor/" + f.id,
+        })),
+    ];
+    return all
+      .filter((i) => !q || `${i.title} ${i.detail}`.toLowerCase().includes(q))
+      .slice(0, 14);
+  }, [data.tasks, data.goals, data.files, query, onToggleAi]);
+
+  const activeIdx = Math.min(selectedIndex, Math.max(0, items.length - 1));
+
+  function selectItem(item) {
+    if (!item) return;
+    onClose();
+    if (item.action) item.action();
+    else if (item.path) navigate(item.path);
+  }
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSelectedIndex((i) => (items.length ? (i + 1) % items.length : 0));
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSelectedIndex((i) =>
+          items.length ? (i - 1 + items.length) % items.length : 0,
+        );
+      } else if (e.key === "Enter" && items[activeIdx]) {
+        e.preventDefault();
+        selectItem(items[activeIdx]);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  function renderGlyph(kind) {
+    if (kind === "task") return <CheckSquare size={14} />;
+    if (kind === "goal") return <Target size={14} />;
+    if (kind === "file") return <FileText size={14} />;
+    if (kind === "ai") return <Sparkles size={14} />;
+    if (kind === "settings") return <SettingsIcon size={14} />;
+    return <Layers size={14} />;
+  }
+
   return (
-    <Modal title="A little shortcut" onClose={onClose} wide>
-      <SearchField
-        value={query}
-        onChange={setQuery}
-        placeholder="Find a view, task, goal or document…"
-      />
-      <div className="pw-command-results">
-        {items.length ? (
-          items.map((item, i) => (
-            <button
-              key={i}
-              onClick={() => {
-                navigate(item.path);
-                onClose();
-              }}
-            >
-              <Search size={16} />
-              <div>
-                <strong>{item.title}</strong>
-                <small>{item.detail}</small>
-              </div>
-              <ArrowRight size={16} />
-            </button>
-          ))
-        ) : (
-          <Empty title="Nothing found." text="Try a different word." />
-        )}
-      </div>
-    </Modal>
+    <div
+      className="pw-spotlight-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Spotlight search"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <motion.div
+        className="pw-spotlight-dialog"
+        initial={{ opacity: 0, y: -10, scale: 0.98 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={SPRING_SHEET}
+      >
+        <div className="pw-spotlight-input-row">
+          <Search size={17} />
+          <input
+            ref={inputRef}
+            type="search"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIndex(0);
+            }}
+            placeholder="Search views, tasks, goals, documents, or actions…"
+            aria-label="Search workspace"
+          />
+          {query && (
+            <IconButton label="Clear search" onClick={() => setQuery("")}>
+              <X size={14} />
+            </IconButton>
+          )}
+          <kbd className="pw-kbd">Esc</kbd>
+        </div>
+
+        <div className="pw-command-results" role="listbox">
+          {items.length ? (
+            items.map((item, i) => (
+              <button
+                key={item.id}
+                type="button"
+                role="option"
+                aria-selected={i === activeIdx}
+                className={`pw-spotlight-item ${i === activeIdx ? "active" : ""}`}
+                onMouseEnter={() => setSelectedIndex(i)}
+                onClick={() => selectItem(item)}
+              >
+                <span className="pw-spotlight-icon" aria-hidden="true">
+                  {renderGlyph(item.kind)}
+                </span>
+                <span className="pw-spotlight-copy">
+                  <strong>{item.title}</strong>
+                  <small>{item.detail}</small>
+                </span>
+                {i === activeIdx && (
+                  <CornerDownLeft size={13} className="pw-muted" />
+                )}
+              </button>
+            ))
+          ) : (
+            <Empty title="No matches" text="Try a different keyword." />
+          )}
+        </div>
+
+        <div className="pw-spotlight-footer">
+          <span className="pw-spotlight-hints">
+            <span>↑↓ Navigate</span>
+            <span>↵ Open</span>
+          </span>
+          <span>{items.length} results</span>
+        </div>
+      </motion.div>
+    </div>
   );
 }
 
@@ -143,7 +275,8 @@ export function Notifications({ onClose }) {
   const visibleActivity = (data.activity || []).filter((n) => {
     if (
       muted.neonSync &&
-      (n.category === "Activity" || /neon|saved on this device/i.test(n.detail || ""))
+      (n.category === "Activity" ||
+        /neon|saved on this device/i.test(n.detail || ""))
     )
       return false;
     if (muted.systemAlerts && n.category === "System") return false;
@@ -157,46 +290,54 @@ export function Notifications({ onClose }) {
       n.category === filter,
   );
   return (
-    <div
+    <motion.div
       ref={ref}
       className="pw-notification-dropdown"
       role="dialog"
-      aria-label="Your activity"
+      aria-label="Notifications"
+      initial={{ opacity: 0, y: -6, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={SPRING_SHEET}
     >
       <div className="pw-notification-head">
         <div>
           <h2>Notifications</h2>
           <small className="pw-muted">
             {muted.neonSync
-              ? "Neon save updates are muted"
-              : "Recent workspace updates and reminders"}
+              ? "Neon sync notices muted"
+              : "Recent activity and reminders"}
           </small>
         </div>
         <div className="pw-row-wrap">
           <Button
             kind="text"
+            size="sm"
             onClick={() => {
               onClose();
               navigate("/settings?section=notifications");
             }}
           >
-            Mute settings
+            Mute
           </Button>
           {visibleActivity.length > 0 && (
             <Button
               kind="text"
+              size="sm"
               onClick={() =>
                 setData((d) => ({
                   ...d,
-                  activity: d.activity.map((n) => ({ ...n, read: true })),
+                  activity: (d.activity || []).map((n) => ({
+                    ...n,
+                    read: true,
+                  })),
                 }))
               }
             >
-              Mark all read
+              Mark read
             </Button>
           )}
           <IconButton label="Close notifications" onClick={onClose}>
-            <X size={16} />
+            <X size={15} />
           </IconButton>
         </div>
       </div>
@@ -212,7 +353,7 @@ export function Notifications({ onClose }) {
           rows.map((n) => (
             <article className={n.read ? "read" : ""} key={n.id}>
               <span className="pw-notification-mark">
-                <Bell size={16} />
+                <Bell size={14} />
               </span>
               <div>
                 <strong>{n.title}</strong>
@@ -223,12 +364,13 @@ export function Notifications({ onClose }) {
                 {n.path && (
                   <Button
                     kind="text"
+                    size="sm"
                     onClick={() => {
                       navigate(n.path);
                       onClose();
                     }}
                   >
-                    Open item <ArrowRight size={13} />
+                    Open item <ArrowRight size={12} />
                   </Button>
                 )}
               </div>
@@ -239,41 +381,41 @@ export function Notifications({ onClose }) {
                     "Activity dismissed",
                     (d) => ({
                       ...d,
-                      activity: d.activity.filter((x) => x.id !== n.id),
+                      activity: (d.activity || []).filter((x) => x.id !== n.id),
                     }),
                     null,
                     { undo: false },
                   )
                 }
               >
-                <X size={15} />
+                <X size={14} />
               </IconButton>
             </article>
           ))
         ) : (
           <Empty
-            title="You’re all caught up."
-            text="Meaningful changes in your workspace will appear here."
+            title="All caught up"
+            text="Meaningful updates across your workspace will appear here."
           />
         )}
       </div>
-    </div>
+    </motion.div>
   );
 }
 
 const sections = [
   ["Profile", UserRound],
   ["Appearance & Accessibility", Sun],
-  ["Notifications & Vibration", Bell],
+  ["Notifications", Bell],
   ["Offline & Sync", RefreshCw],
   ["Connected Apps", Link2],
-  ["Companions & AI", MessageSquare],
+  ["AI Assistant", Sparkles],
   ["Lifestyle Preferences", Heart],
   ["Security", Shield],
   ["Data & Storage", HardDrive],
 ];
 
-export function Settings({ onLock, onReplay }) {
+export function Settings({ onLock }) {
   const {
     data,
     commit,
@@ -301,20 +443,25 @@ export function Settings({ onLock, onReplay }) {
   const location = useLocation();
   const requestedSection = new URLSearchParams(location.search).get("section");
   const [section, setSection] = useState(() => {
-    if (requestedSection === "notifications") return "Notifications & Vibration";
+    if (requestedSection === "notifications") return "Notifications";
     if (requestedSection === "connected-apps") return "Connected Apps";
+    if (requestedSection === "ai") return "AI Assistant";
     return "Profile";
   });
   useEffect(() => {
-    const target = requestedSection === "notifications"
-      ? "Notifications & Vibration"
-      : requestedSection === "connected-apps"
-        ? "Connected Apps"
-        : null;
+    const target =
+      requestedSection === "notifications"
+        ? "Notifications"
+        : requestedSection === "connected-apps"
+          ? "Connected Apps"
+          : requestedSection === "ai"
+            ? "AI Assistant"
+            : null;
     if (!target) return;
     const timer = setTimeout(() => setSection(target), 0);
     return () => clearTimeout(timer);
   }, [requestedSection]);
+
   const [reset, setReset] = useState(false);
   const [clear, setClear] = useState(false);
   const [sync, setSync] = useState(false);
@@ -330,7 +477,18 @@ export function Settings({ onLock, onReplay }) {
     model: "gemini-2.5-flash",
     baseUrl: "",
   });
-  const settings = data.settings;
+
+  const settings = data.settings || {};
+  const userProfile = data.profile || {};
+  const connections = data.connections || {};
+  const profileName = userProfile.name || "Personal User";
+  const profileInitials = profileName
+    .split(" ")
+    .filter(Boolean)
+    .map((w) => w[0])
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
 
   const setting = (key, value) =>
     commit(
@@ -351,7 +509,9 @@ export function Settings({ onLock, onReplay }) {
   async function syncNow() {
     if (!settings.syncEnabled || settings.offline) return;
     if (!networkOnline) {
-      notify("You are currently offline. Changes will sync automatically once internet returns.");
+      notify(
+        "You are currently offline. Changes will sync automatically once internet returns.",
+      );
       return;
     }
     setSync(true);
@@ -361,7 +521,7 @@ export function Settings({ onLock, onReplay }) {
     } else {
       const session = await fetchServerWorkspace();
       ok = Boolean(session?.authenticated);
-      if (ok && data.files.some((f) => f.pending)) {
+      if (ok && (data.files || []).some((f) => f.pending)) {
         ok = await pushToServer(data, true);
       }
     }
@@ -393,7 +553,7 @@ export function Settings({ onLock, onReplay }) {
   function handleToggleOffline(nextOffline) {
     const updated = {
       ...data,
-      settings: { ...data.settings, offline: nextOffline },
+      settings: { ...settings, offline: nextOffline },
     };
     commit(
       nextOffline ? "Offline mode enabled" : "Offline mode turned off",
@@ -430,7 +590,7 @@ export function Settings({ onLock, onReplay }) {
     <>
       <PageTitle
         title="Settings"
-        description="Make a little space feel like yours."
+        description="Preferences, sync, integrations, and security."
       >
         <Button onClick={() => navigate("/plan/calendar")}>
           Back to workspace
@@ -438,13 +598,14 @@ export function Settings({ onLock, onReplay }) {
       </PageTitle>
       <div className="pw-settings-layout">
         <nav aria-label="Settings sections">
-          {sections.map(([s, I]) => (
+          {sections.map(([s, Glyph]) => (
             <button
               key={s}
+              type="button"
               className={section === s ? "active" : ""}
               onClick={() => setSection(s)}
             >
-              <I size={17} />
+              <Glyph size={15} />
               {s}
             </button>
           ))}
@@ -454,7 +615,7 @@ export function Settings({ onLock, onReplay }) {
           role="tablist"
           aria-label="Settings sections"
         >
-          {sections.map(([s, I]) => (
+          {sections.map(([s, Glyph]) => (
             <button
               key={s}
               type="button"
@@ -463,7 +624,7 @@ export function Settings({ onLock, onReplay }) {
               className={section === s ? "active" : ""}
               onClick={() => setSection(s)}
             >
-              <I size={15} />
+              <Glyph size={14} />
               <span>{s}</span>
             </button>
           ))}
@@ -471,24 +632,18 @@ export function Settings({ onLock, onReplay }) {
         <section className="pw-settings-content">
           <h2>{section}</h2>
           {section === "Profile" ? (
-            <>
+            <div className="pw-settings-group">
               <div className="pw-profile-heading">
-                <div className="pw-avatar large">
-                  {data.profile.name
-                    .split(" ")
-                    .map((w) => w[0])
-                    .slice(0, 2)
-                    .join("")}
-                </div>
+                <div className="pw-avatar large">{profileInitials}</div>
                 <div>
-                  <h3>{data.profile.name}</h3>
+                  <h3>{profileName}</h3>
                   <p>
                     {serverConnected
-                      ? `Signed in · Synced with Neon Postgres`
+                      ? "Signed in · Synced with Neon Postgres"
                       : "Personal profile · Local device session"}
                   </p>
-                  {data.profile.badge && (
-                    <Badge tone="teal">{data.profile.badge}</Badge>
+                  {userProfile.badge && (
+                    <Badge tone="teal">{userProfile.badge}</Badge>
                   )}
                 </div>
               </div>
@@ -513,43 +668,46 @@ export function Settings({ onLock, onReplay }) {
                 <Field
                   label="Display name"
                   name="name"
-                  defaultValue={data.profile.name}
+                  defaultValue={profileName}
                   maxLength={70}
                   required
                 />
                 <Field label="Bio">
                   <textarea
                     name="bio"
-                    defaultValue={data.profile.bio}
+                    defaultValue={userProfile.bio || ""}
                     rows="2"
                     maxLength={300}
                   />
                 </Field>
                 <Field
                   label="Email"
-                  value={data.profile.email || "jonvincent.din@gmail.com"}
+                  value={userProfile.email || "jonvincent.din@gmail.com"}
                   readOnly
                 />
-                <Button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await api.verifyEmail({
-                        email: data.profile.email || "jonvincent.din@gmail.com",
-                      });
-                      notify("Verification email sent.");
-                    } catch (err) {
-                      notify(err.message);
-                    }
-                  }}
-                >
-                  Change email
-                </Button>
+                <div>
+                  <Button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await api.verifyEmail({
+                          email:
+                            userProfile.email || "jonvincent.din@gmail.com",
+                        });
+                        notify("Verification email sent.");
+                      } catch (err) {
+                        notify(err.message);
+                      }
+                    }}
+                  >
+                    Change email
+                  </Button>
+                </div>
                 <div className="pw-form-grid">
                   <Select
                     label="Timezone"
                     name="timezone"
-                    defaultValue={data.profile.timezone}
+                    defaultValue={userProfile.timezone || "Asia/Manila"}
                     options={[
                       "Asia/Manila",
                       "Asia/Singapore",
@@ -560,7 +718,7 @@ export function Settings({ onLock, onReplay }) {
                   <Select
                     label="Date format"
                     name="dateFormat"
-                    defaultValue={data.profile.dateFormat || "Month day, year"}
+                    defaultValue={userProfile.dateFormat || "Month day, year"}
                     options={[
                       "Month day, year",
                       "Day month year",
@@ -570,7 +728,7 @@ export function Settings({ onLock, onReplay }) {
                   <Select
                     label="First day of week"
                     name="firstDay"
-                    defaultValue={data.profile.firstDay || "Monday"}
+                    defaultValue={userProfile.firstDay || "Monday"}
                     options={["Monday", "Sunday"]}
                   />
                 </div>
@@ -585,198 +743,228 @@ export function Settings({ onLock, onReplay }) {
                       await api.logout().catch(() => {});
                       setAuthUser(null);
                       setServerConnected(false);
-                      onLock("welcome");
+                      onLock?.("pin-unlock");
                     }}
                   >
                     Sign out
                   </Button>
                 </div>
               </form>
-            </>
+            </div>
           ) : section === "Appearance & Accessibility" ? (
             <>
-              <p>Choose a comfortable space for the way you work.</p>
-              <div className="pw-theme-options">
-                {["light", "dark", "system"].map((t) => (
-                  <button
-                    key={t}
-                    className={data.profile.theme === t ? "active" : ""}
-                    onClick={() => profile("theme", t)}
-                  >
-                    <div className={`pw-theme-preview ${t}`}>
-                      <span />
-                      <div>
-                        <i />
-                        <i />
-                        <i />
+              <div className="pw-settings-group">
+                <p className="pw-muted" style={{ margin: 0 }}>
+                  Choose an appearance that feels comfortable for the way you
+                  work.
+                </p>
+                <div className="pw-theme-options">
+                  {["light", "dark", "system"].map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      className={userProfile.theme === t ? "active" : ""}
+                      onClick={() => profile("theme", t)}
+                    >
+                      <div className={`pw-theme-preview ${t}`}>
+                        <span />
+                        <div>
+                          <i />
+                          <i />
+                          <i />
+                        </div>
                       </div>
-                    </div>
-                    <strong>{t[0].toUpperCase() + t.slice(1)}</strong>
-                    {data.profile.theme === t && <Check size={16} />}
-                  </button>
-                ))}
+                      <div className="pw-row-between" style={{ width: "100%" }}>
+                        <strong>{t[0].toUpperCase() + t.slice(1)}</strong>
+                        {userProfile.theme === t && <Check size={15} />}
+                      </div>
+                    </button>
+                  ))}
+                </div>
               </div>
-              <Toggle
-                label="Collapse sidebar on startup"
-                description="Start the workspace with the main sidebar collapsed so only the section subtabs remain open."
-                checked={settings.collapseSidebarOnStart !== false}
-                onChange={(v) => setting("collapseSidebarOnStart", v)}
-              />
-              <Toggle
-                label="Quiet companion mode"
-                description="Keep companion portraits still and minimize interruptions."
-                checked={data.profile.quiet}
-                onChange={(v) => profile("quiet", v)}
-              />
-              <Toggle
-                label="Interaction sound effects"
-                description="Play subtle tactile chimes for clicks, PIN keys, and confirmations."
-                checked={settings.soundEffects !== false}
-                onChange={(v) => setting("soundEffects", v)}
-              />
-              <p className="pw-muted">
+
+              <div className="pw-settings-group">
+                <Toggle
+                  label="Collapse sidebar on startup"
+                  description="Start with the unified sidebar hidden for maximum canvas space."
+                  checked={settings.collapseSidebarOnStart === true}
+                  onChange={(v) => setting("collapseSidebarOnStart", v)}
+                />
+                <Toggle
+                  label="Interaction sound effects"
+                  description="Play subtle tactile chimes for clicks, PIN keys, and confirmations (off by default)."
+                  checked={settings.soundEffects === true}
+                  onChange={(v) => setting("soundEffects", v)}
+                />
+                <Toggle
+                  label="Quiet mode"
+                  description="Minimize proactive check-in banners and reminders."
+                  checked={Boolean(userProfile.quiet)}
+                  onChange={(v) => profile("quiet", v)}
+                />
+              </div>
+
+              <p className="pw-muted" style={{ margin: 0, fontSize: 12.5 }}>
                 System reduced-motion preferences are respected automatically.
-                Visible keyboard focus is always enabled.
+                Visible keyboard focus rings are always enabled.
               </p>
             </>
           ) : section === "Offline & Sync" ? (
             <>
               <div className="pw-notice">
                 {serverConnected
-                  ? "Connected to Neon Postgres. Changes sync according to your mode below."
-                  : "Working locally on this device. Sign in to enable Neon cloud synchronization."}
+                  ? "Connected to Neon Postgres. Changes sync according to your preferences below."
+                  : "Working locally on this device. Connect to enable Neon cloud synchronization."}
               </div>
-              <Toggle
-                label="Enable cloud synchronization"
-                description="Manage background sync queue and schedule preferences."
-                checked={settings.syncEnabled}
-                onChange={(v) => setting("syncEnabled", v)}
-              />
-              <Select
-                label="Sync mode"
-                options={["Automatic", "Manual"]}
-                value={settings.mode}
-                disabled={!settings.syncEnabled}
-                onChange={(e) => setting("mode", e.target.value)}
-              />
-              <Toggle
-                label="Sync repeatedly on a schedule"
-                checked={settings.scheduled}
-                onChange={(v) => setting("scheduled", v)}
-                disabled={!settings.syncEnabled || settings.mode === "Manual"}
-              />
-              <Field
-                label="Scheduled interval (minutes)"
-                hint="How often background sync checks for new workspace changes."
-              >
-                <select
-                  disabled={
-                    !settings.syncEnabled ||
-                    settings.mode === "Manual" ||
-                    !settings.scheduled
-                  }
-                  value={
-                    [5, 10, 15, 30, 60].includes(settings.interval)
-                      ? settings.interval
-                      : "custom"
-                  }
-                  onChange={(e) =>
-                    setting(
-                      "interval",
-                      e.target.value === "custom" ? 20 : Number(e.target.value),
-                    )
-                  }
-                >
-                  {[5, 10, 15, 30, 60].map((n) => (
-                    <option key={n} value={n}>
-                      Every {n} minutes
-                    </option>
-                  ))}
-                  <option value="custom">Custom interval</option>
-                </select>
-              </Field>
-              {![5, 10, 15, 30, 60].includes(settings.interval) && (
-                <Field
-                  label="Custom minutes"
-                  type="number"
-                  min="1"
-                  max="1440"
-                  value={settings.interval}
-                  onChange={(e) => {
-                    const value = Number(e.target.value);
-                    if (value >= 1 && value <= 1440) setting("interval", value);
-                  }}
+              <div className="pw-settings-group">
+                <Toggle
+                  label="Enable cloud synchronization"
+                  description="Manage background sync queue and schedule preferences."
+                  checked={Boolean(settings.syncEnabled)}
+                  onChange={(v) => setting("syncEnabled", v)}
                 />
-              )}
-              <Toggle
-                label="Sync after each action"
-                description="Saved changes only; navigation and typing are excluded."
-                checked={settings.afterAction}
-                onChange={(v) => setting("afterAction", v)}
-                disabled={!settings.syncEnabled || settings.mode === "Manual"}
-              />
-              <Toggle
-                label="Sync on reconnection"
-                checked={settings.reconnect}
-                onChange={(v) => setting("reconnect", v)}
-                disabled={!settings.syncEnabled || settings.mode === "Manual"}
-              />
-              <Toggle
-                label="Work offline"
-                description="Keep local editing and offline videos available; queue Neon changes until you reconnect."
-                checked={settings.offline}
-                onChange={handleToggleOffline}
-              />
-              <div className="pw-setting-row">
-                <div>
-                  <strong>Sync status</strong>
-                  <p>
-                    {!networkOnline
-                      ? "No internet detected · "
-                      : ""}
-                    {pendingSyncCount} pending local{" "}
-                    {pendingSyncCount === 1 ? "change" : "changes"}
-                    {lastSyncedAt
-                      ? ` · Last synced ${new Date(lastSyncedAt).toLocaleTimeString()}`
-                      : ""}
-                  </p>
-                </div>
-                <Badge tone={syncState === "synced" && networkOnline && !settings.offline ? "teal" : ""}>
-                  {settings.offline || !networkOnline
-                    ? "Offline"
-                    : syncState === "syncing"
-                      ? "Syncing…"
-                      : !serverConnected
-                        ? "Saved on device"
-                        : pendingSyncCount > 0
-                          ? "Sync pending"
-                          : settings.mode === "Manual"
-                            ? "Manual sync"
-                            : "Saved to Neon"}
-                </Badge>
+                <Select
+                  label="Sync mode"
+                  options={["Automatic", "Manual"]}
+                  value={settings.mode || "Automatic"}
+                  disabled={!settings.syncEnabled}
+                  onChange={(e) => setting("mode", e.target.value)}
+                />
+                <Toggle
+                  label="Sync repeatedly on a schedule"
+                  checked={Boolean(settings.scheduled)}
+                  onChange={(v) => setting("scheduled", v)}
+                  disabled={!settings.syncEnabled || settings.mode === "Manual"}
+                />
+                <Field
+                  label="Scheduled interval (minutes)"
+                  hint="How often background sync checks for new workspace changes."
+                >
+                  <select
+                    disabled={
+                      !settings.syncEnabled ||
+                      settings.mode === "Manual" ||
+                      !settings.scheduled
+                    }
+                    value={
+                      [5, 10, 15, 30, 60].includes(settings.interval)
+                        ? settings.interval
+                        : "custom"
+                    }
+                    onChange={(e) =>
+                      setting(
+                        "interval",
+                        e.target.value === "custom"
+                          ? 20
+                          : Number(e.target.value),
+                      )
+                    }
+                  >
+                    {[5, 10, 15, 30, 60].map((n) => (
+                      <option key={n} value={n}>
+                        Every {n} minutes
+                      </option>
+                    ))}
+                    <option value="custom">Custom interval</option>
+                  </select>
+                </Field>
+                {![5, 10, 15, 30, 60].includes(settings.interval) && (
+                  <Field
+                    label="Custom minutes"
+                    type="number"
+                    min="1"
+                    max="1440"
+                    value={settings.interval || 10}
+                    onChange={(e) => {
+                      const value = Number(e.target.value);
+                      if (value >= 1 && value <= 1440) setting("interval", value);
+                    }}
+                  />
+                )}
+                <Toggle
+                  label="Sync after each action"
+                  description="Saved changes only; navigation and typing are excluded."
+                  checked={Boolean(settings.afterAction)}
+                  onChange={(v) => setting("afterAction", v)}
+                  disabled={!settings.syncEnabled || settings.mode === "Manual"}
+                />
+                <Toggle
+                  label="Sync on reconnection"
+                  checked={Boolean(settings.reconnect)}
+                  onChange={(v) => setting("reconnect", v)}
+                  disabled={!settings.syncEnabled || settings.mode === "Manual"}
+                />
+                <Toggle
+                  label="Work offline"
+                  description="Keep local editing and offline videos available; queue Neon changes until you reconnect."
+                  checked={Boolean(settings.offline)}
+                  onChange={handleToggleOffline}
+                />
               </div>
-              <div className="pw-row-wrap">
-                <Button
-                  kind="primary"
-                  disabled={!settings.syncEnabled || settings.offline || !networkOnline || sync}
-                  onClick={syncNow}
-                >
-                  {sync ? "Syncing…" : "Sync now"}
-                </Button>
-                <Button
-                  disabled={settings.offline || !networkOnline || sync}
-                  onClick={pullFromNeon}
-                >
-                  Pull latest from Neon
-                </Button>
-                <Button onClick={() => setReset(true)}>
-                  Reset sync defaults
-                </Button>
+
+              <div className="pw-settings-group">
+                <div className="pw-setting-row">
+                  <div>
+                    <strong>Sync status</strong>
+                    <p className="pw-tabular">
+                      {!networkOnline ? "No internet detected · " : ""}
+                      {pendingSyncCount || 0} pending local{" "}
+                      {pendingSyncCount === 1 ? "change" : "changes"}
+                      {lastSyncedAt
+                        ? ` · Last synced ${new Date(lastSyncedAt).toLocaleTimeString()}`
+                        : ""}
+                    </p>
+                  </div>
+                  <Badge
+                    tone={
+                      syncState === "synced" &&
+                      networkOnline &&
+                      !settings.offline
+                        ? "teal"
+                        : ""
+                    }
+                  >
+                    {settings.offline || !networkOnline
+                      ? "Offline"
+                      : syncState === "syncing"
+                        ? "Syncing…"
+                        : !serverConnected
+                          ? "Saved on device"
+                          : pendingSyncCount > 0
+                            ? "Sync pending"
+                            : settings.mode === "Manual"
+                              ? "Manual sync"
+                              : "Saved to Neon"}
+                  </Badge>
+                </div>
+                <div className="pw-row-wrap">
+                  <Button
+                    kind="primary"
+                    disabled={
+                      !settings.syncEnabled ||
+                      settings.offline ||
+                      !networkOnline ||
+                      sync
+                    }
+                    onClick={syncNow}
+                  >
+                    {sync ? "Syncing…" : "Sync now"}
+                  </Button>
+                  <Button
+                    disabled={settings.offline || !networkOnline || sync}
+                    onClick={pullFromNeon}
+                  >
+                    Pull latest from Neon
+                  </Button>
+                  <Button onClick={() => setReset(true)}>
+                    Reset sync defaults
+                  </Button>
+                </div>
               </div>
             </>
           ) : section === "Connected Apps" ? (
             <>
-              <p>
+              <p className="pw-muted" style={{ margin: 0 }}>
                 Manage your connected workspace integrations and mailboxes.
               </p>
               {new URLSearchParams(location.search).has("oauth_error") && (
@@ -799,7 +987,7 @@ export function Settings({ onLock, onReplay }) {
                   </p>
                 </div>
                 <div className="pw-row-wrap">
-                  {providers.googleOAuthConfigured && (
+                  {providers?.googleOAuthConfigured && (
                     <Button
                       kind="primary"
                       icon={Plus}
@@ -808,7 +996,9 @@ export function Settings({ onLock, onReplay }) {
                         try {
                           const res = await api.connectIntegration("drive");
                           if (!res?.data?.authUrl) {
-                            throw new Error("Google sign-in could not start. Try again.");
+                            throw new Error(
+                              "Google sign-in could not start. Try again.",
+                            );
                           }
                           window.location.href = res.data.authUrl;
                         } catch (err) {
@@ -816,10 +1006,13 @@ export function Settings({ onLock, onReplay }) {
                         }
                       }}
                     >
-                      {data.driveAccounts?.length ? "Add Google account" : "Connect Google account"}
+                      {data.driveAccounts?.length
+                        ? "Add Google account"
+                        : "Connect Google account"}
                     </Button>
                   )}
-                  {(data.driveAccounts?.length > 0 || providers.googleOAuthConfigured) && (
+                  {(data.driveAccounts?.length > 0 ||
+                    providers?.googleOAuthConfigured) && (
                     <Button onClick={() => navigate("/workspace/google-drive")}>
                       Open Drive
                     </Button>
@@ -834,7 +1027,10 @@ export function Settings({ onLock, onReplay }) {
                       ? acc.email.split("@")[0]
                       : `Google Account ${idx + 1}`;
                 return (
-                  <div className="pw-connected-app" key={acc.key || acc.email || idx}>
+                  <div
+                    className="pw-connected-app"
+                    key={acc.key || acc.email || idx}
+                  >
                     <div>
                       <h3>{displayName}</h3>
                       <p>{acc.email || "Connected Google account"}</p>
@@ -846,9 +1042,9 @@ export function Settings({ onLock, onReplay }) {
                         try {
                           await api.disconnectIntegration(acc.key);
                           setData((current) => {
-                            const driveAccounts = (current.driveAccounts || []).filter(
-                              (a) => a.key !== acc.key,
-                            );
+                            const driveAccounts = (
+                              current.driveAccounts || []
+                            ).filter((a) => a.key !== acc.key);
                             return {
                               ...current,
                               driveAccounts,
@@ -874,20 +1070,20 @@ export function Settings({ onLock, onReplay }) {
                 <div>
                   <h3>Notion</h3>
                   <p>Import selected pages as local copies</p>
-                  <Badge tone={data.connections.notion ? "teal" : ""}>
-                    {data.connections.notion
+                  <Badge tone={connections.notion ? "teal" : ""}>
+                    {connections.notion
                       ? "Connected"
-                      : providers.notionOAuthConfigured
+                      : providers?.notionOAuthConfigured
                         ? "Not connected"
                         : "Unavailable"}
                   </Badge>
                 </div>
-                {(data.connections.notion || providers.notionOAuthConfigured) && (
+                {(connections.notion || providers?.notionOAuthConfigured) && (
                   <Button
                     disabled={!serverConnected || settings.offline}
                     onClick={async () => {
                       try {
-                        if (data.connections.notion) {
+                        if (connections.notion) {
                           await api.disconnectIntegration("notion");
                           commit("Connection removed", (d) => ({
                             ...d,
@@ -901,10 +1097,10 @@ export function Settings({ onLock, onReplay }) {
                       }
                     }}
                   >
-                    {data.connections.notion ? "Disconnect" : "Connect"}
+                    {connections.notion ? "Disconnect" : "Connect"}
                   </Button>
                 )}
-                {data.connections.notion && (
+                {connections.notion && (
                   <Button
                     onClick={() => {
                       const f = {
@@ -930,234 +1126,233 @@ export function Settings({ onLock, onReplay }) {
                 )}
               </div>
             </>
-          ) : section === "Notifications & Vibration" ? (
+          ) : section === "Notifications" ? (
             <>
-              <p>
-                Choose which notifications, database sync updates, and companion
-                alerts you want to mute.
-              </p>
-              <h3>Mute notification types</h3>
-              {[
-                {
-                  key: "neonSync",
-                  label: "Mute Neon database & save updates",
-                  description:
-                    "Hides “Saved to Neon database” and routine activity entries from your notifications bell.",
-                },
-                {
-                  key: "toasts",
-                  label: "Mute bottom toast pop-ups",
-                  description:
-                    "Stops floating confirmation banners at the bottom of the screen after edits.",
-                },
-                {
-                  key: "celebrations",
-                  label: "Mute celebration overlays",
-                  description:
-                    "Stops Max & Badi from popping up celebration cards when you finish tasks, meals, or workouts.",
-                },
-                {
-                  key: "urgentReminders",
-                  label: "Mute urgent & overdue task reminders",
-                  description:
-                    "Mutes Max’s overdue and high-priority task check-in overlays.",
-                },
-                {
-                  key: "bmiReminders",
-                  label: "Mute monthly BMI check-in reminders",
-                  description:
-                    "Mutes Badi’s monthly height & weight reminder overlay.",
-                },
-                {
-                  key: "trainingReminders",
-                  label: "Mute training day workout nudges",
-                  description:
-                    "Mutes Badi’s workout reminder on scheduled training days.",
-                },
-                {
-                  key: "systemAlerts",
-                  label: "Mute system & unread digest alerts",
-                  description:
-                    "Hides system notifications and “New updates” digest overlays.",
-                },
-              ].map((item) => (
-                <Toggle
-                  key={item.key}
-                  label={item.label}
-                  description={item.description}
-                  checked={Boolean(settings.mutedNotifications?.[item.key])}
-                  onChange={(v) =>
-                    setting("mutedNotifications", {
-                      ...(settings.mutedNotifications || {}),
-                      [item.key]: v,
-                    })
-                  }
-                />
-              ))}
-              <div className="pw-setting-row">
-                <div>
-                  <strong>Clear notification history</strong>
-                  <p>
-                    Remove all existing activity and Neon sync notices from your
-                    notifications list.
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  onClick={() => {
-                    setData((d) => ({ ...d, activity: [] }));
-                    notify("Notification history cleared");
-                  }}
-                >
-                  Clear all ({(data.activity || []).length})
-                </Button>
-              </div>
-              <Select
-                label="Notification permission"
-                options={[
-                  "Not requested",
-                  "Pre-permission explanation",
-                  "Allowed",
-                  "Denied",
-                ]}
-                value={settings.permission}
-                onChange={(e) => setting("permission", e.target.value)}
-              />
-              {settings.permission.includes("Denied") && (
-                <div className="pw-notice">
-                  Browser notifications are disabled. In-app activity and
-                  reminder views remain available.
-                </div>
-              )}
-              <Select
-                label="Important task threshold"
-                options={["High and Urgent", "Urgent only", "All priorities"]}
-                value={settings.threshold || "High and Urgent"}
-                onChange={(e) => setting("threshold", e.target.value)}
-              />
-              <Toggle
-                label="Gentle vibration"
-                checked={settings.vibration}
-                onChange={(v) => setting("vibration", v)}
-              />
-              <Field
-                label="Quiet hours"
-                value={settings.quietHours}
-                onChange={(e) => setting("quietHours", e.target.value)}
-              />
-            </>
-          ) : section === "Companions & AI" ? (
-            <>
-              <div className="pw-companion-settings">
-                {["max", "badi"].map((dog) => (
-                  <div key={dog}>
-                    <Mascot
-                      path={`${dog}/views/${dog}_view_front_01.png`}
-                      alt={`Original ${dog}`}
-                    />
-                    <h3>{dog === "max" ? "Max" : "Badi"}</h3>
-                    <p>
-                      {dog === "max"
-                        ? "Plans, goals, documents and ideas."
-                        : "Movement and everyday wellbeing."}
-                    </p>
-                    <Button onClick={() => setAssistant(dog)}>
-                      Ask {dog === "max" ? "Max" : "Badi"}
-                    </Button>
-                  </div>
+              <div className="pw-settings-group">
+                {[
+                  {
+                    key: "neonSync",
+                    label: "Mute Neon database & save updates",
+                    description:
+                      "Hides routine save and sync entries from the notifications popover.",
+                  },
+                  {
+                    key: "toasts",
+                    label: "Mute bottom toast pop-ups",
+                    description:
+                      "Stops floating confirmation banners at the bottom of the screen after edits.",
+                  },
+                  {
+                    key: "celebrations",
+                    label: "Mute completion banners",
+                    description:
+                      "Stops top-right summary banners when you finish tasks, meals, or workouts.",
+                  },
+                  {
+                    key: "urgentReminders",
+                    label: "Mute urgent & overdue task reminders",
+                    description:
+                      "Mutes overdue and high-priority task reminder banners.",
+                  },
+                  {
+                    key: "bmiReminders",
+                    label: "Mute monthly BMI check-in reminders",
+                    description:
+                      "Mutes monthly height & weight measurement reminders.",
+                  },
+                  {
+                    key: "trainingReminders",
+                    label: "Mute training day workout nudges",
+                    description:
+                      "Mutes workout reminders on scheduled training days.",
+                  },
+                  {
+                    key: "systemAlerts",
+                    label: "Mute system & unread digest alerts",
+                    description:
+                      "Hides system notifications and unread digest banners.",
+                  },
+                ].map((item) => (
+                  <Toggle
+                    key={item.key}
+                    label={item.label}
+                    description={item.description}
+                    checked={Boolean(settings.mutedNotifications?.[item.key])}
+                    onChange={(v) =>
+                      setting("mutedNotifications", {
+                        ...(settings.mutedNotifications || {}),
+                        [item.key]: v,
+                      })
+                    }
+                  />
                 ))}
               </div>
-              <div className="pw-setting-row">
-                <div>
-                  <strong>Active AI Engine (Max & Badi)</strong>
-                  <p>
-                    {providers.aiManagedByHost
-                      ? "Set the default engine in Vercel. You can switch between configured engines in the helper."
-                      : providers.aiMode === "kosmos" && providers.kosmosConfigured
-                      ? `Kosmos (Local AI) active · ${providers.kosmosModel || "kosmos"} at ${providers.kosmosBaseUrl || "http://localhost:11434"}`
-                      : providers.cloudAiConfigured
-                        ? `Cloud AI active · ${(providers.aiCloudProvider || providers.aiProvider || "gemini").toUpperCase()} (${providers.aiCloudModel || providers.aiModel || "gemini-3.5-flash"})`
-                        : "Select Cloud AI or your local Kosmos AI to power both Max and Badi"}
-                  </p>
+
+              <div className="pw-settings-group">
+                <div className="pw-setting-row">
+                  <div>
+                    <strong>Clear notification history</strong>
+                    <p>
+                      Remove all existing activity and sync notices from your
+                      notifications list.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      setData((d) => ({ ...d, activity: [] }));
+                      notify("Notification history cleared");
+                    }}
+                  >
+                    Clear all ({(data.activity || []).length})
+                  </Button>
                 </div>
-                {!providers.aiManagedByHost && <div className="pw-row-wrap">
-                  <Button
-                    kind={providers.aiMode !== "kosmos" ? "primary" : ""}
-                    disabled={!providers.cloudAiConfigured}
-                    onClick={() => changeAiMode("cloud")}
-                  >
-                    Use Cloud AI
-                  </Button>
-                  <Button
-                    kind={providers.aiMode === "kosmos" ? "primary" : ""}
-                    disabled={!providers.kosmosConfigured}
-                    onClick={() => changeAiMode("kosmos")}
-                  >
-                    Use Kosmos (Local AI)
-                  </Button>
-                </div>}
+                <Select
+                  label="Notification permission"
+                  options={[
+                    "Not requested",
+                    "Pre-permission explanation",
+                    "Allowed",
+                    "Denied",
+                  ]}
+                  value={settings.permission || "Not requested"}
+                  onChange={(e) => setting("permission", e.target.value)}
+                />
+                {String(settings.permission || "").includes("Denied") && (
+                  <div className="pw-notice">
+                    Browser notifications are disabled. In-app activity and
+                    reminder views remain available.
+                  </div>
+                )}
+                <Select
+                  label="Important task threshold"
+                  options={["High and Urgent", "Urgent only", "All priorities"]}
+                  value={settings.threshold || "High and Urgent"}
+                  onChange={(e) => setting("threshold", e.target.value)}
+                />
+                <Toggle
+                  label="Gentle vibration"
+                  checked={Boolean(settings.vibration)}
+                  onChange={(v) => setting("vibration", v)}
+                />
+                <Field
+                  label="Quiet hours"
+                  value={settings.quietHours || ""}
+                  onChange={(e) => setting("quietHours", e.target.value)}
+                />
               </div>
-              <div className="pw-setting-row">
-                <div>
-                  <strong>AI API Connectors (Automatic Failover)</strong>
-                  <p>
-                    {providers.aiConnectorsCount > 0
-                      ? `${providers.aiConnectorsCount} active ${providers.aiConnectorsCount === 1 ? "connector" : "connectors"} · Calls #1 first and redirects to the next until success`
-                      : "No AI connectors added yet. Add Gemini, Kosmos, or any compatible API."}
-                  </p>
+            </>
+          ) : section === "AI Assistant" ? (
+            <>
+              <div className="pw-ai-summary-card">
+                <div className="pw-ai-summary-left">
+                  <span className="pw-ai-summary-icon" aria-hidden="true">
+                    <Sparkles size={18} />
+                  </span>
+                  <div>
+                    <h3>Folio AI</h3>
+                    <p>
+                      Assists across Plan, Goals, Library, Lifestyle, Inbox,
+                      and active documents.
+                    </p>
+                  </div>
                 </div>
-                <Button
-                  onClick={async () => {
-                    setAiModal(true);
-                    setAiConnectorsLoading(true);
-                    try {
-                      const res = await api.getAiConnectors();
-                      setAiConnectors(res?.data?.connectors || []);
-                      if (res?.data?.providers) setProviders(res.data.providers);
-                    } catch (err) {
-                      notify(err.message);
-                    } finally {
-                      setAiConnectorsLoading(false);
-                    }
-                  }}
-                >
-                  Manage AI Connectors
+                <Button kind="primary" onClick={() => setAssistant("max")}>
+                  Open Folio AI (⌘J)
                 </Button>
               </div>
-              <Toggle
-                label="Follow companion automatically"
-                description="Automatically navigate to the page Max or Badi is working on (on by default)."
-                checked={followCompanion}
-                onChange={(v) => {
-                  setFollowCompanion(v);
-                  notify(
-                    v
-                      ? "Follow companion enabled"
-                      : "Follow companion paused",
-                  );
-                }}
-              />
-              <Toggle
-                label="Quiet mode"
-                checked={data.profile.quiet}
-                onChange={(v) => profile("quiet", v)}
-              />
-              <div className="pw-notice">
-                {providers.cloudAiConfigured || providers.kosmosConfigured
-                  ? "AI is configured. Review and confirm each proposed workspace change before saving."
-                  : "The built-in helper is available until this server has a configured AI provider."}
-              </div>
-              <Field label="Companion display name">
-                <input
-                  defaultValue={data.profile.companionName || "Max & Badi"}
-                  onBlur={(e) => profile("companionName", e.target.value)}
-                  maxLength={40}
+
+              <div className="pw-settings-group">
+                <div className="pw-setting-row">
+                  <div>
+                    <strong>Active AI Engine</strong>
+                    <p>
+                      {providers?.aiManagedByHost
+                        ? "Default engine managed by host. Switch between configured connectors in the AI Inspector."
+                        : providers?.aiMode === "kosmos" &&
+                            providers?.kosmosConfigured
+                          ? `Kosmos (Local AI) active · ${providers.kosmosModel || "kosmos"} at ${providers.kosmosBaseUrl || "http://localhost:11434"}`
+                          : providers?.cloudAiConfigured
+                            ? `Cloud AI active · ${(providers.aiCloudProvider || providers.aiProvider || "gemini").toUpperCase()} (${providers.aiCloudModel || providers.aiModel || "gemini-2.5-flash"})`
+                            : "Select Cloud AI or local Kosmos AI to power Folio AI"}
+                    </p>
+                  </div>
+                  {!providers?.aiManagedByHost && (
+                    <div className="pw-row-wrap">
+                      <Button
+                        kind={providers?.aiMode !== "kosmos" ? "primary" : ""}
+                        disabled={!providers?.cloudAiConfigured}
+                        onClick={() => changeAiMode("cloud")}
+                      >
+                        Cloud AI
+                      </Button>
+                      <Button
+                        kind={providers?.aiMode === "kosmos" ? "primary" : ""}
+                        disabled={!providers?.kosmosConfigured}
+                        onClick={() => changeAiMode("kosmos")}
+                      >
+                        Kosmos (Local)
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="pw-setting-row">
+                  <div>
+                    <strong>AI API Connectors (Automatic Failover)</strong>
+                    <p>
+                      {providers?.aiConnectorsCount > 0
+                        ? `${providers.aiConnectorsCount} active ${providers.aiConnectorsCount === 1 ? "connector" : "connectors"} · Calls #1 first and fails over automatically`
+                        : "No AI connectors added yet. Add Gemini, Kosmos, or any compatible API."}
+                    </p>
+                  </div>
+                  <Button
+                    onClick={async () => {
+                      setAiModal(true);
+                      setAiConnectorsLoading(true);
+                      try {
+                        const res = await api.getAiConnectors();
+                        setAiConnectors(res?.data?.connectors || []);
+                        if (res?.data?.providers)
+                          setProviders(res.data.providers);
+                      } catch (err) {
+                        notify(err.message);
+                      } finally {
+                        setAiConnectorsLoading(false);
+                      }
+                    }}
+                  >
+                    Manage Connectors
+                  </Button>
+                </div>
+
+                <Toggle
+                  label="Auto-follow AI actions"
+                  description="Automatically navigate to the page Folio AI is updating."
+                  checked={Boolean(followCompanion)}
+                  onChange={(v) => {
+                    setFollowCompanion(v);
+                    notify(
+                      v ? "Auto-follow enabled" : "Auto-follow paused",
+                    );
+                  }}
                 />
-              </Field>
+                <Toggle
+                  label="Quiet mode"
+                  description="Suppress proactive reminder banners."
+                  checked={Boolean(userProfile.quiet)}
+                  onChange={(v) => profile("quiet", v)}
+                />
+              </div>
+
+              <div className="pw-notice">
+                {providers?.cloudAiConfigured || providers?.kosmosConfigured
+                  ? "AI is configured. Every proposed workspace change requires your confirmation before saving."
+                  : "Built-in local helper mode is active until an AI connector or provider is configured."}
+              </div>
             </>
           ) : section === "Lifestyle Preferences" ? (
-            <>
-              <p>Your personal rhythm, without pressure.</p>
+            <div className="pw-settings-group">
               <Select
                 label="Nutrition display units"
                 options={["kcal", "kJ"]}
@@ -1175,147 +1370,163 @@ export function Settings({ onLock, onReplay }) {
                 type="number"
                 min="1"
                 max="28"
-                value={settings.measurementDay}
+                value={settings.measurementDay || 19}
                 onChange={(e) => {
                   const n = Number(e.target.value);
                   if (n >= 1 && n <= 28) setting("measurementDay", n);
                 }}
               />
-              <p>
+              <p className="pw-muted" style={{ margin: 0, fontSize: 12.5 }}>
                 Streaks follow planned training dates. Rest days preserve the
                 current streak.
               </p>
-              <Button onClick={() => navigate("/lifestyle/streaks")}>
-                Review training schedule
-              </Button>
-            </>
+              <div>
+                <Button onClick={() => navigate("/lifestyle/streaks")}>
+                  Review training schedule
+                </Button>
+              </div>
+            </div>
           ) : section === "Security" ? (
             <>
               <div className="pw-notice">
                 Protect your active workspace session with a server-verified
                 six-digit PIN and automatic lock timer.
               </div>
-              <div className="pw-setting-row">
-                <div>
-                  <strong>App PIN</strong>
-                  <p>
-                    Six-digit lock code stored in Neon Postgres. Verify your
-                    registered Gmail to receive a PIN reset link.
-                  </p>
-                </div>
-                <div className="pw-row-wrap">
-                  <Button onClick={() => onLock("recovery")}>
+              <div className="pw-settings-group">
+                <div className="pw-setting-row">
+                  <div>
+                    <strong>App PIN</strong>
+                    <p>
+                      Six-digit lock code stored in Neon Postgres. Verify your
+                      registered Gmail to receive a PIN reset link.
+                    </p>
+                  </div>
+                  <Button onClick={() => onLock?.("recovery")}>
                     Reset PIN
                   </Button>
                 </div>
+                <Select
+                  label="Auto-lock timer"
+                  options={[
+                    "Off",
+                    "After 1 minute",
+                    "After 5 minutes",
+                    "After 15 minutes",
+                  ]}
+                  value={settings.autoLock || "Off"}
+                  onChange={(e) => setting("autoLock", e.target.value)}
+                />
+                <div className="pw-row-wrap">
+                  <Button
+                    icon={LockKeyhole}
+                    onClick={async () => {
+                      await api.lockPin().catch(() => {});
+                      onLock?.("pin-unlock");
+                    }}
+                  >
+                    Lock session
+                  </Button>
+                </div>
               </div>
-              <Select
-                label="Auto-lock timer"
-                options={[
-                  "Off",
-                  "After 1 minute",
-                  "After 5 minutes",
-                  "After 15 minutes",
-                ]}
-                value={settings.autoLock || "Off"}
-                onChange={(e) => setting("autoLock", e.target.value)}
-              />
-              <Button
-                icon={LockKeyhole}
-                onClick={async () => {
-                  await api.lockPin().catch(() => {});
-                  onLock("pin-unlock");
-                }}
-              >
-                Lock session
-              </Button>
-              <Button onClick={onReplay}>Replay splash & welcome</Button>
             </>
           ) : (
             <>
-              <p>Manage your workspace records and exports.</p>
-              <div className="pw-setting-row">
-                <div>
-                  <strong>Workspace records</strong>
-                  <p>
-                    {data.tasks.length} tasks · {data.goals.length} goals ·{" "}
-                    {data.files.length} documents
-                  </p>
+              <div className="pw-settings-group">
+                <div className="pw-setting-row">
+                  <div>
+                    <strong>Workspace records</strong>
+                    <p className="pw-tabular">
+                      {(data.tasks || []).length} tasks ·{" "}
+                      {(data.goals || []).length} goals ·{" "}
+                      {(data.files || []).length} documents
+                    </p>
+                  </div>
+                  <Button
+                    icon={Download}
+                    onClick={() =>
+                      download(
+                        "personal-workspace-data.json",
+                        JSON.stringify(
+                          {
+                            ...data,
+                            files: (data.files || [])
+                              .filter((f) => !f.temporary)
+                              .map((f) => ({ ...f, url: undefined })),
+                            meals: (data.meals || []).map((m) => ({
+                              ...m,
+                              photo: undefined,
+                            })),
+                          },
+                          null,
+                          2,
+                        ),
+                        "application/json",
+                      )
+                    }
+                  >
+                    Export JSON
+                  </Button>
                 </div>
-                <Button
-                  icon={Download}
-                  onClick={() =>
-                    download(
-                      "personal-workspace-data.json",
-                      JSON.stringify(
-                        {
-                          ...data,
-                          files: data.files
-                            .filter((f) => !f.temporary)
-                            .map((f) => ({ ...f, url: undefined })),
-                          meals: data.meals.map((m) => ({
-                            ...m,
-                            photo: undefined,
-                          })),
-                        },
-                        null,
-                        2,
-                      ),
-                      "application/json",
-                    )
-                  }
-                >
-                  Export workspace data
-                </Button>
-              </div>
-              <div className="pw-setting-row">
-                <div>
-                  <strong>Offline saved movies (this device)</strong>
-                  <p>
-                    {opfsVideos.length
-                      ? `${opfsVideos.length} ${opfsVideos.length === 1 ? "movie" : "movies"} saved locally · ${formatFileSize(opfsVideos.reduce((s, v) => s + Number(v.size || 0), 0))} on device · 0 KB in Neon`
-                      : "No movies downloaded for offline playback on this device yet."}
-                  </p>
+
+                <div className="pw-setting-row">
+                  <div>
+                    <strong>Offline saved videos (this device)</strong>
+                    <p className="pw-tabular">
+                      {opfsVideos.length
+                        ? `${opfsVideos.length} ${opfsVideos.length === 1 ? "video" : "videos"} saved locally · ${formatFileSize(opfsVideos.reduce((s, v) => s + Number(v.size || 0), 0))} on device · 0 KB in Neon`
+                        : "No videos downloaded for offline playback on this device yet."}
+                    </p>
+                  </div>
+                  <Button
+                    onClick={() =>
+                      setOpfsVideos(Object.values(listOpfsVideos()))
+                    }
+                  >
+                    Refresh
+                  </Button>
                 </div>
-                <Button
-                  onClick={() => setOpfsVideos(Object.values(listOpfsVideos()))}
-                >
-                  Refresh
-                </Button>
-              </div>
-              {opfsVideos.length > 0 && (
-                <div className="pw-offline-movie-list">
-                  {opfsVideos.map((v) => (
-                    <div key={v.id} className="pw-setting-row">
-                      <div>
-                        <strong>{v.name || "Saved movie"}</strong>
-                        <p>
-                          {formatFileSize(v.size)} · Saved offline on this device
-                        </p>
+
+                {opfsVideos.length > 0 && (
+                  <div className="pw-offline-movie-list">
+                    {opfsVideos.map((v) => (
+                      <div key={v.id} className="pw-setting-row">
+                        <div>
+                          <strong>{v.name || "Saved video"}</strong>
+                          <p>
+                            {formatFileSize(v.size)} · Saved offline on this
+                            device
+                          </p>
+                        </div>
+                        <Button
+                          onClick={async () => {
+                            await removeOpfsVideo(v.id);
+                            setOpfsVideos(Object.values(listOpfsVideos()));
+                            notify(
+                              "Removed offline copy from this device (cloud copy kept).",
+                            );
+                          }}
+                        >
+                          Remove local copy
+                        </Button>
                       </div>
-                      <Button
-                        onClick={async () => {
-                          await removeOpfsVideo(v.id);
-                          setOpfsVideos(Object.values(listOpfsVideos()));
-                          notify("Removed offline copy from this device (cloud copy kept).");
-                        }}
-                      >
-                        Remove local copy
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <Button onClick={() => navigate("/workspace/trash")}>
-                Manage document trash
-              </Button>
-              <Button kind="danger" onClick={() => setClear(true)}>
-                Reset workspace data
-              </Button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="pw-row-wrap">
+                <Button onClick={() => navigate("/workspace/trash")}>
+                  Manage document trash
+                </Button>
+                <Button kind="danger" onClick={() => setClear(true)}>
+                  Reset workspace data
+                </Button>
+              </div>
             </>
           )}
         </section>
       </div>
+
       {reset && (
         <Confirm
           title="Restore sync defaults?"
@@ -1337,6 +1548,7 @@ export function Settings({ onLock, onReplay }) {
           }
         />
       )}
+
       {clear && (
         <Confirm
           title="Reset workspace data?"
@@ -1359,6 +1571,7 @@ export function Settings({ onLock, onReplay }) {
           }}
         />
       )}
+
       {connect && (
         <Modal title="Connect integration" onClose={() => setConnect(null)}>
           <div className="pw-notice">
@@ -1402,6 +1615,7 @@ export function Settings({ onLock, onReplay }) {
           </div>
         </Modal>
       )}
+
       {aiModal && (
         <Modal
           title="AI API Connectors (Automatic Failover)"
@@ -1411,10 +1625,10 @@ export function Settings({ onLock, onReplay }) {
           <div className="pw-form">
             <p className="pw-muted">
               Add as many AI APIs as you want (Gemini, Kosmos, Groq, OpenRouter,
-              OpenAI, Anthropic, or custom). When Max or Badi calls AI, it tries
-              connector #1 first and automatically redirects to the next enabled
-              connector until one succeeds. Keys are stored encrypted in your
-              workspace database (no .env required).
+              OpenAI, Anthropic, or custom). When the AI Assistant runs, it
+              tries connector #1 first and automatically fails over to the next
+              enabled connector until one succeeds. Keys are stored encrypted in
+              your workspace database.
             </p>
 
             {aiConnectorsLoading ? (
@@ -1432,7 +1646,7 @@ export function Settings({ onLock, onReplay }) {
                     className="pw-setting-row"
                     style={{
                       border: "1px solid var(--border)",
-                      borderRadius: 12,
+                      borderRadius: 10,
                       padding: "10px 12px",
                     }}
                   >
@@ -1449,6 +1663,7 @@ export function Settings({ onLock, onReplay }) {
                     <div className="pw-row-wrap" style={{ gap: 6 }}>
                       <Button
                         type="button"
+                        size="sm"
                         kind={conn.enabled ? "selected" : ""}
                         onClick={() =>
                           setAiConnectors((prev) =>
@@ -1462,11 +1677,15 @@ export function Settings({ onLock, onReplay }) {
                       </Button>
                       <Button
                         type="button"
+                        size="sm"
                         disabled={idx === 0}
                         onClick={() =>
                           setAiConnectors((prev) => {
                             const next = [...prev];
-                            [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                            [next[idx - 1], next[idx]] = [
+                              next[idx],
+                              next[idx - 1],
+                            ];
                             return next;
                           })
                         }
@@ -1475,11 +1694,15 @@ export function Settings({ onLock, onReplay }) {
                       </Button>
                       <Button
                         type="button"
+                        size="sm"
                         disabled={idx === aiConnectors.length - 1}
                         onClick={() =>
                           setAiConnectors((prev) => {
                             const next = [...prev];
-                            [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                            [next[idx + 1], next[idx]] = [
+                              next[idx],
+                              next[idx + 1],
+                            ];
                             return next;
                           })
                         }
@@ -1488,6 +1711,7 @@ export function Settings({ onLock, onReplay }) {
                       </Button>
                       <Button
                         type="button"
+                        size="sm"
                         kind="danger"
                         onClick={() =>
                           setAiConnectors((prev) =>
@@ -1503,7 +1727,13 @@ export function Settings({ onLock, onReplay }) {
               </div>
             )}
 
-            <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "12px 0" }} />
+            <hr
+              style={{
+                border: "none",
+                borderTop: "1px solid var(--border)",
+                margin: "12px 0",
+              }}
+            />
             <strong style={{ display: "block", marginBottom: 8 }}>
               Add a new AI connector
             </strong>
@@ -1692,7 +1922,7 @@ export function PrivateVault({ onClose }) {
   async function handleUnlock(e) {
     e.preventDefault();
     setError("");
-    if (data.settings.offline || !serverConnected) {
+    if (data.settings?.offline || !serverConnected) {
       setError(
         "Private collection requires an active authenticated server connection and AES-256-GCM encryption.",
       );
@@ -1711,7 +1941,7 @@ export function PrivateVault({ onClose }) {
   }
 
   return (
-    <Modal title="Private collection" onClose={onClose}>
+    <Modal title="Private Vault" onClose={onClose}>
       <div className="pw-notice">
         Protected workspace collection. Requires server-verified six-digit PIN,
         account passphrase re-verification, and AES-256-GCM encryption.
@@ -1744,11 +1974,11 @@ export function PrivateVault({ onClose }) {
           <Button
             kind="primary"
             type="submit"
-            disabled={data.settings.offline || !serverConnected}
+            disabled={data.settings?.offline || !serverConnected}
           >
-            Verify & unlock vault
+            Verify &amp; unlock vault
           </Button>
-          {(!serverConnected || data.settings.offline) && (
+          {(!serverConnected || data.settings?.offline) && (
             <p className="pw-muted">
               Sign in with an active server connection and configure a 6-digit
               PIN in Security settings to use the Private Vault.
@@ -1828,7 +2058,7 @@ export function PrivateVault({ onClose }) {
                   Cancel
                 </Button>
                 <Button kind="primary" type="submit">
-                  Encrypt & save
+                  Encrypt &amp; save
                 </Button>
               </div>
             </form>
@@ -1850,36 +2080,39 @@ export function PrivateVault({ onClose }) {
                       label="Copy username"
                       onClick={() => copy(i.username)}
                     >
-                      <Copy size={16} />
+                      <Copy size={15} />
                     </IconButton>
                   </div>
                   <div className="pw-row-between">
                     <code>{reveal === i.id ? i.password : "••••••••••••"}</code>
-                    <IconButton
-                      label="Reveal value"
-                      onClick={() => {
-                        setReveal(reveal === i.id ? null : i.id);
-                        setTimeout(() => setReveal(null), 10000);
-                      }}
-                    >
-                      {reveal === i.id ? (
-                        <EyeOff size={16} />
-                      ) : (
-                        <Eye size={16} />
-                      )}
-                    </IconButton>
-                    <IconButton
-                      label="Copy value"
-                      onClick={() => copy(i.password)}
-                    >
-                      <Copy size={16} />
-                    </IconButton>
+                    <div className="pw-row-wrap">
+                      <IconButton
+                        label="Reveal value"
+                        onClick={() => {
+                          setReveal(reveal === i.id ? null : i.id);
+                          setTimeout(() => setReveal(null), 10000);
+                        }}
+                      >
+                        {reveal === i.id ? (
+                          <EyeOff size={15} />
+                        ) : (
+                          <Eye size={15} />
+                        )}
+                      </IconButton>
+                      <IconButton
+                        label="Copy value"
+                        onClick={() => copy(i.password)}
+                      >
+                        <Copy size={15} />
+                      </IconButton>
+                    </div>
                   </div>
                   <div className="pw-row-wrap">
-                    <Button onClick={() => setEdit({ ...i })}>
+                    <Button size="sm" onClick={() => setEdit({ ...i })}>
                       Edit entry
                     </Button>
                     <Button
+                      size="sm"
                       onClick={async () => {
                         await api.deleteVaultItem(i.id);
                         setItems(items.filter((x) => x.id !== i.id));
@@ -1892,7 +2125,7 @@ export function PrivateVault({ onClose }) {
               ))
           ) : (
             <Empty
-              title="Vault is empty."
+              title="Vault is empty"
               text="Add an encrypted entry when needed."
             />
           )}
@@ -1929,7 +2162,7 @@ export function PrivateVault({ onClose }) {
               </Button>
             </form>
           )}
-          <p role="status">{copied}</p>
+          {copied && <p role="status">{copied}</p>}
           <Button
             icon={LockKeyhole}
             onClick={async () => {

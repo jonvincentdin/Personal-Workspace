@@ -1,28 +1,51 @@
 const API_BASE = "/api/v1";
 
 export async function apiRequest(path, options = {}) {
-  const { method = "GET", body, headers = {} } = options;
+  const { method = "GET", body, headers = {}, timeoutMs = 0 } = options;
+  const controller = timeoutMs > 0 ? new AbortController() : null;
+  const timer =
+    controller && timeoutMs > 0
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : null;
   const init = {
     method,
     credentials: "include",
+    cache: "no-store",
     headers: {
       "X-Requested-With": "PersonalWorkspace",
       ...headers,
     },
+    ...(controller ? { signal: controller.signal } : {}),
   };
   if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);
   }
 
-  const res = await fetch(`${API_BASE}${path}`, init);
+  let res;
+  try {
+    res = await fetch(`${API_BASE}${path}`, init);
+  } catch (fetchErr) {
+    if (fetchErr?.name === "AbortError") {
+      const err = new Error("Server request timed out");
+      err.status = 408;
+      err.code = "TIMEOUT";
+      throw err;
+    }
+    throw fetchErr;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(
-      json?.error?.message || `Request failed with status ${res.status}`,
-    );
+    const fallbackMessage =
+      res.status === 413
+        ? "File is too large for the server upload limit (~3.3 MB on Vercel)."
+        : `Request failed with status ${res.status}`;
+    const err = new Error(json?.error?.message || fallbackMessage);
     err.status = res.status;
-    err.code = json?.error?.code || "API_ERROR";
+    err.code = json?.error?.code || (res.status === 413 ? "PAYLOAD_TOO_LARGE" : "API_ERROR");
     err.details = json?.error?.details;
     throw err;
   }

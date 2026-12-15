@@ -1,16 +1,22 @@
 {
   "id": "/",
-  "name": "Personal Workspace",
-  "short_name": "Personal Space",
-  "description": "Your calm, private personal workspace with Max & Badi.",
+  "name": "Folio",
+  "short_name": "Folio",
+  "description": "Folio — your calm, private planning, library, and lifestyle workspace powered by Folio AI.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "display_override": ["window-controls-overlay", "standalone"],
   "orientation": "any",
-  "background_color": "#0f1320",
-  "theme_color": "#0f1320",
+  "background_color": "#15171c",
+  "theme_color": "#15171c",
   "icons": [
+    {
+      "src": "/icons/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
     {
       "src": "/icons/icon-192.png",
       "sizes": "192x192",

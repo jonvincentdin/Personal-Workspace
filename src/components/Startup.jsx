@@ -1,26 +1,27 @@
 import { useEffect, useRef, useState } from "react";
-import { Delete, Mail, Moon, Sun, ShieldCheck } from "lucide-react";
-import { Button, IconButton, Field, Mascot } from "./ui";
+import { motion } from "motion/react";
+import { Delete, LockKeyhole, Mail, Moon, Sun, ShieldCheck } from "lucide-react";
+import { Button, IconButton, Field } from "./ui";
 import { useStore } from "./Store";
 import { api } from "../lib/apiClient";
 import { playTap, playDelete, playSuccess } from "../lib/soundEffects";
+import { SPRING_SHEET, SPRING_SNAPPY } from "../lib/motion";
 
 export function Brand({ onClick }) {
   return (
     <button
+      type="button"
       className="pw-brand"
       onClick={onClick}
-      aria-label="Personal Workspace"
+      aria-label="Folio"
     >
-      <span className="pw-brand-mark">
+      <span className="pw-brand-mark" aria-hidden="true">
         <span />
         <span />
         <span />
       </span>
-      <span>
-        Personal
-        <br />
-        <strong>Workspace</strong>
+      <span className="pw-brand-text">
+        <strong>Folio</strong>
       </span>
     </button>
   );
@@ -42,13 +43,12 @@ export default function Startup({
     setPinConfigured,
     setPinVerified,
   } = useStore();
+
   const [step, setStep] = useState(resetToken ? "pin-reset" : initial);
-  const [splashDone, setSplashDone] = useState(
-    Boolean(resetToken) || initial !== "splash",
-  );
   const [code, setCode] = useState("");
   const pending = useRef("");
   const [error, setError] = useState("");
+  const [shakeCount, setShakeCount] = useState(0);
   const [attempts, setAttempts] = useState(0);
   const [cooldown, setCooldown] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -61,13 +61,27 @@ export default function Startup({
     resetToken ? "verifying" : "idle",
   );
 
+  // Instant macOS launch: resolve straight into PIN unlock / setup once authReady
+  const effectiveStep =
+    step === "splash"
+      ? !authReady
+        ? "splash"
+        : resetToken
+          ? "pin-reset"
+          : pinConfigured
+            ? "pin-unlock"
+            : "pin-setup"
+      : step === "pin-setup" && authReady && pinConfigured
+        ? "pin-unlock"
+        : step;
+
   const isPin = [
     "pin-setup",
     "pin-confirm",
     "pin-unlock",
     "pin-reset",
     "pin-reset-confirm",
-  ].includes(step);
+  ].includes(effectiveStep);
 
   // Verify the PIN reset token from the Gmail link when opening the PIN Reset UI
   useEffect(() => {
@@ -93,35 +107,6 @@ export default function Startup({
     };
   }, [resetToken]);
 
-  // Full 3-second splash intro (no skip intro)
-  useEffect(() => {
-    if (step !== "splash") return;
-    const id = setTimeout(() => {
-      setSplashDone(true);
-    }, 3000);
-    return () => clearTimeout(id);
-  }, [step]);
-
-  // Once both the 3-second splash and server PIN status check finish, open PIN setup (first time only) or PIN unlock
-  useEffect(() => {
-    if (step === "splash" && splashDone && authReady) {
-      const id = setTimeout(() => {
-        if (resetToken) {
-          setStep("pin-reset");
-        } else {
-          setStep(pinConfigured ? "pin-unlock" : "pin-setup");
-        }
-      }, 0);
-      return () => clearTimeout(id);
-    }
-    if (step === "pin-setup" && authReady && pinConfigured) {
-      const id = setTimeout(() => {
-        setStep("pin-unlock");
-      }, 0);
-      return () => clearTimeout(id);
-    }
-  }, [step, splashDone, authReady, pinConfigured, resetToken]);
-
   useEffect(() => {
     if (!cooldown) return;
     const id = setTimeout(() => setCooldown((v) => v - 1), 1000);
@@ -134,10 +119,16 @@ export default function Startup({
     setStep(next);
   }
 
+  function triggerPinError(message) {
+    setCode("");
+    setError(message);
+    setShakeCount((n) => n + 1);
+  }
+
   const enterDigit = async (key) => {
     if (cooldown || submitting) return;
     if (
-      (step === "pin-reset" || step === "pin-reset-confirm") &&
+      (effectiveStep === "pin-reset" || effectiveStep === "pin-reset-confirm") &&
       tokenState !== "valid"
     ) {
       return;
@@ -155,10 +146,10 @@ export default function Startup({
     setError("");
 
     if (next.length === 6) {
-      if (step === "pin-setup") {
+      if (effectiveStep === "pin-setup") {
         pending.current = next;
         changeStep("pin-confirm");
-      } else if (step === "pin-confirm") {
+      } else if (effectiveStep === "pin-confirm") {
         if (next === pending.current) {
           setSubmitting(true);
           try {
@@ -168,8 +159,8 @@ export default function Startup({
               setSubmitting(false);
               setPinConfigured(true);
               changeStep("pin-unlock");
-              setError(
-                "Your permanent PIN is already set. Enter your existing PIN or use Forgot PIN to reset it.",
+              triggerPinError(
+                "Your permanent PIN is already set. Enter your existing PIN or use Forgot PIN.",
               );
               return;
             }
@@ -185,13 +176,12 @@ export default function Startup({
           setPinVerified(true);
           onEnter();
         } else {
-          setCode("");
-          setError("Those PINs don’t match. Try the confirmation again.");
+          triggerPinError("Those PINs don’t match. Try confirming again.");
         }
-      } else if (step === "pin-reset") {
+      } else if (effectiveStep === "pin-reset") {
         pending.current = next;
         changeStep("pin-reset-confirm");
-      } else if (step === "pin-reset-confirm") {
+      } else if (effectiveStep === "pin-reset-confirm") {
         if (next === pending.current) {
           setSubmitting(true);
           try {
@@ -206,8 +196,7 @@ export default function Startup({
             notify("Workspace PIN has been reset");
             onEnter();
           } catch (err) {
-            setCode("");
-            setError(
+            triggerPinError(
               err.message ||
                 "Could not reset PIN with this link. Request a new reset email.",
             );
@@ -215,8 +204,7 @@ export default function Startup({
             setSubmitting(false);
           }
         } else {
-          setCode("");
-          setError("Those PINs don’t match. Try the confirmation again.");
+          triggerPinError("Those PINs don’t match. Try confirming again.");
         }
       } else {
         setSubmitting(true);
@@ -237,11 +225,11 @@ export default function Startup({
             setCode("");
             setCooldown(err.details?.cooldownSeconds || 15);
             setAttempts(0);
+            setShakeCount((n) => n + 1);
             return;
           }
           if (err.status === 401 && err.code === "INVALID_PIN") {
-            setCode("");
-            setError(err.message);
+            triggerPinError(err.message);
             return;
           }
         }
@@ -255,8 +243,7 @@ export default function Startup({
           setCode("");
           onEnter();
         } else {
-          setCode("");
-          setError("That PIN doesn’t match. Please try again.");
+          triggerPinError("That PIN doesn’t match. Please try again.");
           setAttempts((n) => n + 1);
           if (attempts >= 2) {
             setCooldown(15);
@@ -300,7 +287,7 @@ export default function Startup({
     }
   };
 
-  const theme = () =>
+  const toggleTheme = () =>
     commit(
       "Appearance changed",
       (d) => ({
@@ -314,67 +301,60 @@ export default function Startup({
       { undo: false },
     );
 
-  const isResetStep = step === "pin-reset" || step === "pin-reset-confirm";
+  const isResetStep =
+    effectiveStep === "pin-reset" || effectiveStep === "pin-reset-confirm";
+  const firstName = (data.profile?.name || "User").split(" ")[0];
 
   return (
-    <div className={`pw-startup ${step === "splash" ? "splash" : ""}`}>
+    <div className="pw-startup">
       <header>
         <Brand />
-        <IconButton label="Toggle appearance" onClick={theme}>
-          {data.profile.theme === "dark" ? (
-            <Sun size={20} />
+        <IconButton label="Toggle appearance" onClick={toggleTheme}>
+          {data.profile?.theme === "dark" ? (
+            <Sun size={18} />
           ) : (
-            <Moon size={20} />
+            <Moon size={18} />
           )}
         </IconButton>
       </header>
-      {step === "splash" ? (
+
+      {effectiveStep === "splash" ? (
         <main className="pw-splash-content">
-          <picture className="pw-splash-figure">
-            <source
-              media="(prefers-reduced-motion: reduce)"
-              srcSet={
-                new URL(
-                  "../assets/animations/splash-screen/max-badi_splash_poster_desktop_01.png",
-                  import.meta.url,
-                ).href
-              }
-            />
-            <source
-              media="(max-width: 600px)"
-              srcSet={
-                new URL(
-                  "../assets/animations/splash-screen/max-badi_splash_intro_mobile_01.webp",
-                  import.meta.url,
-                ).href
-              }
-            />
-            <img
-              src={
-                new URL(
-                  "../assets/animations/splash-screen/max-badi_splash_intro_desktop_01.webp",
-                  import.meta.url,
-                ).href
-              }
-              alt="Max and Badi"
-            />
-          </picture>
-          <h1>A little more space for what matters.</h1>
-          <p className="pw-muted">Plan your day. Make room for your dreams.</p>
-          <div className="pw-intro-progress" />
+          <motion.div
+            className="pw-launch-card"
+            initial={{ opacity: 0, scale: 0.96 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={SPRING_SHEET}
+          >
+            <span className="pw-launch-mark" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+            <p className="pw-muted">Opening Folio…</p>
+          </motion.div>
         </main>
       ) : (
         <main className="pw-auth-wrap">
-          <section className={`pw-auth-card ${isPin ? "pw-pin-bare" : ""}`}>
+          <motion.section
+            className="pw-auth-card"
+            initial={{ opacity: 0, y: 10, scale: 0.985 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={SPRING_SHEET}
+          >
             {isResetStep && tokenState === "verifying" ? (
               <>
-                <ShieldCheck className="pw-auth-symbol" />
-                <h1>Verifying PIN reset link…</h1>
+                <span className="pw-auth-symbol-wrap" aria-hidden="true">
+                  <ShieldCheck size={22} />
+                </span>
+                <h1>Verifying reset link…</h1>
                 <p>Checking your one-time PIN reset token.</p>
               </>
             ) : isResetStep && tokenState === "invalid" ? (
               <>
-                <ShieldCheck className="pw-auth-symbol" />
+                <span className="pw-auth-symbol-wrap" aria-hidden="true">
+                  <ShieldCheck size={22} />
+                </span>
                 <h1>Reset link expired</h1>
                 <p className="pw-error" role="alert">
                   {error ||
@@ -401,48 +381,61 @@ export default function Startup({
               </>
             ) : isPin ? (
               <>
-                <div className="pw-pin-avatar">
-                  <Mascot
-                    path="duo/duo_welcome_01.png"
-                    alt="Max and Badi"
-                  />
-                </div>
+                <span className="pw-auth-symbol-wrap" aria-hidden="true">
+                  <LockKeyhole size={20} />
+                </span>
                 <h1>
-                  {step === "pin-setup"
+                  {effectiveStep === "pin-setup"
                     ? "Set your workspace PIN"
-                    : step === "pin-confirm"
+                    : effectiveStep === "pin-confirm"
                       ? "Confirm your PIN"
-                      : step === "pin-reset"
+                      : effectiveStep === "pin-reset"
                         ? "Reset your workspace PIN"
-                        : step === "pin-reset-confirm"
+                        : effectiveStep === "pin-reset-confirm"
                           ? "Confirm your new PIN"
-                          : `Welcome back, ${(data.profile.name || "Jon").split(" ")[0]}`}
+                          : `Welcome back, ${firstName}`}
                 </h1>
                 <p>
-                  {step === "pin-setup"
-                    ? "Choose a six-digit PIN. You will only need to set this once."
-                    : step === "pin-confirm"
+                  {effectiveStep === "pin-setup"
+                    ? "Choose a six-digit PIN. You only need to set this once."
+                    : effectiveStep === "pin-confirm"
                       ? "Enter the same six digits to save your PIN."
-                      : step === "pin-reset"
+                      : effectiveStep === "pin-reset"
                         ? "Enter a new six-digit PIN for your workspace."
-                        : step === "pin-reset-confirm"
+                        : effectiveStep === "pin-reset-confirm"
                           ? "Enter the same six digits to save your new PIN."
-                          : "Enter your six-digit PIN to unlock your workspace."}
+                          : "Enter your six-digit PIN to unlock."}
                 </p>
-                <div
+
+                <motion.div
+                  key={shakeCount}
                   className="pw-pin-dots"
                   role="status"
                   aria-label={`${code.length} of 6 digits entered`}
+                  animate={
+                    shakeCount > 0 ? { x: [0, -9, 9, -6, 6, -3, 3, 0] } : undefined
+                  }
+                  transition={{ duration: 0.36 }}
                 >
-                  {Array.from({ length: 6 }, (_, i) => (
-                    <span key={i} className={i < code.length ? "filled" : ""} />
-                  ))}
-                </div>
+                  {Array.from({ length: 6 }, (_, i) => {
+                    const filled = i < code.length;
+                    return (
+                      <motion.span
+                        key={i}
+                        className={`pw-pin-dot ${filled ? "filled" : ""}`}
+                        animate={{ scale: filled ? 1.12 : 1 }}
+                        transition={SPRING_SNAPPY}
+                      />
+                    );
+                  })}
+                </motion.div>
+
                 <p className="pw-error" role="alert">
                   {cooldown
-                    ? `Take a moment. Try again in ${cooldown}s.`
+                    ? `Too many attempts. Try again in ${cooldown}s.`
                     : error}
                 </p>
+
                 <div className="pw-keypad">
                   {[
                     "1",
@@ -457,38 +450,45 @@ export default function Startup({
                     "clear",
                     "0",
                     "Backspace",
-                  ].map((key) => (
-                    <button
-                      key={key}
-                      disabled={!!cooldown || submitting}
-                      aria-label={
-                        key === "clear"
-                          ? "Clear PIN"
-                          : key === "Backspace"
-                            ? "Delete last digit"
-                            : key
-                      }
-                      onClick={() =>
-                        key === "clear" ? setCode("") : enterDigit(key)
-                      }
-                    >
-                      {key === "Backspace" ? (
-                        <Delete size={20} />
-                      ) : key === "clear" ? (
-                        "Clear"
-                      ) : (
-                        key
-                      )}
-                    </button>
-                  ))}
+                  ].map((key) => {
+                    const isUtil = key === "clear" || key === "Backspace";
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        className={isUtil ? "keypad-utility" : ""}
+                        disabled={!!cooldown || submitting}
+                        aria-label={
+                          key === "clear"
+                            ? "Clear PIN"
+                            : key === "Backspace"
+                              ? "Delete last digit"
+                              : key
+                        }
+                        onClick={() =>
+                          key === "clear" ? setCode("") : enterDigit(key)
+                        }
+                      >
+                        {key === "Backspace" ? (
+                          <Delete size={19} />
+                        ) : key === "clear" ? (
+                          "Clear"
+                        ) : (
+                          key
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
-                {(step === "pin-confirm" || step === "pin-reset-confirm") && (
+
+                {(effectiveStep === "pin-confirm" ||
+                  effectiveStep === "pin-reset-confirm") && (
                   <Button
                     kind="text"
                     onClick={() => {
                       pending.current = "";
                       changeStep(
-                        step === "pin-reset-confirm"
+                        effectiveStep === "pin-reset-confirm"
                           ? "pin-reset"
                           : "pin-setup",
                       );
@@ -497,7 +497,8 @@ export default function Startup({
                     Start over
                   </Button>
                 )}
-                {step === "pin-unlock" && (
+
+                {effectiveStep === "pin-unlock" && (
                   <Button
                     kind="text"
                     onClick={() => {
@@ -512,15 +513,17 @@ export default function Startup({
               </>
             ) : (
               <>
-                <Mail className="pw-auth-symbol" />
+                <span className="pw-auth-symbol-wrap" aria-hidden="true">
+                  <Mail size={20} />
+                </span>
                 <h1>Reset workspace PIN</h1>
                 <p>
-                  Enter your registered Gmail address to verify your identity
-                  and receive a PIN reset link.
+                  Enter your registered Gmail address to receive a one-time PIN
+                  reset link.
                 </p>
                 {emailSent && (
                   <div className="pw-notice">
-                    PIN reset link sent! Check your Gmail inbox and open the
+                    PIN reset link sent. Check your Gmail inbox and open the
                     link to set a new PIN.
                   </div>
                 )}
@@ -554,11 +557,12 @@ export default function Startup({
             <small className="pw-auth-disclaimer">
               Backed by Neon Postgres & server-validated sessions.
             </small>
-          </section>
+          </motion.section>
         </main>
       )}
+
       <footer>
-        <span>Personal Workspace</span>
+        <span>Folio</span>
       </footer>
     </div>
   );

@@ -1,9 +1,20 @@
 // Subtle synthesized Web Audio API interaction sound effects (zero external audio files, works offline)
+// Silent by default per DESIGN.md — opt-in via Settings (`data.settings.soundEffects === true`).
 let audioCtx = null;
+
+export function setSoundEnabled(enabled) {
+  if (typeof window !== "undefined") {
+    window.__pwSoundEnabled = Boolean(enabled);
+  }
+}
+
+export function isSoundEnabled() {
+  return typeof window !== "undefined" && window.__pwSoundEnabled === true;
+}
 
 function getCtx() {
   if (typeof window === "undefined") return null;
-  if (window.__pwSoundEnabled === false) return null;
+  if (window.__pwSoundEnabled !== true) return null;
   if (!audioCtx) {
     const Ctx = window.AudioContext || window.webkitAudioContext;
     if (!Ctx) return null;
