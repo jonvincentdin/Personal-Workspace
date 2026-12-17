@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import request from "supertest";
 import { createApp, resetRateLimitsForTest } from "../server/app.js";
@@ -345,4 +346,124 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
     });
     expect(afterRevoke.status).toBe(401);
   }, 25000);
+
+  it("completes the full Gemini MCP OAuth 2.1 flow (RFC 9728 + RFC 8414 + RFC 7591 DCR + PKCE S256 + refresh token)", async () => {
+    // 1. 401 challenge includes RFC 9728 resource_metadata
+    const challenge = await mcpPost("", { jsonrpc: "2.0", id: 1, method: "ping" });
+    expect(challenge.status).toBe(401);
+    expect(challenge.headers["www-authenticate"]).toContain(
+      "/.well-known/oauth-protected-resource",
+    );
+
+    // 2. Protected Resource Metadata (RFC 9728) & Auth Server Metadata (RFC 8414)
+    const prm = await request(app).get("/.well-known/oauth-protected-resource");
+    expect(prm.status).toBe(200);
+    expect(prm.body.resource).toMatch(/\/api\/v1\/mcp$/);
+    expect(prm.body.authorization_servers).toHaveLength(1);
+
+    const asm = await request(app).get("/.well-known/oauth-authorization-server");
+    expect(asm.status).toBe(200);
+    expect(asm.body.authorization_endpoint).toMatch(/\/api\/v1\/mcp\/oauth\/authorize$/);
+    expect(asm.body.token_endpoint).toMatch(/\/api\/v1\/mcp\/oauth\/token$/);
+    expect(asm.body.registration_endpoint).toMatch(/\/api\/v1\/mcp\/oauth\/register$/);
+    expect(asm.body.code_challenge_methods_supported).toContain("S256");
+
+    // 3. Dynamic Client Registration (RFC 7591) with Gemini redirect URI
+    const redirectUri = "https://oauth-redirect.googleusercontent.com/r/folio-gemini";
+    const regRes = await request(app)
+      .post("/api/v1/mcp/oauth/register")
+      .send({
+        client_name: "Gemini",
+        redirect_uris: [redirectUri],
+        token_endpoint_auth_method: "none",
+      });
+    expect(regRes.status).toBe(201);
+    const clientId = regRes.body.client_id;
+    expect(clientId.startsWith("flio_client_")).toBe(true);
+
+    // 4. PKCE S256 Authorize GET + POST (using Folio credentials)
+    const codeVerifier = crypto.randomBytes(32).toString("base64url");
+    const codeChallenge = crypto
+      .createHash("sha256")
+      .update(codeVerifier)
+      .digest("base64url");
+    const state = "gemini-state-xyz";
+
+    const authPage = await request(app).get("/api/v1/mcp/oauth/authorize").query({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: "code",
+      state,
+      scope: "mcp:read mcp:write",
+      code_challenge: codeChallenge,
+      code_challenge_method: "S256",
+    });
+    expect(authPage.status).toBe(200);
+    expect(authPage.text).toContain("Connect Gemini");
+
+    const approveRes = await request(app)
+      .post("/api/v1/mcp/oauth/authorize")
+      .type("form")
+      .send({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        state,
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        email: "mcp-a@folio.local",
+        password: "mcp-test-pass-2026",
+        permission: "read_write",
+        decision: "approve",
+      });
+    expect(approveRes.status).toBe(302);
+    const loc = new URL(approveRes.headers.location);
+    expect(loc.origin + loc.pathname).toBe(redirectUri);
+    expect(loc.searchParams.get("state")).toBe(state);
+    const authCode = loc.searchParams.get("code");
+    expect(authCode.startsWith("flio_code_")).toBe(true);
+
+    // 5. Exchange code + PKCE verifier via application/x-www-form-urlencoded
+    const tokenRes = await request(app)
+      .post("/api/v1/mcp/oauth/token")
+      .type("form")
+      .send({
+        grant_type: "authorization_code",
+        code: authCode,
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        code_verifier: codeVerifier,
+      });
+    expect(tokenRes.status).toBe(200);
+    expect(tokenRes.body.token_type).toBe("Bearer");
+    expect(tokenRes.body.access_token.startsWith("flio_mcp_")).toBe(true);
+    expect(tokenRes.body.refresh_token.startsWith("flio_rt_")).toBe(true);
+
+    // 6. Use the OAuth access token to create a task via MCP
+    const taskRes = await mcpPost(tokenRes.body.access_token, {
+      jsonrpc: "2.0",
+      id: 99,
+      method: "tools/call",
+      params: {
+        name: "create_task",
+        arguments: { title: "Created via Gemini OAuth 2.1" },
+      },
+    });
+    expect(taskRes.status).toBe(200);
+    expect(taskRes.body.result.structuredContent.created).toBe(true);
+
+    // 7. Refresh token grant works
+    const refreshRes = await request(app)
+      .post("/api/v1/mcp/oauth/token")
+      .type("form")
+      .send({
+        grant_type: "refresh_token",
+        refresh_token: tokenRes.body.refresh_token,
+        client_id: clientId,
+      });
+    expect(refreshRes.status).toBe(200);
+    expect(refreshRes.body.access_token.startsWith("flio_mcp_")).toBe(true);
+
+    // Clean up test OAuth client
+    await query("DELETE FROM mcp_oauth_clients WHERE client_id = $1", [clientId]);
+  }, 20000);
 });

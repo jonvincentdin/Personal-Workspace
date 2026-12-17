@@ -13,6 +13,10 @@
   ],
   "rewrites": [
     {
+      "source": "/.well-known/:route*",
+      "destination": "/api/internal-handler?__well_known_route=:route*"
+    },
+    {
       "source": "/api/v1/:route*",
       "destination": "/api/internal-handler?__api_route=v1/:route*"
     }

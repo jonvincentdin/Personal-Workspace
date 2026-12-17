@@ -66,6 +66,18 @@ import {
   listMcpTokensAndActivity,
   revokeMcpToken,
 } from "./mcpServer.js";
+import {
+  buildAuthorizationServerMetadata,
+  buildProtectedResourceMetadata,
+  exchangeOAuthCode,
+  exchangeOAuthRefreshToken,
+  getRegisteredOAuthClient,
+  issueOAuthAuthorizationCode,
+  parseClientBasicAuth,
+  registerOAuthClient,
+  renderOAuthAuthorizeHtml,
+  resolvePublicOrigin,
+} from "./mcpOAuth.js";
 import { initialData, TODAY } from "../src/data/fixtures.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -111,15 +123,19 @@ export function createApp() {
     next();
   });
 
-  // Vercel rewrites every /api/v1/* request to one static function endpoint.
-  // Restore the original API route before Express matches its handlers.
+  // Vercel rewrites every /api/v1/* and /.well-known/* request to one static function endpoint.
+  // Restore the original route before Express matches its handlers.
   app.use((req, _res, next) => {
     if (process.env.VERCEL) {
       const url = new URL(req.url || "/", "https://personal-workspace.invalid");
       const route = url.searchParams.get("__api_route");
+      const wkRoute = url.searchParams.get("__well_known_route");
       if (route) {
         url.searchParams.delete("__api_route");
         req.url = `/api/${route.replace(/^\/+/, "")}${url.search}`;
+      } else if (wkRoute) {
+        url.searchParams.delete("__well_known_route");
+        req.url = `/.well-known/${wkRoute.replace(/^\/+/, "")}${url.search}`;
       }
     }
     next();
@@ -134,6 +150,25 @@ export function createApp() {
   ]);
 
   app.use((req, res, next) => {
+    const reqPath = req.path || "";
+    const isPublicMcpOAuth =
+      reqPath.startsWith("/.well-known/") ||
+      reqPath === "/api/v1/mcp" ||
+      reqPath.startsWith("/api/v1/mcp/oauth/");
+
+    if (isPublicMcpOAuth) {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version",
+      );
+      if (req.method === "OPTIONS") {
+        return res.status(204).end();
+      }
+      return next();
+    }
+
     const origin = req.headers.origin;
     if (origin && allowedOrigins.has(origin)) {
       res.setHeader("Access-Control-Allow-Origin", origin);
@@ -154,6 +189,7 @@ export function createApp() {
   });
 
   app.use(express.json({ limit: "12mb" }));
+  app.use(express.urlencoded({ extended: false }));
   app.use(cookieParser());
 
   function sendError(res, status, code, message, details) {
@@ -5151,6 +5187,214 @@ function buildWorkspaceTableQuery(text, ctx) {
     });
   });
 
+  // ============================================================================
+  // MCP OAUTH 2.1 DISCOVERY, DYNAMIC CLIENT REGISTRATION & PKCE (Gemini / Web AI)
+  // ============================================================================
+
+  const handleProtectedResourceMeta = (req, res) => {
+    const origin = resolvePublicOrigin(req);
+    return res.json(buildProtectedResourceMetadata(origin));
+  };
+  app.get("/.well-known/oauth-protected-resource", handleProtectedResourceMeta);
+  app.get(
+    "/.well-known/oauth-protected-resource/api/v1/mcp",
+    handleProtectedResourceMeta,
+  );
+
+  const handleAuthServerMeta = (req, res) => {
+    const origin = resolvePublicOrigin(req);
+    return res.json(buildAuthorizationServerMetadata(origin));
+  };
+  app.get("/.well-known/oauth-authorization-server", handleAuthServerMeta);
+  app.get("/.well-known/openid-configuration", handleAuthServerMeta);
+
+  // RFC 7591 Dynamic Client Registration
+  app.post("/api/v1/mcp/oauth/register", async (req, res) => {
+    try {
+      const registered = await registerOAuthClient(req.body || {});
+      return res.status(201).json(registered);
+    } catch (err) {
+      return res.status(err.status || 400).json({
+        error: err.oauthError || "invalid_client_metadata",
+        error_description: err.message || "Client registration failed.",
+      });
+    }
+  });
+
+  // OAuth 2.1 Authorization & Consent Screen
+  app.get("/api/v1/mcp/oauth/authorize", async (req, res) => {
+    try {
+      const clientId = String(req.query.client_id || "").trim();
+      const redirectUri = String(req.query.redirect_uri || "").trim();
+      const responseType = String(req.query.response_type || "code").trim();
+      const state = String(req.query.state || "");
+      const scope = String(req.query.scope || "mcp:read mcp:write");
+      const codeChallenge = String(req.query.code_challenge || "");
+      const codeChallengeMethod = String(
+        req.query.code_challenge_method || "S256",
+      );
+      const resource = String(req.query.resource || "");
+
+      if (responseType !== "code") {
+        return res.status(400).send("Unsupported response_type (expected code).");
+      }
+      const client = await getRegisteredOAuthClient(clientId);
+      if (!client) {
+        return res.status(400).send("Unknown OAuth client_id.");
+      }
+      if (!redirectUri || !client.redirectUris.includes(redirectUri)) {
+        return res.status(400).send("Invalid or unregistered redirect_uri.");
+      }
+
+      const session = await resolveSession(req);
+      let signedInUser = null;
+      if (session?.user_id) {
+        const uRes = await query(
+          "SELECT id, email, display_name FROM users WHERE id = $1 LIMIT 1",
+          [session.user_id],
+        );
+        signedInUser = uRes.rows[0] || null;
+      }
+
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(200).send(
+        renderOAuthAuthorizeHtml({
+          clientName: client.clientName,
+          clientId,
+          redirectUri,
+          state,
+          scope,
+          codeChallenge,
+          codeChallengeMethod,
+          resource,
+          signedInUser,
+        }),
+      );
+    } catch (err) {
+      return res.status(500).send(err.message || "Authorization error.");
+    }
+  });
+
+  app.post("/api/v1/mcp/oauth/authorize", async (req, res) => {
+    try {
+      const clientId = String(req.body?.client_id || "").trim();
+      const redirectUri = String(req.body?.redirect_uri || "").trim();
+      const state = String(req.body?.state || "");
+      const codeChallenge = String(req.body?.code_challenge || "");
+      const codeChallengeMethod = String(
+        req.body?.code_challenge_method || "S256",
+      );
+      const resource = String(req.body?.resource || "");
+      const decision = String(req.body?.decision || "approve");
+      const permission =
+        req.body?.permission === "read" ? "mcp:read" : "mcp:read mcp:write";
+
+      const client = await getRegisteredOAuthClient(clientId);
+      if (!client || !redirectUri || !client.redirectUris.includes(redirectUri)) {
+        return res.status(400).send("Invalid OAuth client or redirect_uri.");
+      }
+
+      const callbackUrl = new URL(redirectUri);
+      if (decision === "deny") {
+        callbackUrl.searchParams.set("error", "access_denied");
+        if (state) callbackUrl.searchParams.set("state", state);
+        return res.redirect(302, callbackUrl.toString());
+      }
+
+      const session = await resolveSession(req);
+      let userId = session?.user_id || "";
+
+      if (!userId) {
+        const email = String(req.body?.email || "").trim().toLowerCase();
+        const password = String(req.body?.password || "");
+        const uRes = await query(
+          "SELECT id, email, display_name, password_hash FROM users WHERE LOWER(email) = $1 LIMIT 1",
+          [email],
+        );
+        const user = uRes.rows[0];
+        if (!user || !verifySecret(password, user.password_hash)) {
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          return res.status(401).send(
+            renderOAuthAuthorizeHtml({
+              clientName: client.clientName,
+              clientId,
+              redirectUri,
+              state,
+              scope: permission,
+              codeChallenge,
+              codeChallengeMethod,
+              resource,
+              signedInUser: null,
+              error: "Incorrect Folio email or password. Please try again.",
+            }),
+          );
+        }
+        userId = user.id;
+      }
+
+      const code = await issueOAuthAuthorizationCode({
+        clientId,
+        userId,
+        redirectUri,
+        codeChallenge,
+        codeChallengeMethod,
+        scope: permission,
+        resource,
+      });
+
+      callbackUrl.searchParams.set("code", code);
+      if (state) callbackUrl.searchParams.set("state", state);
+      return res.redirect(302, callbackUrl.toString());
+    } catch (err) {
+      return res.status(500).send(err.message || "Authorization error.");
+    }
+  });
+
+  // OAuth 2.1 Token Endpoint (authorization_code + refresh_token)
+  app.post("/api/v1/mcp/oauth/token", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Pragma", "no-cache");
+    try {
+      const basic = parseClientBasicAuth(req.headers.authorization);
+      const grantType = String(req.body?.grant_type || "").trim();
+      const clientId = String(req.body?.client_id || basic.clientId || "").trim();
+      const clientSecret = String(
+        req.body?.client_secret || basic.clientSecret || "",
+      );
+
+      if (grantType === "authorization_code") {
+        const tokenData = await exchangeOAuthCode({
+          code: req.body?.code,
+          clientId,
+          clientSecret,
+          redirectUri: req.body?.redirect_uri,
+          codeVerifier: req.body?.code_verifier,
+        });
+        return res.status(200).json(tokenData);
+      }
+
+      if (grantType === "refresh_token") {
+        const tokenData = await exchangeOAuthRefreshToken({
+          refreshToken: req.body?.refresh_token,
+          clientId,
+          clientSecret,
+        });
+        return res.status(200).json(tokenData);
+      }
+
+      return res.status(400).json({
+        error: "unsupported_grant_type",
+        error_description: "Supported grant types: authorization_code, refresh_token.",
+      });
+    } catch (err) {
+      return res.status(err.status || 400).json({
+        error: err.oauthError || "invalid_grant",
+        error_description: err.message || "Token exchange failed.",
+      });
+    }
+  });
+
   app.post("/api/v1/mcp", async (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Cache-Control", "no-store");
@@ -5160,14 +5404,18 @@ function buildWorkspaceTableQuery(text, ctx) {
         String(req.headers["x-folio-mcp-token"] || "").trim();
       const auth = await authenticateMcpToken(rawToken);
       if (!auth) {
-        res.setHeader("WWW-Authenticate", 'Bearer realm="folio-mcp"');
+        const origin = resolvePublicOrigin(req);
+        res.setHeader(
+          "WWW-Authenticate",
+          `Bearer realm="folio-mcp", resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+        );
         return res.status(401).json({
           jsonrpc: "2.0",
           id: req.body?.id ?? null,
           error: {
             code: -32001,
             message:
-              "Unauthorized: valid Bearer token (flio_mcp_...) required. Generate one in Folio Settings -> Connected Apps -> Folio MCP Server.",
+              "Unauthorized: valid OAuth 2.1 or Personal Access Bearer token required.",
           },
         });
       }
