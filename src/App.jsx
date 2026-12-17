@@ -423,13 +423,13 @@ function Application() {
   function enter() {
     if (resetToken) {
       setResetToken("");
-      const cleanUrl = `${window.location.pathname}#/plan/calendar`;
+      const cleanUrl = `${window.location.pathname}#/plan/today`;
       window.history.replaceState({}, "", cleanUrl);
     }
     startPinSession();
     setSidebarCollapsed(data.settings?.collapseSidebarOnStart === true);
     setStage("app");
-    navigate("/plan/calendar");
+    navigate("/plan/today");
     fetchServerWorkspace();
   }
 
@@ -700,13 +700,23 @@ function Application() {
                   </IconButton>
                 )}
                 <div className="pw-breadcrumb">
-                  <span>
-                    {space === "settings"
-                      ? "Folio"
-                      : active === "workspace"
-                        ? "Library"
-                        : active[0].toUpperCase() + active.slice(1)}
-                  </span>
+                  {isEditorRoute ? (
+                    <button
+                      type="button"
+                      className="pw-breadcrumb-link"
+                      onClick={() => navigate("/workspace/app-drive")}
+                    >
+                      Library
+                    </button>
+                  ) : (
+                    <span>
+                      {space === "settings"
+                        ? "Folio"
+                        : active === "workspace"
+                          ? "Library"
+                          : active[0].toUpperCase() + active.slice(1)}
+                    </span>
+                  )}
                   <ChevronRight size={13} />
                   <strong>{activeView}</strong>
                 </div>
@@ -1013,16 +1023,61 @@ function Application() {
                 )}
 
                 <div id="pw-content" className="pw-content">
-                  <AnimatePresence mode="wait" initial={false}>
-                    <motion.div
-                      key={location.pathname}
-                      initial={PAGE_TRANSITION.initial}
-                      animate={PAGE_TRANSITION.animate}
-                      exit={PAGE_TRANSITION.exit}
-                      transition={PAGE_TRANSITION.transition}
-                    >
-                      <Routes location={location}>
+                  <motion.div
+                    key={location.pathname}
+                    initial={PAGE_TRANSITION.initial}
+                    animate={PAGE_TRANSITION.animate}
+                    transition={PAGE_TRANSITION.transition}
+                  >
+                    <Routes location={location}>
+                        <Route
+                          path="/plan/calendar"
+                          element={<Navigate to="/plan/today" replace />}
+                        />
+                        <Route
+                          path="/plan/routines"
+                          element={<Navigate to="/plan/tasks" replace />}
+                        />
+                        <Route
+                          path="/plan/automations"
+                          element={<Navigate to="/plan/tasks" replace />}
+                        />
+                        <Route
+                          path="/plan/history"
+                          element={<Navigate to="/plan/tasks?view=completed" replace />}
+                        />
                         <Route path="/plan/:view" element={<Plan />} />
+                        <Route
+                          path="/goals/bucket-list"
+                          element={<Navigate to="/goals/all-goals" replace />}
+                        />
+                        <Route
+                          path="/goals/in-progress"
+                          element={
+                            <Navigate
+                              to="/goals/all-goals?stage=in-progress"
+                              replace
+                            />
+                          }
+                        />
+                        <Route
+                          path="/goals/milestones"
+                          element={
+                            <Navigate
+                              to="/goals/all-goals?view=roadmap"
+                              replace
+                            />
+                          }
+                        />
+                        <Route
+                          path="/goals/completed"
+                          element={
+                            <Navigate
+                              to="/goals/all-goals?stage=achieved"
+                              replace
+                            />
+                          }
+                        />
                         <Route path="/goals/:view" element={<Goals />} />
                         <Route
                           path="/workspace/all-documents"
@@ -1054,11 +1109,10 @@ function Application() {
                         />
                         <Route
                           path="*"
-                          element={<Navigate to="/plan/calendar" replace />}
+                          element={<Navigate to="/plan/today" replace />}
                         />
                       </Routes>
                     </motion.div>
-                  </AnimatePresence>
                 </div>
               </main>
               <Assistant />
@@ -1323,24 +1377,18 @@ function Application() {
                           ],
                           [
                             "New project",
-                            "Build a step-by-step chain",
+                            "Start a Kanban project board",
                             Target,
                             () => navigate("/plan/projects"),
-                          ],
-                          [
-                            "New routine",
-                            "Create a repeatable habit",
-                            Sparkles,
-                            () => navigate("/plan/routines"),
                           ],
                         ]
                       : active === "goals"
                         ? [
                             [
                               "New goal",
-                              "Add to your bucket list",
+                              "Add an aspiration with milestones",
                               Target,
-                              () => navigate("/goals/bucket-list"),
+                              () => navigate("/goals/all-goals"),
                             ],
                           ]
                         : active === "lifestyle"

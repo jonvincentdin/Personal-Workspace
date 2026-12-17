@@ -130,6 +130,11 @@ export const api = {
       method: "PUT",
       body: { connectors },
     }),
+  getMcpTokens: () => apiRequest("/mcp/tokens"),
+  createMcpToken: (payload) =>
+    apiRequest("/mcp/tokens", { method: "POST", body: payload }),
+  revokeMcpToken: (id) =>
+    apiRequest(`/mcp/tokens/${encodeURIComponent(id)}`, { method: "DELETE" }),
   getMailMessages: () => apiRequest("/mail/messages"),
   getDriveFiles: (account, folder = "root", pageToken) => {
     const params = new URLSearchParams({ folder });

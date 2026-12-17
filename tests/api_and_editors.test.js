@@ -28,8 +28,8 @@ describe("Personal Workspace — Neon Postgres API, Security, Isolation & Editor
     expect(initialData.tasks).toEqual([]);
     expect(initialData.goals).toEqual([]);
     expect(initialData.projects).toEqual([]);
-    expect(initialData.routines).toEqual([]);
-    expect(initialData.automations).toEqual([]);
+    expect(initialData.routines).toBeUndefined();
+    expect(initialData.automations).toBeUndefined();
     expect(initialData.files).toEqual([]);
     expect(initialData.presets).toEqual([]);
     expect(initialData.sessions).toEqual([]);
@@ -600,8 +600,6 @@ describe("Personal Workspace — Neon Postgres API, Security, Isolation & Editor
         tasks: [],
         goals: [],
         projects: [],
-        routines: [],
-        automations: [],
         files: [],
         presets: [],
         sessions: [],
@@ -648,4 +646,124 @@ describe("Personal Workspace — Neon Postgres API, Security, Isolation & Editor
     expect(notConnRes.status).toBe(400);
     expect(notConnRes.body.error.code).toBe("DRIVE_NOT_CONNECTED");
   }, 15000);
+
+  it("updates an existing Kanban project board via project_update proposal, preserves blank fields & dedupes tasks, and rolls back atomically on undo", async () => {
+    // 1. Seed a project with custom column and an existing task
+    const projRes = await jonAgent.post("/api/v1/projects").send({
+      title: "Slopmaxxx E2E",
+      description: "Initial board",
+      color: "#007AFF",
+      columns: [
+        { id: "todo", title: "To Do", done: false },
+        { id: "find-the-coin", title: "Find The Coin", done: false },
+        { id: "doing", title: "Doing", done: false },
+        { id: "done", title: "Done", done: true },
+      ],
+    });
+    expect(projRes.status).toBe(201);
+    const projectId = projRes.body.data.id;
+
+    const existingTaskRes = await jonAgent.post("/api/v1/tasks").send({
+      title: "Automation",
+      notes: "Original automation note",
+      project: "Slopmaxxx E2E",
+      projectId,
+      columnId: "todo",
+      priority: "High",
+      date: "2026-12-20",
+      time: "19:00",
+    });
+    expect(existingTaskRes.status).toBe(201);
+    const existingTaskId = existingTaskRes.body.data.id;
+
+    // 2. Propose structured board update
+    const promptText = `Update my existing "Slopmaxxx E2E" Kanban project board.
+- Leave Date, Time, Priority, and Linked Library Document blank/unset on all tasks.
+- Keep existing columns and create two new columns ("Ball Territory" and "Floor Breaker") before "Doing".
+
+COLUMN: To Do
+1. Task: Automation (update existing)
+Description: Connect Slopmaxxx to Make.com.
+Subtasks:
+- Configure API token
+- Run end-to-end dry run
+
+COLUMN: Ball Territory (new column)
+1. Task: Powerup Balancing
+Description: Tune all 9 powerups.
+Subtasks:
+- Balance gforce and slingshot`;
+
+    const propRes = await jonAgent
+      .post("/api/v1/assistant/proposals")
+      .send({ text: promptText, companion: "max", activeProjectId: projectId });
+    expect(propRes.status).toBe(201);
+    const proposal = propRes.body.data.proposal;
+    expect(proposal.type).toBe("project_update");
+    expect(proposal.projectId).toBe(projectId);
+    expect(proposal.columns.map((c) => c.title)).toEqual([
+      "To Do",
+      "Find The Coin",
+      "Ball Territory",
+      "Floor Breaker",
+      "Doing",
+      "Done",
+    ]);
+    expect(proposal.summary).toEqual({
+      addedColumnsCount: 2,
+      updatedTasksCount: 1,
+      createdTasksCount: 1,
+      deletedTasksCount: 0,
+    });
+
+    // 3. Confirm and verify Neon state
+    const confirmRes = await jonAgent
+      .post(`/api/v1/assistant/proposals/${proposal.id}/confirm`)
+      .send({ payload: proposal });
+    expect(confirmRes.status).toBe(200);
+    const wsAfter = confirmRes.body.data.workspace;
+    const updatedProj = wsAfter.projects.find((p) => p.id === projectId);
+    expect(updatedProj.columns.map((c) => c.title)).toEqual([
+      "To Do",
+      "Find The Coin",
+      "Ball Territory",
+      "Floor Breaker",
+      "Doing",
+      "Done",
+    ]);
+
+    const boardTasks = wsAfter.tasks.filter((t) => t.projectId === projectId);
+    expect(boardTasks).toHaveLength(2); // Updated in-place, not duplicated!
+    const autoTask = boardTasks.find((t) => t.id === existingTaskId);
+    expect(autoTask.notes).toBe("Connect Slopmaxxx to Make.com.");
+    expect(autoTask.checklist).toHaveLength(2);
+    expect(autoTask.date).toBe("");
+    expect(autoTask.time).toBe("");
+    expect(autoTask.priority).toBe("None");
+
+    const newTask = boardTasks.find((t) => t.title === "Powerup Balancing");
+    expect(newTask.columnId).toBe("ball-territory");
+    expect(newTask.checklist).toHaveLength(1);
+    expect(newTask.date).toBe("");
+    expect(newTask.priority).toBe("None");
+
+    // 4. Atomic 1-click Undo restores columns, original task, and removes created task
+    const undoRes = await jonAgent.post(
+      `/api/v1/assistant/proposals/${proposal.id}/undo`,
+    );
+    expect(undoRes.status).toBe(200);
+    const wsUndone = undoRes.body.data.workspace;
+    const restoredProj = wsUndone.projects.find((p) => p.id === projectId);
+    expect(restoredProj.columns.map((c) => c.title)).toEqual([
+      "To Do",
+      "Find The Coin",
+      "Doing",
+      "Done",
+    ]);
+    const restoredTasks = wsUndone.tasks.filter((t) => t.projectId === projectId);
+    expect(restoredTasks).toHaveLength(1);
+    expect(restoredTasks[0].id).toBe(existingTaskId);
+    expect(restoredTasks[0].notes).toBe("Original automation note");
+    expect(restoredTasks[0].priority).toBe("High");
+  }, 20000);
 });

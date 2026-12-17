@@ -9,6 +9,25 @@ import {
   fetchAndCacheGooglePicture,
 } from "./googleIntegration.js";
 
+export const DEFAULT_PROJECT_COLUMNS = [
+  { id: "todo", title: "To Do", done: false },
+  { id: "doing", title: "Doing", done: false },
+  { id: "done", title: "Done", done: true },
+];
+
+export function normalizeProjectColumns(columns) {
+  if (!Array.isArray(columns) || columns.length === 0) {
+    return DEFAULT_PROJECT_COLUMNS.map((c) => ({ ...c }));
+  }
+  return columns
+    .filter((c) => c && typeof c === "object" && String(c.title || "").trim())
+    .map((c, idx) => ({
+      id: String(c.id || `col-${idx + 1}`),
+      title: String(c.title).trim(),
+      done: Boolean(c.done),
+    }));
+}
+
 export function mapTaskRow(r) {
   return {
     id: r.id,
@@ -20,6 +39,8 @@ export function mapTaskRow(r) {
     priority: r.priority || "None",
     project: r.project_name || "Personal",
     projectId: r.project_id || null,
+    columnId: r.column_id || "",
+    sortOrder: Number(r.sort_order || 0),
     goalId: r.goal_id || null,
     status: r.status || "To do",
     repeat: r.repeat_rule || "Never",
@@ -70,53 +91,13 @@ export function mapProjectRow(r) {
     id: r.id,
     title: r.title,
     description: r.description || "",
-    color: r.color || "#4169E1",
+    color: r.color || "#007AFF",
     status: r.status || "active",
-    steps: Array.isArray(r.steps) ? r.steps : [],
+    columns: normalizeProjectColumns(r.columns),
+    targetDate: r.target_date || "",
+    linkedNoteId: r.linked_note_id || "",
     archived: Boolean(r.archived_at),
     version: Number(r.version || 1),
-  };
-}
-
-export function mapRoutineRow(r) {
-  return {
-    id: r.id,
-    title: r.title,
-    repeat: r.repeat_rule || "Daily",
-    steps: Array.isArray(r.steps) ? r.steps : [],
-  };
-}
-
-export function mapRoutineRunRow(r) {
-  return {
-    id: r.id,
-    templateId: r.template_id || null,
-    title: r.title,
-    date: r.run_date,
-    steps: Array.isArray(r.steps) ? r.steps : [],
-    completedAt: r.completed_at ? new Date(r.completed_at).toISOString() : null,
-  };
-}
-
-export function mapAutomationRow(r) {
-  return {
-    id: r.id,
-    title: r.title,
-    when: r.when_trigger,
-    condition: r.if_condition,
-    then: r.then_action,
-    enabled: Boolean(r.enabled),
-  };
-}
-
-export function mapAutomationRunRow(r) {
-  return {
-    id: r.id,
-    ruleId: r.rule_id,
-    title: r.title,
-    status: r.status,
-    time: r.run_time,
-    summary: r.summary,
   };
 }
 
@@ -231,43 +212,202 @@ export function getProviderConfigStatus() {
   };
 }
 
+export const ACHIEVEMENT_DEFINITIONS = [
+  [
+    "ach-first-dream",
+    "First Dream Realized",
+    "Complete your first goal.",
+    "Bronze",
+    1,
+    "/goals/all-goals?stage=achieved",
+  ],
+  [
+    "ach-milestone-maker",
+    "Milestone Maker",
+    "Check off five goal milestones.",
+    "Bronze",
+    5,
+    "/goals/all-goals?view=roadmap",
+  ],
+  [
+    "ach-memory-keeper",
+    "Memory Keeper",
+    "Write reflection memories on two completed goals.",
+    "Silver",
+    2,
+    "/goals/achievements",
+  ],
+  [
+    "ach-dream-architect",
+    "Dream Architect",
+    "Achieve three goals.",
+    "Gold",
+    3,
+    "/goals/all-goals?stage=achieved",
+  ],
+  [
+    "ach-big-task",
+    "Big Task Complete",
+    "Complete a task marked as a major milestone.",
+    "Bronze",
+    1,
+    "/plan/tasks?view=completed",
+  ],
+  [
+    "ach-task-momentum",
+    "Task Momentum",
+    "Complete ten tasks across your workspace.",
+    "Silver",
+    10,
+    "/plan/tasks?view=completed",
+  ],
+  [
+    "ach-project-finisher",
+    "Project Finisher",
+    "Complete every task in a project board.",
+    "Silver",
+    1,
+    "/plan/projects",
+  ],
+  [
+    "ach-board-builder",
+    "Board Builder",
+    "Connect a goal to a live Plan project.",
+    "Bronze",
+    1,
+    "/plan/projects",
+  ],
+  [
+    "ach-strong-start",
+    "A Strong Start",
+    "Finish your first workout.",
+    "Bronze",
+    1,
+    "/lifestyle/streaks",
+  ],
+  [
+    "ach-workout-consistency",
+    "Workout Consistency",
+    "Log workouts on seven distinct training dates.",
+    "Silver",
+    7,
+    "/lifestyle/streaks",
+  ],
+  [
+    "ach-mindful-fuel",
+    "Mindful Fuel",
+    "Log five meals in Nutrition.",
+    "Bronze",
+    5,
+    "/lifestyle/nutrition",
+  ],
+  [
+    "ach-library-author",
+    "Library Author",
+    "Create or save three files in Library.",
+    "Bronze",
+    3,
+    "/workspace/app-drive",
+  ],
+];
+
+export async function ensureAchievementDefinitions(client) {
+  for (const [id, title, cond, tier, target, src] of ACHIEVEMENT_DEFINITIONS) {
+    await client.query(
+      `INSERT INTO achievement_definitions (id, title, condition_text, tier, target_value, source_path)
+       VALUES ($1,$2,$3,$4,$5,$6)
+       ON CONFLICT (id) DO UPDATE SET
+         title = EXCLUDED.title,
+         condition_text = EXCLUDED.condition_text,
+         tier = EXCLUDED.tier,
+         target_value = EXCLUDED.target_value,
+         source_path = EXCLUDED.source_path`,
+      [id, title, cond, tier, target, src],
+    );
+  }
+}
+
 export async function evaluateAchievements(client, userId) {
+  await ensureAchievementDefinitions(client);
+
   const goalsRes = await client.query(
-    "SELECT id FROM goals WHERE user_id = $1 AND status = 'Completed' AND deleted_at IS NULL LIMIT 1",
+    "SELECT id, status, milestones, memory_note, linked_project_id FROM goals WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE",
     [userId],
   );
   const tasksRes = await client.query(
-    "SELECT id FROM tasks WHERE user_id = $1 AND major = TRUE AND status = 'Completed' AND deleted_at IS NULL LIMIT 1",
+    "SELECT id, major, status FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE AND status = 'Completed'",
     [userId],
   );
   const projectsRes = await client.query(
-    "SELECT id, steps FROM projects WHERE user_id = $1",
+    `SELECT p.id, p.status,
+            COUNT(t.id) FILTER (WHERE t.deleted_at IS NULL AND t.archived = FALSE) AS total_tasks,
+            COUNT(t.id) FILTER (WHERE t.deleted_at IS NULL AND t.archived = FALSE AND t.status = 'Completed') AS done_tasks
+     FROM projects p
+     LEFT JOIN tasks t ON t.project_id = p.id AND t.user_id = p.user_id
+     WHERE p.user_id = $1
+     GROUP BY p.id, p.status`,
     [userId],
   );
   const sessionsRes = await client.query(
     "SELECT id, session_date FROM workout_sessions WHERE user_id = $1",
     [userId],
   );
+  const mealsRes = await client.query(
+    "SELECT id FROM nutrition_entries WHERE user_id = $1",
+    [userId],
+  );
+  const filesRes = await client.query(
+    "SELECT id FROM files WHERE user_id = $1 AND deleted_at IS NULL",
+    [userId],
+  );
 
+  const completedGoals = goalsRes.rows.filter((g) => g.status === "Completed");
+  const doneMilestonesCount = goalsRes.rows.reduce((sum, g) => {
+    const ms = Array.isArray(g.milestones) ? g.milestones : [];
+    return sum + ms.filter((m) => m && m.done).length;
+  }, 0);
+  const memoryGoals = completedGoals.filter(
+    (g) => String(g.memory_note || "").trim().length > 0,
+  );
+  const linkedProjectGoals = goalsRes.rows.filter(
+    (g) => String(g.linked_project_id || "").trim().length > 0,
+  );
+
+  const majorDoneTasks = tasksRes.rows.filter((t) => Boolean(t.major));
   const completedProjects = projectsRes.rows.filter(
     (p) =>
-      Array.isArray(p.steps) &&
-      p.steps.length > 0 &&
-      p.steps.every((s) => s.done),
+      p.status === "completed" ||
+      (Number(p.total_tasks) > 0 &&
+        Number(p.done_tasks) === Number(p.total_tasks)),
   );
   const distinctWorkoutDates = new Set(
     sessionsRes.rows.map((s) => s.session_date),
   );
 
   const awards = [];
-  if (goalsRes.rowCount >= 1) {
-    awards.push(["ach-first-dream", "goal", goalsRes.rows[0].id]);
+  if (completedGoals.length >= 1) {
+    awards.push(["ach-first-dream", "goal", completedGoals[0].id]);
   }
-  if (tasksRes.rowCount >= 1) {
-    awards.push(["ach-big-task", "task", tasksRes.rows[0].id]);
+  if (doneMilestonesCount >= 5) {
+    awards.push(["ach-milestone-maker", "goal", goalsRes.rows[0]?.id || "milestones"]);
+  }
+  if (memoryGoals.length >= 2) {
+    awards.push(["ach-memory-keeper", "goal", memoryGoals[0].id]);
+  }
+  if (completedGoals.length >= 3) {
+    awards.push(["ach-dream-architect", "goal", completedGoals[0].id]);
+  }
+  if (majorDoneTasks.length >= 1) {
+    awards.push(["ach-big-task", "task", majorDoneTasks[0].id]);
+  }
+  if (tasksRes.rows.length >= 10) {
+    awards.push(["ach-task-momentum", "task", tasksRes.rows[0].id]);
   }
   if (completedProjects.length >= 1) {
     awards.push(["ach-project-finisher", "project", completedProjects[0].id]);
+  }
+  if (linkedProjectGoals.length >= 1) {
+    awards.push(["ach-board-builder", "goal", linkedProjectGoals[0].id]);
   }
   if (sessionsRes.rowCount >= 1) {
     awards.push(["ach-strong-start", "workout_session", sessionsRes.rows[0].id]);
@@ -278,6 +418,12 @@ export async function evaluateAchievements(client, userId) {
       "workout_session",
       sessionsRes.rows[0]?.id || "streak",
     ]);
+  }
+  if (mealsRes.rowCount >= 5) {
+    awards.push(["ach-mindful-fuel", "nutrition_entry", mealsRes.rows[0].id]);
+  }
+  if (filesRes.rowCount >= 3) {
+    awards.push(["ach-library-author", "file", filesRes.rows[0].id]);
   }
 
   for (const [achId, srcType, srcId] of awards) {
@@ -297,10 +443,6 @@ export async function getWorkspaceState(userId) {
     tasksRes,
     goalsRes,
     projectsRes,
-    routinesRes,
-    runsRes,
-    automationsRes,
-    autoRunsRes,
     filesRes,
     foldersRes,
     presetsRes,
@@ -314,7 +456,7 @@ export async function getWorkspaceState(userId) {
     query("SELECT * FROM users WHERE id = $1", [userId]),
     query("SELECT * FROM user_settings WHERE user_id = $1", [userId]),
     query(
-      "SELECT * FROM tasks WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at ASC",
+      "SELECT * FROM tasks WHERE user_id = $1 AND deleted_at IS NULL ORDER BY sort_order ASC, created_at ASC",
       [userId],
     ),
     query(
@@ -324,22 +466,6 @@ export async function getWorkspaceState(userId) {
     query("SELECT * FROM projects WHERE user_id = $1 ORDER BY created_at ASC", [
       userId,
     ]),
-    query(
-      "SELECT * FROM routine_templates WHERE user_id = $1 AND archived_at IS NULL ORDER BY created_at ASC",
-      [userId],
-    ),
-    query(
-      "SELECT * FROM routine_runs WHERE user_id = $1 ORDER BY created_at DESC",
-      [userId],
-    ),
-    query(
-      "SELECT * FROM automation_rules WHERE user_id = $1 ORDER BY created_at ASC",
-      [userId],
-    ),
-    query(
-      "SELECT * FROM automation_runs WHERE user_id = $1 ORDER BY created_at DESC",
-      [userId],
-    ),
     query("SELECT * FROM files WHERE user_id = $1 ORDER BY created_at ASC", [
       userId,
     ]),
@@ -425,10 +551,6 @@ export async function getWorkspaceState(userId) {
     tasks: tasksRes.rows.map(mapTaskRow),
     goals: goalsRes.rows.map(mapGoalRow),
     projects: projectsRes.rows.map(mapProjectRow),
-    routines: routinesRes.rows.map(mapRoutineRow),
-    instances: runsRes.rows.map(mapRoutineRunRow),
-    automations: automationsRes.rows.map(mapAutomationRow),
-    runs: autoRunsRes.rows.map(mapAutomationRunRow),
     files: filesRes.rows.map(mapFileRow),
     folders: foldersRes.rows.map((f) => f.name),
     presets: presetsRes.rows.map(mapPresetRow),
@@ -583,16 +705,19 @@ export async function syncWorkspaceSnapshot(userId, snapshot, knownLibrary) {
       for (const t of snapshot.tasks) {
         await client.query(
           `INSERT INTO tasks (
-            id, user_id, project_name, goal_id, title, notes, status, priority,
+            id, user_id, project_name, project_id, column_id, sort_order, goal_id, title, notes, status, priority,
             scheduled_date, scheduled_time, deadline, duration_minutes,
             repeat_rule, repeat_days, repeat_interval, month_rule, repeat_end,
             missed_policy, reminder, tags, major, vibration, linked_note_id,
             checklist, attachments, occurrences, completed_at, archived, updated_at
           ) VALUES (
-            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,NOW()
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,NOW()
           )
           ON CONFLICT (id) DO UPDATE SET
             project_name = EXCLUDED.project_name,
+            project_id = EXCLUDED.project_id,
+            column_id = EXCLUDED.column_id,
+            sort_order = EXCLUDED.sort_order,
             goal_id = EXCLUDED.goal_id,
             title = EXCLUDED.title,
             notes = EXCLUDED.notes,
@@ -625,6 +750,9 @@ export async function syncWorkspaceSnapshot(userId, snapshot, knownLibrary) {
             t.id,
             userId,
             t.project || "Personal",
+            t.projectId || null,
+            t.columnId || "",
+            Number(t.sortOrder || 0),
             t.goalId || null,
             t.title,
             t.notes || "",
@@ -722,12 +850,19 @@ export async function syncWorkspaceSnapshot(userId, snapshot, knownLibrary) {
       }
       for (const p of snapshot.projects) {
         await client.query(
-          `INSERT INTO projects (id, user_id, title, description, steps, updated_at)
-           VALUES ($1,$2,$3,$4,$5,NOW())
+          `INSERT INTO projects (
+             id, user_id, title, description, color, status, columns, target_date, linked_note_id, archived_at, updated_at
+           )
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())
            ON CONFLICT (id) DO UPDATE SET
              title = EXCLUDED.title,
              description = EXCLUDED.description,
-             steps = EXCLUDED.steps,
+             color = EXCLUDED.color,
+             status = EXCLUDED.status,
+             columns = EXCLUDED.columns,
+             target_date = EXCLUDED.target_date,
+             linked_note_id = EXCLUDED.linked_note_id,
+             archived_at = EXCLUDED.archived_at,
              version = projects.version + 1,
              updated_at = NOW()
            WHERE projects.user_id = $2`,
@@ -736,132 +871,14 @@ export async function syncWorkspaceSnapshot(userId, snapshot, knownLibrary) {
             userId,
             p.title,
             p.description || "",
-            JSON.stringify(p.steps || []),
+            p.color || "#007AFF",
+            p.status || "active",
+            JSON.stringify(normalizeProjectColumns(p.columns)),
+            p.targetDate || "",
+            p.linkedNoteId || "",
+            p.archived ? new Date().toISOString() : null,
           ],
         );
-      }
-    }
-
-    if (Array.isArray(snapshot.routines)) {
-      const keepRoutineIds = snapshot.routines.map((r) => r?.id).filter(Boolean);
-      if (keepRoutineIds.length > 0) {
-        await client.query(
-          "DELETE FROM routine_runs WHERE user_id = $1 AND template_id IS NOT NULL AND NOT (template_id = ANY($2::text[]))",
-          [userId, keepRoutineIds],
-        );
-        await client.query(
-          "DELETE FROM routine_templates WHERE user_id = $1 AND NOT (id = ANY($2::text[]))",
-          [userId, keepRoutineIds],
-        );
-      } else {
-        await client.query("DELETE FROM routine_runs WHERE user_id = $1", [userId]);
-        await client.query("DELETE FROM routine_templates WHERE user_id = $1", [userId]);
-      }
-      for (const r of snapshot.routines) {
-        await client.query(
-          `INSERT INTO routine_templates (id, user_id, title, repeat_rule, steps, updated_at)
-           VALUES ($1,$2,$3,$4,$5,NOW())
-           ON CONFLICT (id) DO UPDATE SET
-             title = EXCLUDED.title,
-             repeat_rule = EXCLUDED.repeat_rule,
-             steps = EXCLUDED.steps,
-             updated_at = NOW()
-           WHERE routine_templates.user_id = $2`,
-          [
-            r.id,
-            userId,
-            r.title,
-            r.repeat || "Daily",
-            JSON.stringify(r.steps || []),
-          ],
-        );
-      }
-    }
-
-    if (Array.isArray(snapshot.instances)) {
-      for (const inst of snapshot.instances) {
-        await client.query(
-          `INSERT INTO routine_runs (id, user_id, template_id, title, run_date, steps, updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6,NOW())
-           ON CONFLICT (id) DO UPDATE SET
-             steps = EXCLUDED.steps,
-             updated_at = NOW()
-           WHERE routine_runs.user_id = $2`,
-          [
-            inst.id,
-            userId,
-            inst.templateId || null,
-            inst.title,
-            inst.date || TODAY,
-            JSON.stringify(inst.steps || []),
-          ],
-        );
-      }
-    }
-
-    if (Array.isArray(snapshot.automations)) {
-      const keepAutoIds = snapshot.automations.map((a) => a?.id).filter(Boolean);
-      if (keepAutoIds.length > 0) {
-        await client.query(
-          "DELETE FROM automation_runs WHERE user_id = $1 AND rule_id IS NOT NULL AND NOT (rule_id = ANY($2::text[]))",
-          [userId, keepAutoIds],
-        );
-        await client.query(
-          "DELETE FROM automation_rules WHERE user_id = $1 AND NOT (id = ANY($2::text[]))",
-          [userId, keepAutoIds],
-        );
-      } else {
-        await client.query("DELETE FROM automation_runs WHERE user_id = $1", [userId]);
-        await client.query("DELETE FROM automation_rules WHERE user_id = $1", [userId]);
-      }
-      for (const a of snapshot.automations) {
-        await client.query(
-          `INSERT INTO automation_rules (id, user_id, title, when_trigger, if_condition, then_action, enabled, updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
-           ON CONFLICT (id) DO UPDATE SET
-             title = EXCLUDED.title,
-             when_trigger = EXCLUDED.when_trigger,
-             if_condition = EXCLUDED.if_condition,
-             then_action = EXCLUDED.then_action,
-             enabled = EXCLUDED.enabled,
-             updated_at = NOW()
-           WHERE automation_rules.user_id = $2`,
-          [
-            a.id,
-            userId,
-            a.title,
-            a.when,
-            a.condition,
-            a.then,
-            Boolean(a.enabled),
-          ],
-        );
-      }
-    }
-
-    if (Array.isArray(snapshot.runs)) {
-      for (const r of snapshot.runs) {
-        const ruleExists = await client.query(
-          "SELECT id FROM automation_rules WHERE id = $1 AND user_id = $2",
-          [r.ruleId, userId],
-        );
-        if (ruleExists.rowCount) {
-          await client.query(
-            `INSERT INTO automation_runs (id, user_id, rule_id, source_event_key, title, status, summary, run_time)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-             ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status`,
-            [
-              r.id,
-              userId,
-              r.ruleId,
-              r.id,
-              r.title,
-              r.status || "Passed",
-              r.summary || "",
-              r.time || "",
-            ],
-          );
-        }
       }
     }
 

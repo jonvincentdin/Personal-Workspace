@@ -2,14 +2,8 @@ const now = new Date();
 export const TODAY = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 export const uid = () => crypto.randomUUID();
 export const navigation = {
-  plan: ["Calendar", "Tasks", "Projects", "Routines", "Automations", "History"],
-  goals: [
-    "Bucket List",
-    "In Progress",
-    "Milestones",
-    "Completed",
-    "Achievements",
-  ],
+  plan: ["Today", "Tasks", "Projects"],
+  goals: ["All Goals", "Achievements"],
   workspace: [
     "App Drive",
     "Google Drive",
@@ -80,10 +74,6 @@ export const initialData = {
   tasks: [],
   goals: [],
   projects: [],
-  routines: [],
-  instances: [],
-  automations: [],
-  runs: [],
   files: [],
   folders: ["Personal", "Projects", "Travel"],
   presets: [],

@@ -1,7 +1,243 @@
-import { Check, Plus, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { Check, ChevronDown, ChevronRight, Plus, Trash2, X } from "lucide-react";
 import { TODAY } from "../../data/fixtures";
 import { Button, IconButton, Badge, Field, Select, Icon } from "../ui";
 import { getProposalHeading, getProposalIconName } from "./assistantContext";
+
+function ProjectBoardDiffPreview({ proposal, setProposal, isCreate = false }) {
+  const columns = Array.isArray(proposal.columns) ? proposal.columns : [];
+  const addedColIds = new Set(
+    (proposal.addedColumns || []).map((c) => c.id || c.title),
+  );
+  const tasks = Array.isArray(proposal.tasks) ? proposal.tasks : [];
+
+  const [openCols, setOpenCols] = useState(() => {
+    if (tasks.length <= 6 && columns[0]?.id) {
+      return { [columns[0].id]: true };
+    }
+    return {};
+  });
+  const [expandedTasks, setExpandedTasks] = useState({});
+
+  const grouped = columns
+    .map((col) => ({
+      col,
+      items: tasks
+        .map((t, index) => ({ ...t, _idx: index }))
+        .filter((t) => t.columnId === col.id || t.columnTitle === col.title),
+    }))
+    .filter((g) => g.items.length > 0);
+
+  const updatedCount = tasks.filter((t) => t.mode === "update").length;
+  const createdCount = tasks.filter((t) => t.mode === "create" || isCreate).length;
+  const deletedCount = tasks.filter((t) => t.mode === "delete").length;
+  const addedColsCount = (proposal.addedColumns || []).length;
+
+  const allExpanded =
+    grouped.length > 0 && grouped.every((g) => Boolean(openCols[g.col.id]));
+
+  const handleToggleAll = () => {
+    if (allExpanded) {
+      setOpenCols({});
+    } else {
+      const next = {};
+      for (const g of grouped) next[g.col.id] = true;
+      setOpenCols(next);
+    }
+  };
+
+  const handleRemoveTask = (removeIdx) => {
+    const nextTasks = tasks.filter((_, i) => i !== removeIdx);
+    setProposal({
+      ...proposal,
+      tasks: nextTasks,
+      summary: {
+        addedColumnsCount: addedColsCount,
+        updatedTasksCount: nextTasks.filter((t) => t.mode === "update").length,
+        createdTasksCount: nextTasks.filter((t) => t.mode === "create").length,
+        deletedTasksCount: nextTasks.filter((t) => t.mode === "delete").length,
+      },
+    });
+  };
+
+  return (
+    <div className="pw-board-diff">
+      {/* Diff summary badges */}
+      <div className="pw-board-diff-summary">
+        {addedColsCount > 0 && (
+          <Badge tone="brand">
+            <span className="pw-tabular">
+              +{addedColsCount} {addedColsCount === 1 ? "column" : "columns"}
+            </span>
+          </Badge>
+        )}
+        {updatedCount > 0 && (
+          <Badge>
+            <span className="pw-tabular">~{updatedCount} updated</span>
+          </Badge>
+        )}
+        {createdCount > 0 && (
+          <Badge tone="teal">
+            <span className="pw-tabular">+{createdCount} new</span>
+          </Badge>
+        )}
+        {deletedCount > 0 && (
+          <Badge tone="danger">
+            <span className="pw-tabular">-{deletedCount} removed</span>
+          </Badge>
+        )}
+        {grouped.length > 1 && (
+          <button
+            type="button"
+            className="pw-board-diff-toggle-all"
+            onClick={handleToggleAll}
+          >
+            {allExpanded ? "Collapse all" : "Expand all"}
+          </button>
+        )}
+      </div>
+
+      {/* Ordered Column Strip */}
+      {columns.length > 0 && (
+        <div className="pw-board-diff-cols" aria-label="Target column order">
+          {columns.map((col) => {
+            const isNew =
+              addedColIds.has(col.id) || addedColIds.has(col.title);
+            return (
+              <span
+                key={col.id}
+                className={`pw-board-diff-col-chip ${isNew ? "is-new" : ""}`}
+              >
+                {isNew && <Plus size={10} aria-hidden="true" />}
+                {col.title}
+              </span>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Collapsible Column Accordions */}
+      {grouped.length > 0 && (
+        <div className="pw-board-diff-groups">
+          {grouped.map(({ col, items }) => {
+            const isOpen = Boolean(openCols[col.id]);
+            return (
+              <div key={col.id} className="pw-board-diff-group">
+                <button
+                  type="button"
+                  className="pw-board-diff-group-head"
+                  aria-expanded={isOpen}
+                  onClick={() =>
+                    setOpenCols((prev) => ({ ...prev, [col.id]: !prev[col.id] }))
+                  }
+                >
+                  {isOpen ? (
+                    <ChevronDown size={13} aria-hidden="true" />
+                  ) : (
+                    <ChevronRight size={13} aria-hidden="true" />
+                  )}
+                  <span className="pw-board-diff-group-title">{col.title}</span>
+                  <span className="pw-board-diff-group-count pw-tabular">
+                    {items.length} {items.length === 1 ? "task" : "tasks"}
+                  </span>
+                </button>
+
+                {isOpen && (
+                  <div className="pw-board-diff-task-list">
+                    {items.map((item) => {
+                      const taskKey = `${col.id}:${item._idx}`;
+                      const taskExpanded = Boolean(expandedTasks[taskKey]);
+                      const subtaskCount = (item.checklist || []).length;
+                      const modeLabel =
+                        item.mode === "update"
+                          ? "Update"
+                          : item.mode === "delete"
+                            ? "Delete"
+                            : "New";
+                      return (
+                        <div
+                          key={taskKey}
+                          className={`pw-board-diff-task ${item.mode || "create"}`}
+                        >
+                          <div className="pw-board-diff-task-row">
+                            <button
+                              type="button"
+                              className="pw-board-diff-task-expand"
+                              onClick={() =>
+                                setExpandedTasks((prev) => ({
+                                  ...prev,
+                                  [taskKey]: !prev[taskKey],
+                                }))
+                              }
+                              aria-expanded={taskExpanded}
+                              aria-label={`Inspect ${item.title}`}
+                            >
+                              {taskExpanded ? (
+                                <ChevronDown size={12} aria-hidden="true" />
+                              ) : (
+                                <ChevronRight size={12} aria-hidden="true" />
+                              )}
+                              <span
+                                className={`pw-board-diff-mode ${item.mode || "create"}`}
+                              >
+                                {modeLabel}
+                              </span>
+                              <span className="pw-board-diff-task-title">
+                                {item.title}
+                              </span>
+                            </button>
+                            {subtaskCount > 0 && (
+                              <span className="pw-board-diff-subcount pw-tabular">
+                                {subtaskCount} sub
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              className="pw-board-diff-task-rm"
+                              aria-label={`Exclude ${item.title}`}
+                              title="Exclude from update"
+                              onClick={() => handleRemoveTask(item._idx)}
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+
+                          {taskExpanded && (
+                            <div className="pw-board-diff-task-detail">
+                              {item.notes && (
+                                <p className="pw-board-diff-task-notes">
+                                  {item.notes}
+                                </p>
+                              )}
+                              {subtaskCount > 0 && (
+                                <ul className="pw-board-diff-subtasks">
+                                  {item.checklist.map((st, stIdx) => (
+                                    <li key={st.id || stIdx}>
+                                      {st.title || st.text}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <p className="pw-proposal-footnote">
+        Untouched columns and cards stay safe. Full 1-click Undo is available
+        after saving.
+      </p>
+    </div>
+  );
+}
 
 export default function AssistantProposalCard({
   proposal,
@@ -505,6 +741,13 @@ export default function AssistantProposalCard({
         </>
       )}
 
+      {proposal.type === "project_update" && (
+        <ProjectBoardDiffPreview
+          proposal={proposal}
+          setProposal={setProposal}
+        />
+      )}
+
       {proposal.type === "project" && (
         <>
           <Field
@@ -519,53 +762,26 @@ export default function AssistantProposalCard({
               setProposal({ ...proposal, description: e.target.value })
             }
           />
-          <Field label="Ordered steps (one per line)">
-            <textarea
-              rows="4"
-              value={(proposal.steps || []).join("\n")}
-              onChange={(e) =>
-                setProposal({
-                  ...proposal,
-                  steps: e.target.value.split("\n"),
-                })
-              }
+          {Array.isArray(proposal.tasks) && proposal.tasks.length > 0 ? (
+            <ProjectBoardDiffPreview
+              proposal={proposal}
+              setProposal={setProposal}
+              isCreate
             />
-          </Field>
-        </>
-      )}
-
-      {proposal.type === "routine" && (
-        <>
-          <Field
-            label="Routine title"
-            value={proposal.title || ""}
-            onChange={(e) => setProposal({ ...proposal, title: e.target.value })}
-          />
-          <Select
-            label="Repeat"
-            options={["Daily", "Weekdays", "Weekly"]}
-            value={proposal.repeat || "Daily"}
-            onChange={(e) =>
-              setProposal({ ...proposal, repeat: e.target.value })
-            }
-          />
-          <Field label="Steps (one per line)">
-            <textarea
-              rows="4"
-              value={(proposal.steps || [])
-                .map((s) => (typeof s === "string" ? s : s.title))
-                .join("\n")}
-              onChange={(e) =>
-                setProposal({
-                  ...proposal,
-                  steps: e.target.value.split("\n").map((line) => ({
-                    title: line,
-                    minutes: 10,
-                  })),
-                })
-              }
-            />
-          </Field>
+          ) : (
+            <Field label="Ordered steps (one per line)">
+              <textarea
+                rows="4"
+                value={(proposal.steps || []).join("\n")}
+                onChange={(e) =>
+                  setProposal({
+                    ...proposal,
+                    steps: e.target.value.split("\n"),
+                  })
+                }
+              />
+            </Field>
+          )}
         </>
       )}
 

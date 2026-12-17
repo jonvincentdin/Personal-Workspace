@@ -14,8 +14,7 @@ import {
   Heart,
   Mail,
   Layers,
-  Repeat2,
-  Workflow,
+  Sun,
   History,
   Flag,
   Trophy,
@@ -44,12 +43,12 @@ const icons = {
   Library: Folder,
   Lifestyle: Heart,
   Inbox: Mail,
+  Today: Sun,
   Calendar: CalendarDays,
   Tasks: ListTodo,
   Projects: Layers,
-  Routines: Repeat2,
-  Automations: Workflow,
   History,
+  "All Goals": Target,
   "Bucket List": Flag,
   "In Progress": Clock3,
   Milestones: Target,
@@ -86,19 +85,31 @@ export function Button({
   kind = "",
   className = "",
   icon: Glyph,
+  type = "button",
   ...props
 }) {
   return (
-    <button className={`pw-btn ${kind} ${className}`.trim()} {...props}>
+    <button
+      type={type}
+      className={`pw-btn ${kind} ${className}`.trim()}
+      {...props}
+    >
       {Glyph && <Glyph size={15} strokeWidth={1.8} />}
       <span>{children}</span>
     </button>
   );
 }
 
-export function IconButton({ label, children, className = "", ...props }) {
+export function IconButton({
+  label,
+  children,
+  className = "",
+  type = "button",
+  ...props
+}) {
   return (
     <button
+      type={type}
       className={`pw-icon-btn ${className}`.trim()}
       aria-label={label}
       title={label}
@@ -140,18 +151,21 @@ export function Select({ label, options, ...props }) {
   );
 }
 
-export function Segments({ items, value, onChange }) {
+export function Segments({ items, options, value, onChange }) {
   const groupId = useId();
+  const list = items || options || [];
   return (
     <div className="pw-segments" role="group" aria-label="View options">
-      {items.map((item) => {
-        const active = value === item;
+      {list.map((entry) => {
+        const itemVal = typeof entry === "string" ? entry : entry.value;
+        const itemLabel = typeof entry === "string" ? entry : entry.label;
+        const active = value === itemVal;
         return (
           <button
-            key={item}
+            key={itemVal}
             type="button"
             className={active ? "active" : ""}
-            onClick={() => onChange(item)}
+            onClick={() => onChange(itemVal)}
             aria-pressed={active}
           >
             {active && (
@@ -162,7 +176,7 @@ export function Segments({ items, value, onChange }) {
                 aria-hidden="true"
               />
             )}
-            <span>{item}</span>
+            <span>{itemLabel}</span>
           </button>
         );
       })}

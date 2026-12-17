@@ -1218,6 +1218,11 @@ function JsonStudio({ value, onChange, onReadyApi }) {
     [text, onChange],
   );
 
+  const applyTransformRef = useRef(applyTransform);
+  useEffect(() => {
+    applyTransformRef.current = applyTransform;
+  }, [applyTransform]);
+
   useEffect(() => {
     onReadyApi?.({
       validation,
@@ -1225,10 +1230,10 @@ function JsonStudio({ value, onChange, onReadyApi }) {
       setWrap,
       lines,
       setLines,
-      applyTransform,
+      applyTransform: (mode) => applyTransformRef.current?.(mode),
       openFind: () => cmViewRef.current && openSearchPanel(cmViewRef.current),
     });
-  }, [validation, wrap, lines, applyTransform, onReadyApi]);
+  }, [validation, wrap, lines, onReadyApi]);
 
   const lineCount = text ? text.split("\n").length : 1;
 
@@ -1407,23 +1412,28 @@ function PDFStudio({
     [annotations, zoom, comments, highlight, stamp, signature, checkedItems, onAnnotate],
   );
 
+  const syncPdfRef = useRef(syncPdfAnnotations);
+  useEffect(() => {
+    syncPdfRef.current = syncPdfAnnotations;
+  }, [syncPdfAnnotations]);
+
   useEffect(() => {
     onReadyApi?.({
       zoom,
       setZoom: (z) => {
         setZoom(z);
-        syncPdfAnnotations({ zoom: z });
+        syncPdfRef.current?.({ zoom: z });
       },
       highlight,
       toggleHighlight: () => {
         const next = !highlight;
         setHighlight(next);
-        syncPdfAnnotations({ highlight: next });
+        syncPdfRef.current?.({ highlight: next });
       },
       stamp,
       setStamp: (s) => {
         setStamp(s);
-        syncPdfAnnotations({ stamp: s });
+        syncPdfRef.current?.({ stamp: s });
       },
       signature,
       openSigning: () => setSigning(true),
@@ -1433,10 +1443,10 @@ function PDFStudio({
         if (!clean) return;
         const next = [...comments, clean];
         setComments(next);
-        syncPdfAnnotations({ comments: next });
+        syncPdfRef.current?.({ comments: next });
       },
     });
-  }, [zoom, highlight, stamp, signature, comments, syncPdfAnnotations, onReadyApi]);
+  }, [zoom, highlight, stamp, signature, comments, onReadyApi]);
 
   return (
     <>
@@ -1743,22 +1753,28 @@ function ImageStudio({
   const compareRef = useRef(null);
   const draggingSplit = useRef(false);
 
+  const [imgBroken, setImgBroken] = useState(false);
+
   const contentDataUrl =
     typeof file.content === "string" && file.content.trim().startsWith("data:image")
       ? file.content.trim()
       : "";
-  const resolvedImageUrl =
-    file.url ||
+  const safeDirectUrl =
+    file.mediaUrl ||
     contentDataUrl ||
     file.annotations?.dataUrl ||
     (file.storageKey && serverConnected ? `/api/v1/files/${file.id}/stream` : "") ||
     (file.annotations?.driveFileId && serverConnected
-      ? `/api/v1/drive/stream/${encodeURIComponent(file.annotations.driveFileId)}${
+      ? `/api/v1/drive/files/${encodeURIComponent(file.annotations.driveFileId)}/stream${
           file.annotations?.driveAccountKey
-            ? `?accountKey=${encodeURIComponent(file.annotations.driveAccountKey)}`
+            ? `?account=${encodeURIComponent(file.annotations.driveAccountKey)}`
             : ""
         }`
-      : "");
+      : "") ||
+    (typeof file.url === "string" && !file.url.startsWith("blob:") ? file.url : "") ||
+    file.url ||
+    "";
+  const resolvedImageUrl = safeDirectUrl;
 
   const hasCrop =
     cropRect.top > 0 ||
@@ -1872,41 +1888,56 @@ function ImageStudio({
     }
   }, [resolvedImageUrl, cropRect, rotation, grayscale, brightness, file.name, file.originalName]);
 
+  const imageActionsRef = useRef({
+    syncImg,
+    updateCrop,
+    resetAll,
+    downloadEditedImage,
+  });
+  useEffect(() => {
+    imageActionsRef.current = {
+      syncImg,
+      updateCrop,
+      resetAll,
+      downloadEditedImage,
+    };
+  }, [syncImg, updateCrop, resetAll, downloadEditedImage]);
+
   useEffect(() => {
     onReadyApi?.({
       rotation,
       rotate90: () => {
         const r = (rotation + 90) % 360;
         setRotation(r);
-        syncImg({ rotation: r });
+        imageActionsRef.current.syncImg?.({ rotation: r });
       },
       zoom,
       setZoom: (z) => {
         setZoom(z);
-        syncImg({ zoom: z });
+        imageActionsRef.current.syncImg?.({ zoom: z });
       },
       grayscale,
       toggleGrayscale: () => {
         const next = !grayscale;
         setGrayscale(next);
-        syncImg({ grayscale: next });
+        imageActionsRef.current.syncImg?.({ grayscale: next });
       },
       brightness,
       setBrightness: (b) => {
         setBrightness(b);
-        syncImg({ brightness: b });
+        imageActionsRef.current.syncImg?.({ brightness: b });
       },
       cropRect,
-      updateCrop,
+      updateCrop: (next) => imageActionsRef.current.updateCrop?.(next),
       compareMode,
       setCompareMode,
       annotation,
       setAnnotation: (val) => {
         setAnnotation(val);
-        syncImg({ annotation: val });
+        imageActionsRef.current.syncImg?.({ annotation: val });
       },
-      resetAll,
-      downloadEditedImage,
+      resetAll: () => imageActionsRef.current.resetAll?.(),
+      downloadEditedImage: () => imageActionsRef.current.downloadEditedImage?.(),
     });
   }, [
     rotation,
@@ -1916,10 +1947,6 @@ function ImageStudio({
     cropRect,
     compareMode,
     annotation,
-    syncImg,
-    updateCrop,
-    resetAll,
-    downloadEditedImage,
     onReadyApi,
   ]);
 
@@ -2067,9 +2094,11 @@ function ImageStudio({
       )}
 
       <div className="pw-image-ground">
-        {!resolvedImageUrl ? (
+        {!resolvedImageUrl || imgBroken ? (
           <div className="pw-notice">
-            This image file does not have a local preview available.
+            {imgBroken
+              ? "This image binary is no longer cached on the server. Re-import the image into Library to save it permanently."
+              : "This image file does not have a local preview available."}
           </div>
         ) : compareMode ? (
           <div
@@ -2134,7 +2163,12 @@ function ImageStudio({
           </div>
         ) : (
           <div className="pw-image-preview">
-            <img src={resolvedImageUrl} alt={file.name} style={editedStyle} />
+            <img
+              src={resolvedImageUrl}
+              alt={file.name}
+              style={editedStyle}
+              onError={() => setImgBroken(true)}
+            />
             {annotation && (
               <span className="pw-image-annotation">{annotation}</span>
             )}
@@ -2142,27 +2176,38 @@ function ImageStudio({
         )}
       </div>
 
-      <div className="pw-editor-tools">
-        <Field
-          label="Annotation text"
-          value={annotation}
-          onChange={(e) => {
-            setAnnotation(e.target.value);
-            syncImg({ annotation: e.target.value });
-          }}
-        />
-        <Button kind="primary" onClick={downloadEditedImage}>
-          Download edited image
-        </Button>
-        {resolvedImageUrl && (
-          <a
-            className="pw-btn"
-            href={resolvedImageUrl}
-            download={file.originalName || file.name + ".png"}
+      <div className="pw-image-footer-bar">
+        <div className="pw-image-caption-input">
+          <label htmlFor={`pw-img-caption-${file.id}`}>Caption</label>
+          <input
+            id={`pw-img-caption-${file.id}`}
+            type="text"
+            placeholder="Add an annotation or caption…"
+            value={annotation}
+            onChange={(e) => {
+              setAnnotation(e.target.value);
+              syncImg({ annotation: e.target.value });
+            }}
+          />
+        </div>
+        <div className="pw-image-footer-actions">
+          {resolvedImageUrl && !imgBroken && (
+            <a
+              className="pw-btn"
+              href={resolvedImageUrl}
+              download={file.originalName || file.name + ".png"}
+            >
+              Download original
+            </a>
+          )}
+          <Button
+            kind="primary"
+            onClick={downloadEditedImage}
+            disabled={!resolvedImageUrl || imgBroken}
           >
-            Download original
-          </a>
-        )}
+            Download edited image
+          </Button>
+        </div>
       </div>
     </>
   );
@@ -3532,6 +3577,8 @@ function FormatInspectorBody({
   );
 }
 
+const EMPTY_ANNOTATIONS = Object.freeze({});
+
 /* --------------------------------------------------------------------------
    Main Unified Editors Studio Shell
    -------------------------------------------------------------------------- */
@@ -3558,6 +3605,7 @@ export default function Editors({ fullscreen = false }) {
   const file = (data?.files || []).find((f) => f.id === id && !f.deleted);
 
   const [closing, setClosing] = useState(null);
+  const [closingMode, setClosingMode] = useState("tab"); // "tab" | "back"
   const [conflict, setConflict] = useState(false);
   const [history, setHistory] = useState(false);
   const [annotationDrafts, setAnnotationDrafts] = useState({});
@@ -3696,6 +3744,20 @@ export default function Editors({ fullscreen = false }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [file, drafts, annotationDrafts, save, notify]);
 
+  const change = useCallback(
+    (next) => {
+      setDrafts((prev) => ({ ...prev, [id]: next }));
+    },
+    [id, setDrafts],
+  );
+
+  const changeAnnotations = useCallback(
+    (nextAnnot) => {
+      setAnnotationDrafts((prev) => ({ ...prev, [id]: nextAnnot }));
+    },
+    [id],
+  );
+
   if (!file) {
     return (
       <Empty
@@ -3737,25 +3799,26 @@ export default function Editors({ fullscreen = false }) {
   }
 
   const value = drafts[id] ?? file.content;
-  const activeAnnotations = annotationDrafts[id] ?? file.annotations ?? {};
+  const activeAnnotations =
+    annotationDrafts[id] ?? file.annotations ?? EMPTY_ANNOTATIONS;
   const dirty =
     (drafts[id] !== undefined && drafts[id] !== file.content) ||
     annotationDrafts[id] !== undefined;
 
-  function change(next) {
-    setDrafts((prev) => ({ ...prev, [id]: next }));
+  function getLibraryReturnPath(targetDoc = file) {
+    const folder = targetDoc?.folder
+      ? `?${new URLSearchParams({ folder: targetDoc.folder })}`
+      : "";
+    return `/workspace/app-drive${folder}`;
   }
 
-  function changeAnnotations(nextAnnot) {
-    setAnnotationDrafts((prev) => ({ ...prev, [id]: nextAnnot }));
-  }
-
-  function closeDoc(docId, discard = false) {
+  function closeDoc(docId, discard = false, forceLibrary = false) {
     const targetDoc = data.files.find((f) => f.id === docId);
     const hasUnsaved =
       (drafts[docId] !== undefined && drafts[docId] !== targetDoc?.content) ||
       annotationDrafts[docId] !== undefined;
     if (!discard && hasUnsaved) {
+      setClosingMode(forceLibrary ? "back" : "tab");
       setClosing(docId);
       return;
     }
@@ -3771,12 +3834,17 @@ export default function Editors({ fullscreen = false }) {
       delete n[docId];
       return n;
     });
-    if (id === docId) {
+    if (forceLibrary) {
+      navigate(getLibraryReturnPath(targetDoc));
+    } else if (id === docId) {
       navigate(
-        next.length ? "/workspace/editor/" + next.at(-1) : "/workspace/app-drive",
+        next.length
+          ? "/workspace/editor/" + next.at(-1)
+          : getLibraryReturnPath(targetDoc),
       );
     }
     setClosing(null);
+    setClosingMode("tab");
   }
 
   function handleExport(format) {
@@ -3922,8 +3990,12 @@ export default function Editors({ fullscreen = false }) {
   }
 
   function handleBack() {
-    if (dirty) setClosing(file.id);
-    else navigate("/workspace/app-drive");
+    if (dirty) {
+      setClosingMode("back");
+      setClosing(file.id);
+    } else {
+      navigate(getLibraryReturnPath(file));
+    }
   }
 
   function handleRename(nextName) {
@@ -4430,12 +4502,16 @@ export default function Editors({ fullscreen = false }) {
           </p>
           <div className="pw-form-actions">
             <Button onClick={() => setClosing(null)}>Cancel</Button>
-            <Button onClick={() => closeDoc(closing, true)}>Discard draft</Button>
+            <Button
+              onClick={() => closeDoc(closing, true, closingMode === "back")}
+            >
+              Discard draft
+            </Button>
             <Button
               kind="primary"
               onClick={() => {
                 save(data.files.find((f) => f.id === closing));
-                closeDoc(closing, true);
+                closeDoc(closing, true, closingMode === "back");
               }}
             >
               Save & close

@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getPool } from "./pool.js";
 import { hashSecret } from "../server/crypto.js";
+import { ensureAchievementDefinitions } from "../server/workspaceRepository.js";
 import { initialData } from "../src/data/fixtures.js";
 
 export async function seedUserWorkspace(client, userId, fixture = initialData) {
@@ -52,10 +53,6 @@ export async function runSeed() {
       "tasks",
       "goals",
       "projects",
-      "routine_templates",
-      "routine_runs",
-      "automation_rules",
-      "automation_runs",
       "files",
       "workout_presets",
       "workout_sessions",
@@ -70,56 +67,7 @@ export async function runSeed() {
     }
 
     // Seed achievement definitions (rule catalog, not sample user data)
-    const achievements = [
-      [
-        "ach-first-dream",
-        "First Dream Realized",
-        "Complete one bucket-list goal.",
-        "Bronze",
-        1,
-        "/goals/completed",
-      ],
-      [
-        "ach-big-task",
-        "Big Task Complete",
-        "Complete a task marked as a major milestone.",
-        "Bronze",
-        1,
-        "/plan/history",
-      ],
-      [
-        "ach-project-finisher",
-        "Project Finisher",
-        "Complete every required step in a project.",
-        "Silver",
-        1,
-        "/plan/projects",
-      ],
-      [
-        "ach-strong-start",
-        "A Strong Start",
-        "Finish your first workout.",
-        "Bronze",
-        1,
-        "/lifestyle/streaks",
-      ],
-      [
-        "ach-workout-consistency",
-        "Workout Consistency",
-        "Log workouts on seven distinct training dates.",
-        "Silver",
-        7,
-        "/lifestyle/streaks",
-      ],
-    ];
-    for (const [id, title, cond, tier, target, src] of achievements) {
-      await client.query(
-        `INSERT INTO achievement_definitions (id, title, condition_text, tier, target_value, source_path)
-         VALUES ($1,$2,$3,$4,$5,$6)
-         ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, condition_text = EXCLUDED.condition_text`,
-        [id, title, cond, tier, target, src],
-      );
-    }
+    await ensureAchievementDefinitions(client);
 
     const jonPass = hashSecret("personal-space-2026");
     await client.query(

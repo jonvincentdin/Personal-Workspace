@@ -5,6 +5,11 @@ import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import { query } from "../db/pool.js";
 import { encryptVaultValue, decryptVaultValue } from "./crypto.js";
+import {
+  findTargetProject,
+  normalizeBoardColumns,
+  parseStructuredProjectBoardPrompt,
+} from "./projectBoardSync.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootEnvPath = path.resolve(__dirname, "../.env");
@@ -207,6 +212,47 @@ export function saveAiCredentialsToEnv() {
   // No-op: AI credentials are no longer written to .env; use saveAiConnectorsForUser instead.
 }
 
+export function resolveKosmosEndpoints(baseUrl, { hasImage = false } = {}) {
+  const cleanBase = String(baseUrl || "http://localhost:11434")
+    .trim()
+    .replace(/\/+$/, "");
+  const originMatch = /^(https?:\/\/[^/]+)/i.exec(cleanBase);
+  const origin = originMatch ? originMatch[1] : cleanBase;
+  const pathPart = cleanBase.slice(origin.length).replace(/\/+$/, "");
+
+  // Explicit terminal endpoint (e.g. /v1/chat/completions, /api/chat, /chat, /api/generate)
+  if (/\/(chat\/completions|chat|completions|generate)$/i.test(pathPart)) {
+    return [cleanBase];
+  }
+
+  // OpenAI-compatible version prefix (e.g. http://127.0.0.1:8000/v1)
+  if (/\/v1$/i.test(pathPart)) {
+    return hasImage
+      ? [`${origin}/api/chat`, `${cleanBase}/chat/completions`]
+      : [`${cleanBase}/chat/completions`, `${origin}/api/chat`];
+  }
+
+  // API prefix (e.g. http://127.0.0.1:8000/api)
+  if (/\/api$/i.test(pathPart)) {
+    return [`${cleanBase}/chat`, `${origin}/v1/chat/completions`, `${cleanBase}/generate`];
+  }
+
+  // Origin or custom base prefix
+  return hasImage
+    ? [
+        `${cleanBase}/api/chat`,
+        `${cleanBase}/v1/chat/completions`,
+        `${cleanBase}/chat`,
+        `${cleanBase}/api/generate`,
+      ]
+    : [
+        `${cleanBase}/v1/chat/completions`,
+        `${cleanBase}/api/chat`,
+        `${cleanBase}/chat`,
+        `${cleanBase}/api/generate`,
+      ];
+}
+
 async function callKosmosLocalAi({
   baseUrl,
   model,
@@ -251,24 +297,9 @@ async function callKosmosLocalAi({
   // Try explicit URL if path is already included, plus standard local AI routes.
   // When an image is attached, prefer Kosmos native `/api/chat` with `attachments: [{ name, kind: "image", mime_type, data_url }]`
   // before falling back to OpenAI `/v1/chat/completions`.
-  const hasCustomPath = /\/(v1|api|chat|generate|completions)/i.test(
-    cleanBase.replace(/^https?:\/\/[^/]+/, ""),
-  );
-  const endpoints = hasCustomPath
-    ? [cleanBase]
-    : image?.dataUrl
-      ? [
-          `${cleanBase}/api/chat`,
-          `${cleanBase}/v1/chat/completions`,
-          `${cleanBase}/chat`,
-          `${cleanBase}/api/generate`,
-        ]
-      : [
-          `${cleanBase}/v1/chat/completions`,
-          `${cleanBase}/api/chat`,
-          `${cleanBase}/chat`,
-          `${cleanBase}/api/generate`,
-        ];
+  const endpoints = resolveKosmosEndpoints(cleanBase, {
+    hasImage: allImages.some((i) => i?.dataUrl),
+  });
 
   let lastErr = null;
   for (const endpoint of endpoints) {
@@ -290,6 +321,8 @@ async function callKosmosLocalAi({
               message: `${systemPrompt}\n\nUser request: ${text}`,
               messages: ollamaMessages,
               use_web: false,
+              max_tokens: 8192,
+              options: { num_predict: 8192 },
               stream: false,
               ...(image?.dataUrl
                 ? {
@@ -319,6 +352,8 @@ async function callKosmosLocalAi({
                 ? { images: [image.base64], image: image.dataUrl }
                 : {}),
               temperature: 0.4,
+              max_tokens: 8192,
+              options: { num_predict: 8192 },
               stream: false,
             };
 
@@ -411,6 +446,7 @@ async function invokeSingleAiConnector(
         contents: [{ role: "user", parts: userParts }],
         generationConfig: {
           temperature: 0.4,
+          maxOutputTokens: 8192,
           responseMimeType: "application/json",
         },
       }),
@@ -453,7 +489,7 @@ async function invokeSingleAiConnector(
       },
       body: JSON.stringify({
         model,
-        max_tokens: 1400,
+        max_tokens: 8192,
         system: systemPrompt,
         messages: [{ role: "user", content: anthropicContent }],
       }),
@@ -494,6 +530,7 @@ async function invokeSingleAiConnector(
     body: JSON.stringify({
       model,
       temperature: 0.4,
+      max_tokens: 8192,
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: openAiUserContent },
@@ -507,6 +544,370 @@ async function invokeSingleAiConnector(
   return json?.choices?.[0]?.message?.content || "";
 }
 
+export function orderConnectorsForRequest(
+  enabledConnectors = [],
+  { connectorId = "", engine = "" } = {},
+) {
+  const list = Array.isArray(enabledConnectors) ? [...enabledConnectors] : [];
+  if (list.length <= 1) return list;
+
+  const targetId = String(connectorId || "").trim();
+  if (targetId) {
+    const idx = list.findIndex((c) => c.id === targetId);
+    if (idx > 0) {
+      const [chosen] = list.splice(idx, 1);
+      return [chosen, ...list];
+    }
+    if (idx === 0) return list;
+  }
+
+  if (engine === "kosmos" || engine === "local") {
+    const kosmosFirst = list.filter(
+      (c) => c.provider === "kosmos" || c.provider === "ollama",
+    );
+    const others = list.filter(
+      (c) => c.provider !== "kosmos" && c.provider !== "ollama",
+    );
+    return [...kosmosFirst, ...others];
+  }
+
+  if (engine === "cloud") {
+    const cloudFirst = list.filter(
+      (c) => c.provider !== "kosmos" && c.provider !== "ollama",
+    );
+    const kosmosFallback = list.filter(
+      (c) => c.provider === "kosmos" || c.provider === "ollama",
+    );
+    return [...cloudFirst, ...kosmosFallback];
+  }
+
+  return list;
+}
+
+export function detectPromptDomains({
+  text = "",
+  ragContext = "",
+  hasAttachedDocs = false,
+  hasImages = false,
+  companion = "max",
+} = {}) {
+  const q = String(text || "");
+  const hasRag = Boolean(String(ragContext || "").trim());
+
+  const asksLibraryListing =
+    /\b(my\s+(?:library|docs?|documents?|files?|notes?|drive|folders?)|in\s+(?:my\s+)?(?:library|app\s*drive|drive|files?)|what(?:'s| is)\s+in\s+(?:my\s+)?(?:library|drive|files?|docs?)|list\s+(?:my\s+)?(?:files?|docs?|documents?|notes?)|document\s+library)\b/i.test(
+      q,
+    );
+  const asksDraftDoc =
+    /\b((?:draft|write|create|save|make)\s+(?:a\s+|an\s+|new\s+)?(?:note|doc|document|study\s+guide|guide|summary|markdown|md|csv|json|docx|spreadsheet|file)|summarize\s+(?:this|the|my)?\s*(?:doc|document|note|file))\b/i.test(
+      q,
+    );
+  const docs = Boolean(hasAttachedDocs || hasRag || asksLibraryListing || asksDraftDoc);
+
+  const hasListStructure = /(?:^|\n)\s*(?:\d+[.)]|[-*•])\s+/m.test(q);
+  const tasks =
+    /\b(task|tasks|subtask|subtasks|todo|to-do|checklist|schedule|calendar|deadline|deadlines|assignment|assignments|homework|remind|reminder|reschedule|complete\s+task|finish\s+task|delete\s+task|remove\s+task|update\s+task|rename\s+task|edit\s+task|today'?s?\s+plan|my\s+day|my\s+week)\b/i.test(
+      q,
+    ) || hasListStructure;
+
+  const projects =
+    /\b(project|projects|kanban|board|boards|column|columns|sprint|roadmap)\b/i.test(
+      q,
+    );
+
+  const goals =
+    /\b(goal|goals|bucket\s*list|dream|dreams|milestone|milestones|achievement|achievements)\b/i.test(
+      q,
+    );
+
+  const workouts =
+    /\b(workout|workouts|exercise|exercises|gym|squats?|push-?ups?|plank|dumbbells?|cardio|workout\s+preset|fitness\s+routine|training\s+session|streak|streaks)\b/i.test(
+      q,
+    );
+
+  const nutrition =
+    /\b(meal|meals|food|calories?|kcal|protein|macros?|carbs|breakfast|lunch|dinner|snack|nutrition|ate|log\s+(?:my\s+)?(?:meal|food|lunch|dinner|breakfast))\b/i.test(
+      q,
+    );
+
+  const measurements =
+    /\b(weight|height|bmi|body\s+measurement|measurements|body\s+check-?in|waist|\b\d+(?:\.\d+)?\s*(?:kg|lbs)\b)\b/i.test(
+      q,
+    );
+
+  const overview =
+    /\b(workspace\s+overview|overview\s+of\s+my\s+(?:workspace|day|week)|everything\s+in\s+my\s+workspace|daily\s+briefing)\b/i.test(
+      q,
+    );
+
+  const anyExplicit =
+    docs || tasks || projects || goals || workouts || nutrition || measurements || overview;
+
+  return {
+    docs,
+    asksLibraryListing,
+    tasks: tasks || overview || (hasImages && !anyExplicit),
+    projects: projects || overview,
+    goals: goals || overview,
+    workouts: workouts || (!anyExplicit && companion === "badi" && !hasImages),
+    nutrition: nutrition || (hasImages && !anyExplicit),
+    measurements,
+    overview,
+    hasImages,
+    anyExplicit,
+  };
+}
+
+export function buildDynamicSystemPrompt({
+  companion = "max",
+  text = "",
+  today = "",
+  tasks = [],
+  goals = [],
+  projects = [],
+  files = [],
+  presets = [],
+  sessions = [],
+  meals = [],
+  measurements = [],
+  ragContext = "",
+  hasAttachedDocs = false,
+  activeProjectId = "",
+  allImages = [],
+} = {}) {
+  const focusedProject = findTargetProject(projects, { text, activeProjectId });
+  const baseDomains = detectPromptDomains({
+    text,
+    ragContext,
+    hasAttachedDocs,
+    hasImages: allImages.length > 0,
+    companion,
+  });
+  const mentionsFocusedByName = Boolean(
+    focusedProject &&
+      String(text || "")
+        .toLowerCase()
+        .includes(String(focusedProject.title || "").trim().toLowerCase()),
+  );
+  const domains = {
+    ...baseDomains,
+    projects: baseDomains.projects || mentionsFocusedByName,
+    anyExplicit: baseDomains.anyExplicit || mentionsFocusedByName,
+  };
+
+  const lines = [
+    `You are Folio AI, a concise personal assistant inside Folio. Today is ${today}.`,
+  ];
+
+  // Dynamically include ONLY the live workspace context relevant to the user's request
+  const contextLines = [];
+
+  if (domains.docs) {
+    if (domains.asksLibraryListing && files.length) {
+      const compactIndex = files
+        .slice(0, 20)
+        .map(
+          (f) =>
+            `[id:${f.id}] "${f.name}" (${String(f.type || "note").toUpperCase()}, ${f.folder_name || "Personal"})`,
+        )
+        .join("; ");
+      contextLines.push(`Library files (${files.length}): ${compactIndex}.`);
+    } else if (domains.asksLibraryListing) {
+      contextLines.push("Library files (0): none yet.");
+    }
+    if (ragContext) {
+      contextLines.push(
+        "ATTACHED / MATCHED DOCUMENT EXCERPTS (ground your answer in these; cite titles):",
+        ragContext,
+      );
+    }
+  }
+
+  // When a specific project board is targeted, send full detail ONLY for that board and skip unrelated global task dumps
+  const isTargetedProjectBoard = Boolean(domains.projects && focusedProject);
+
+  if (domains.projects) {
+    if (focusedProject) {
+      const cols = normalizeBoardColumns(focusedProject.columns);
+      const colSummary = cols
+        .map((c) => `[id:${c.id}] "${c.title}"${c.done ? " (done)" : ""}`)
+        .join(" -> ");
+      const boardTasks = tasks.filter(
+        (t) =>
+          t.project_id === focusedProject.id ||
+          t.projectId === focusedProject.id ||
+          String(t.project_name || t.project || "").toLowerCase() ===
+            String(focusedProject.title || "").toLowerCase(),
+      );
+      const tasksByCol = cols
+        .map((c) => {
+          const inCol = boardTasks.filter(
+            (t) =>
+              (t.column_id || t.columnId || cols[0]?.id) === c.id,
+          );
+          return `${c.title}: ${
+            inCol.length
+              ? inCol
+                  .slice(0, 25)
+                  .map((t) => `[id:${t.id}] "${t.title}"`)
+                  .join(", ")
+              : "empty"
+          }`;
+        })
+        .join(" | ");
+      contextLines.push(
+        `TARGET PROJECT [id:${focusedProject.id}] "${focusedProject.title}"${focusedProject.description ? ` — ${focusedProject.description}` : ""}`,
+        `Target columns (ordered): ${colSummary}.`,
+        `Existing tasks on "${focusedProject.title}": ${tasksByCol}.`,
+      );
+      const otherProjects = projects
+        .filter((p) => p.id !== focusedProject.id)
+        .slice(0, 8);
+      if (otherProjects.length) {
+        contextLines.push(
+          `Other projects: ${otherProjects.map((p) => `[id:${p.id}] "${p.title}"`).join(", ")}.`,
+        );
+      }
+    } else {
+      contextLines.push(
+        `Projects (${projects.length}): ${projects.length ? projects.slice(0, 10).map((p) => `[id:${p.id}] "${p.title}"`).join(", ") : "none"}.`,
+      );
+    }
+  }
+
+  if (domains.tasks && !isTargetedProjectBoard) {
+    const taskList = tasks.length
+      ? tasks
+          .slice(0, 15)
+          .map(
+            (t) =>
+              `[id:${t.id}] "${t.title}" (${t.status}, ${t.priority || "Medium"}, ${t.scheduled_date || "unscheduled"}${t.scheduled_time ? ` ${t.scheduled_time}` : ""})`,
+          )
+          .join("; ")
+      : "none";
+    contextLines.push(`Tasks (${tasks.length}): ${taskList}.`);
+    if (projects.length && !domains.projects) {
+      contextLines.push(
+        `Project names: ${projects.slice(0, 8).map((p) => `"${p.title}"`).join(", ")}.`,
+      );
+    }
+  }
+
+  if (domains.goals) {
+    contextLines.push(
+      `Goals (${goals.length}): ${goals.length ? goals.slice(0, 10).map((g) => `"${g.title}" (${g.status || "Planned"}, ${g.target_date || "undated"})`).join("; ") : "none"}.`,
+    );
+  }
+
+  if (domains.workouts) {
+    contextLines.push(
+      `Workout presets (${presets.length}): ${presets.length ? presets.slice(0, 10).map((p) => `[id:${p.id}] "${p.title}" (${p.duration_minutes}m)`).join(", ") : "none"}.`,
+    );
+    if (sessions.length) {
+      contextLines.push(
+        `Recent workouts: ${sessions.slice(0, 5).map((s) => `"${s.title}" (${s.session_date}, ${s.minutes}m)`).join("; ")}.`,
+      );
+    }
+  }
+
+  if (domains.nutrition) {
+    contextLines.push(
+      `Recent meals (${meals.length}): ${meals.length ? meals.slice(0, 6).map((m) => `"${m.food_name}" (${m.meal_type}, ${m.calories}kcal, ${m.protein_g}g P, ${m.entry_date})`).join("; ") : "none"}.`,
+    );
+  }
+
+  if (domains.measurements) {
+    contextLines.push(
+      `Recent measurements: ${measurements.length ? measurements.slice(0, 3).map((m) => `${m.measured_on}: ${m.weight_kg}kg, ${m.height_cm}cm`).join("; ") : "none"}.`,
+    );
+  }
+
+  if (contextLines.length) {
+    lines.push("Live Folio context:", ...contextLines);
+  }
+
+  // Dynamically include ONLY the action schemas relevant to the request
+  const schemas = [];
+  if (domains.tasks || !domains.anyExplicit) {
+    schemas.push(
+      'task: { "type": "task", "title": "...", "date": "YYYY-MM-DD", "time": "HH:MM", "duration": 45, "priority": "Low"|"Medium"|"High"|"Urgent"|"None", "project": "Personal", "notes": "", "checklist": [{ "title": "Subtask", "done": false }] }',
+      'tasks_batch (2+ tasks): { "type": "tasks_batch", "title": "Batch label", "items": [{ "title": "...", "date": "YYYY-MM-DD", "time": "HH:MM", "duration": 45, "priority": "Medium", "project": "Personal", "notes": "", "checklist": [{ "title": "Subtask", "done": false }] }] }',
+    );
+  }
+  if (domains.tasks) {
+    schemas.push(
+      'task_update: { "type": "task_update", "taskId": "id", "title": "...", "date": "YYYY-MM-DD", "time": "HH:MM", "priority": "Medium", "status": "To do"|"In progress"|"Completed", "project": "Personal", "notes": "", "checklist": [{ "title": "Subtask", "done": false }] }',
+      'task_complete: { "type": "task_complete", "taskId": "id", "title": "..." }',
+      'task_delete: { "type": "task_delete", "taskId": "id", "title": "..." }',
+    );
+  }
+  if (domains.projects) {
+    schemas.push(
+      'project_update (modify existing Kanban board, columns, and tasks in-place): { "type": "project_update", "projectId": "existing project id", "projectTitle": "Existing project title", "columns": [{ "id": "optional existing id", "title": "Column name", "done": false, "insertBefore": "optional existing column title" }], "tasks": [{ "action": "upsert"|"delete", "taskId": "existing task id if updating else empty", "column": "Column name", "title": "Task title", "notes": "Concise description", "checklist": [{ "title": "Subtask", "done": false }], "date": "", "time": "", "priority": "None", "linkedNote": "" }] }',
+      'project (create brand-new Kanban board): { "type": "project", "title": "...", "description": "...", "color": "#007AFF", "columns": [{ "title": "To Do" }, { "title": "Doing" }, { "title": "Done", "done": true }], "tasks": [{ "column": "To Do", "title": "Task 1", "notes": "", "checklist": [{ "title": "Subtask", "done": false }], "date": "", "time": "", "priority": "None", "linkedNote": "" }] }',
+    );
+  }
+  if (domains.goals) {
+    schemas.push(
+      'goal: { "type": "goal", "title": "...", "category": "Personal"|"Career"|"Health"|"Travel"|"Creative"|"Finance"|"Learning", "date": "", "milestones": ["Step 1", "Step 2"] }',
+    );
+  }
+  if (domains.docs || !domains.anyExplicit) {
+    schemas.push(
+      'document: { "type": "document", "name": "Title", "docType": "note"|"md"|"docx"|"txt"|"csv"|"json", "folder": "Personal"|"Projects"|"Travel", "content": "..." }',
+    );
+  }
+  if (domains.nutrition) {
+    schemas.push(
+      'meal: { "type": "meal", "food": "...", "mealType": "Breakfast"|"Lunch"|"Dinner"|"Snack", "portion": "1 serving", "calories": 550, "protein": 35, "date": "YYYY-MM-DD", "notes": "" }',
+    );
+  }
+  if (domains.measurements) {
+    schemas.push(
+      'measurement: { "type": "measurement", "weight": 70, "height": 172, "date": "YYYY-MM-DD", "notes": "" }',
+    );
+  }
+  if (domains.workouts) {
+    schemas.push(
+      'workout: { "type": "workout", "title": "Preset title", "presetId": "id or empty" }',
+      'workout_preset: { "type": "workout_preset", "title": "...", "equipment": "No equipment"|"Dumbbells"|"Full gym", "duration": 25, "exercises": [{ "name": "Push-ups", "sets": 3, "reps": "12", "rest": 45 }] }',
+    );
+  }
+
+  lines.push(
+    "",
+    'Respond ONLY with valid JSON (no markdown fences): { "reply": "Concise 1-3 sentence reply.", "table": null|{ "title": "...", "columns": ["..."], "rows": [{ "cells": ["..."], "path": "/plan/tasks or /workspace/editor/ID or null" }] }, "proposal": null|<one action below> }',
+    "Allowed actions:",
+    ...schemas.map((s) => `- ${s}`),
+    "Rules:",
+    "- Focus strictly on the user's request and Folio workspace data. No external URLs or web citations.",
+    "- Set `proposal` to null for pure questions, summaries, or lists/tables without workspace edits.",
+  );
+
+  if (domains.projects) {
+    lines.push(
+      '- When updating an existing project (adding/reordering columns, updating existing tasks, or adding tasks into columns), ALWAYS use `project_update` with its `projectId` and NEVER create a duplicate project. Match existing task IDs when updating them, preserve untouched columns, and leave `date: ""`, `time: ""`, `priority: "None"`, and `linkedNote: ""` blank unless the user explicitly sets them.',
+    );
+  }
+  if (domains.tasks && !isTargetedProjectBoard) {
+    lines.push(
+      "- For 2+ tasks, use `tasks_batch` with one item per task (preserving descriptions in `notes` and subtasks in `checklist`). For editing/deleting an existing task, use `task_update`/`task_delete` with its `taskId`.",
+    );
+  }
+  if (domains.docs && ragContext) {
+    lines.push(
+      "- Ground document answers strictly in the attached/matched excerpts above; never invent facts.",
+    );
+  }
+  if (allImages.length > 0) {
+    lines.push(
+      `- VISUAL ATTACHMENTS (${allImages.length}: ${allImages.map((im) => `"${im.name || "image"}"`).join(", ")}): Inspect the attached image pixels directly to answer, transcribe, or extract tasks/meals/notes.`,
+    );
+  }
+
+  return lines.join("\n");
+}
+
 export async function generateCompanionResponse({
   userId = null,
   companion = "max",
@@ -515,14 +916,16 @@ export async function generateCompanionResponse({
   tasks = [],
   goals = [],
   projects = [],
-  routines = [],
   files = [],
   presets = [],
   sessions = [],
   meals = [],
   measurements = [],
   ragContext = "",
+  hasAttachedDocs = false,
+  activeProjectId = "",
   engine,
+  connectorId = "",
   image = null,
   images = [],
 }) {
@@ -535,97 +938,29 @@ export async function generateCompanionResponse({
     return null;
   }
 
-  // Order connectors by preference, keeping ALL enabled connectors in the fallback chain
-  let orderedConnectors = enabledConnectors;
-  if (engine === "kosmos" || engine === "local") {
-    const kosmosFirst = enabledConnectors.filter(
-      (c) => c.provider === "kosmos" || c.provider === "ollama",
-    );
-    const others = enabledConnectors.filter(
-      (c) => c.provider !== "kosmos" && c.provider !== "ollama",
-    );
-    orderedConnectors = [...kosmosFirst, ...others];
-  } else if (engine === "cloud") {
-    const cloudFirst = enabledConnectors.filter(
-      (c) => c.provider !== "kosmos" && c.provider !== "ollama",
-    );
-    const kosmosFallback = enabledConnectors.filter(
-      (c) => c.provider === "kosmos" || c.provider === "ollama",
-    );
-    orderedConnectors = [...cloudFirst, ...kosmosFallback];
-  }
+  // Order connectors by explicit connectorId or engine preference, keeping ALL enabled connectors in the fallback chain
+  const orderedConnectors = orderConnectorsForRequest(enabledConnectors, {
+    connectorId,
+    engine,
+  });
 
-  const isLifestyleFocus = companion === "badi";
-  const persona = isLifestyleFocus
-    ? "You are Folio AI, the calm, professional personal assistant inside Folio, currently focused on lifestyle, workouts, nutrition, body check-ins, and everyday wellbeing."
-    : "You are Folio AI, the calm, professional personal assistant inside Folio, helping across planning, tasks, projects, routines, goals, library documents, and lifestyle.";
-
-  const fileSummary = files.length
-    ? files
-        .slice(0, 30)
-        .map((f) => {
-          const snippet = String(f.content || "")
-            .replace(/<[^>]*>/g, " ")
-            .replace(/\s+/g, " ")
-            .trim()
-            .slice(0, 80);
-          return `[id:${f.id}] "${f.name}" (type:${String(f.type || "note").toUpperCase()}, folder:${f.folder_name || "Personal"}, modified:${f.modified_date || today}${f.favorite ? ", favorite" : ""}${snippet ? `, preview:"${snippet}"` : ""})`;
-        })
-        .join("; ")
-    : "none yet";
-
-  const systemPrompt = [
-    persona,
-    `Today's date is ${today}.`,
-    "You have DIRECT read-only access to the user's live Folio data below (never claim you lack access to their library, documents, tasks, goals, or lifestyle records):",
-    `Document Library & Files (${files.length} total): ${fileSummary}.`,
-    `Active workspace tasks (${tasks.length}): ${tasks.length ? tasks.slice(0, 20).map((t) => `[id:${t.id}] "${t.title}" (${t.status}, priority:${t.priority || "Medium"}, ${t.scheduled_date || "unscheduled"} ${t.scheduled_time || ""})`).join("; ") : "none yet"}.`,
-    `Active projects (${projects.length}): ${projects.length ? projects.slice(0, 8).map((p) => `"${p.title}"`).join(", ") : "none yet"}.`,
-    `Saved routines (${routines.length}): ${routines.length ? routines.slice(0, 8).map((r) => `"${r.title}" (${r.repeat_rule || "Daily"})`).join(", ") : "none yet"}.`,
-    `Active bucket-list goals (${goals.length}): ${goals.length ? goals.slice(0, 10).map((g) => `"${g.title}" (${g.status || "Planned"}, ${g.target_date || "no date"})`).join("; ") : "none yet"}.`,
-    `Saved workout presets (${presets.length}): ${presets.length ? presets.map((p) => `[id:${p.id}] "${p.title}" (${p.duration_minutes} min)`).join(", ") : "none yet"}.`,
-    `Recent workout sessions (${sessions.length}): ${sessions.length ? sessions.slice(0, 6).map((s) => `"${s.title}" on ${s.session_date} (${s.minutes}m)`).join(", ") : "none yet"}.`,
-    `Recent meals (${meals.length}): ${meals.length ? meals.slice(0, 10).map((m) => `"${m.food_name}" (${m.meal_type}, ${m.calories} kcal, ${m.protein_g}g protein, ${m.entry_date})`).join("; ") : "none yet"}.`,
-    `Latest body measurements (${measurements.length}): ${measurements.length ? measurements.slice(0, 4).map((m) => `${m.measured_on}: ${m.weight_kg}kg, ${m.height_cm}cm`).join("; ") : "none yet"}.`,
-    ...(ragContext
-      ? [
-          "",
-          "RETRIEVED WORKSPACE DOCUMENTS (RAG KNOWLEDGE BASE — ground your answer in these excerpts and cite document titles when relevant):",
-          ragContext,
-        ]
-      : []),
-    "",
-    "Respond ONLY with a valid JSON object matching this exact schema (no markdown code fences):",
-    "{",
-    '  "reply": "Your clear, concise, professional reply (1-3 sentences).",',
-    '  "table": null OR { "title": "Table title", "columns": ["Col 1", "Col 2", ...], "rows": [{ "cells": ["Val 1", "Val 2", ...], "path": "/workspace/editor/FILE_ID or /plan/tasks or null" }] },',
-    '  "proposal": null OR one of these 13 action types:',
-    '    1. Single task: { "type": "task", "title": "...", "date": "YYYY-MM-DD", "time": "HH:MM", "duration": 45, "priority": "Low"|"Medium"|"High"|"Urgent"|"None", "project": "Personal", "repeat": "Weekdays"|"Daily"|"Weekly"|"Never", "reminder": "10 minutes before"|"30 minutes before"|"None", "notes": "", "checklist": [{ "title": "Step 1", "done": false }] }',
-    '    2. Multiple tasks at once (e.g. from syllabus/schedule): { "type": "tasks_batch", "title": "Batch label", "items": [{ "title": "...", "date": "YYYY-MM-DD", "time": "HH:MM", "duration": 45, "priority": "Medium", "project": "Personal" }] }',
-    '    3. Complete existing task: { "type": "task_complete", "taskId": "matching id from active tasks", "title": "Task title" }',
-    '    4. Edit / update existing task: { "type": "task_update", "taskId": "matching id from active tasks", "title": "Updated title", "date": "YYYY-MM-DD", "time": "HH:MM", "duration": 45, "priority": "None"|"Low"|"Medium"|"High"|"Urgent", "status": "To do"|"In progress"|"Blocked"|"Completed"|"Skipped", "project": "Personal", "notes": "Detailed notes", "checklist": [{ "title": "Step 1", "done": false }] }',
-    '    5. Delete existing task: { "type": "task_delete", "taskId": "matching id from active tasks", "title": "Task title" }',
-    '    6. Bucket-list goal: { "type": "goal", "title": "...", "category": "Personal"|"Travel"|"Learning"|"Health"|"Creative", "date": "", "milestones": ["Step 1", "Step 2", "Step 3"] }',
-    '    7. Multi-step project: { "type": "project", "title": "...", "description": "...", "color": "#4169E1", "steps": ["Step 1", "Step 2", "Step 3"] }',
-    '    8. Reusable routine: { "type": "routine", "title": "...", "repeat": "Daily"|"Weekdays"|"Weekly", "steps": [{ "title": "Step 1", "minutes": 10 }] }',
-    '    9. Note or Document: { "type": "document", "name": "Document title", "docType": "note"|"md"|"docx"|"txt"|"csv"|"json", "folder": "Personal"|"Projects"|"Travel", "content": "Rich HTML for note/docx or Markdown/CSV/JSON/text content" }',
-    '   10. Meal / Nutrition entry (also great for food photos): { "type": "meal", "food": "Meal name", "mealType": "Breakfast"|"Lunch"|"Dinner"|"Snack", "portion": "1 serving", "calories": 550, "protein": 35, "date": "YYYY-MM-DD", "notes": "" }',
-    '   11. Body measurement check-in: { "type": "measurement", "weight": 70, "height": 172, "date": "YYYY-MM-DD", "notes": "" }',
-    '   12. Start existing workout: { "type": "workout", "title": "Preset title", "presetId": "matching preset id or empty string" }',
-    '   13. Create new workout preset: { "type": "workout_preset", "title": "Preset title", "equipment": "No equipment"|"Dumbbells"|"Full gym", "duration": 25, "exercises": [{ "name": "Push-ups", "sets": 3, "reps": "12", "rest": 45 }] }',
-    "}",
-    "Rules:",
-    "- STRICT WORKSPACE-ONLY SCOPE: Only answer using the user's Folio data above and the 13 workspace actions listed. NEVER include external sources, web search results, external URLs, markdown links, or outside citations in your reply. If asked about anything outside Folio, briefly explain that you only help with actions and records inside this workspace.",
-    "- Pick the most accurate proposal type for what the user asked (or showed in an image).",
-    "- ALWAYS use `task_update` when the user asks to edit, update, rename, reschedule, change date/time, change priority/status/project/repeat/reminder, add notes, or add checklist steps to an existing task from Active workspace tasks. NEVER say you updated a task with `proposal: null`.",
-    "- ALWAYS use `task_delete` when the user asks to delete, remove, or cancel an existing task from Active workspace tasks.",
-    "- ALWAYS use `tasks_batch` whenever the user lists 2 or more tasks/items (via bullets, numbers, newlines, commas, semicolons, 'and', or phrases like 'make a task for these', 'create tasks for these', 'turn this into tasks') OR uploads an image with multiple assignments/deadlines. Create one separate entry in `items` for each distinct task.",
-    "- Use `document` if the user asks to draft/write/save a note, study guide, summary, markdown file, spreadsheet CSV, or JSON.",
-    "- Use `meal` if the user logs food or attaches a meal photo asking to log/estimate calories & macros.",
-    "- Set `proposal` to null if the user is just asking a question, requesting a list/table, or chatting without requesting a workspace change.",
-    "- Whenever the user asks what is in their library/documents/files, tasks, goals, meals, workouts, or measurements—or explicitly asks for a table/list—populate `table` with real rows from the data above (using `/workspace/editor/<id>` as `path` for documents).",
-    "- When RETRIEVED WORKSPACE DOCUMENTS are provided above, read them carefully to answer questions accurately, summarize key details, compare documents, or extract real tasks/notes/tables directly from their text. Never invent facts not present in the documents.",
-  ].join("\n");
+  const systemPrompt = buildDynamicSystemPrompt({
+    companion,
+    text,
+    today,
+    tasks,
+    goals,
+    projects,
+    files,
+    presets,
+    sessions,
+    meals,
+    measurements,
+    ragContext,
+    hasAttachedDocs,
+    activeProjectId,
+    allImages,
+  });
 
   let rawText = "";
   let usedConnector = null;
@@ -670,7 +1005,7 @@ export async function generateCompanionResponse({
     "task_complete",
     "goal",
     "project",
-    "routine",
+    "project_update",
     "document",
     "meal",
     "measurement",
@@ -680,8 +1015,28 @@ export async function generateCompanionResponse({
     "task_delete",
   ];
 
-  try {
-    const parsed = JSON.parse(cleaned);
+  const tryParseJson = (str) => {
+    try {
+      return JSON.parse(str);
+    } catch {
+      const firstBrace = str.indexOf("{");
+      const lastBrace = str.lastIndexOf("}");
+      if (firstBrace >= 0 && lastBrace > firstBrace) {
+        const sliced = str
+          .slice(firstBrace, lastBrace + 1)
+          .replace(/,\s*([}\]])/g, "$1");
+        try {
+          return JSON.parse(sliced);
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    }
+  };
+
+  const parsed = tryParseJson(cleaned);
+  if (parsed && typeof parsed === "object") {
     const validTable =
       parsed.table &&
       Array.isArray(parsed.table.columns) &&
@@ -715,15 +1070,63 @@ export async function generateCompanionResponse({
       provider: activeProvider,
       model,
     };
-  } catch {
+  }
+
+  // Never dump raw truncated JSON into chat — recover structured board updates cleanly if applicable
+  const looksLikeJsonEnvelope =
+    /^\s*\{\s*"(?:reply|proposal|table)"\s*:/i.test(cleaned);
+  const extractedReplyMatch = looksLikeJsonEnvelope
+    ? /"reply"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(cleaned)
+    : null;
+  let extractedReply = "";
+  if (extractedReplyMatch) {
+    try {
+      extractedReply = JSON.parse(`"${extractedReplyMatch[1]}"`).trim();
+    } catch {
+      extractedReply = extractedReplyMatch[1].trim();
+    }
+  }
+
+  const recoveredBoard = parseStructuredProjectBoardPrompt(
+    text,
+    projects,
+    tasks,
+    activeProjectId,
+  );
+  if (recoveredBoard) {
+    const s = recoveredBoard.summary;
     return {
-      reply: rawText.trim() || "I’m here to help with your workspace.",
+      reply:
+        extractedReply ||
+        (recoveredBoard.type === "project_update"
+          ? `Prepared board update for "${recoveredBoard.projectTitle}" (+${s.addedColumnsCount} columns, ${s.updatedTasksCount} updated, +${s.createdTasksCount} new tasks). Review below before confirming.`
+          : `Prepared "${recoveredBoard.title}" with ${recoveredBoard.columns.length} columns and ${recoveredBoard.tasks.length} tasks. Review below before confirming.`),
+      table: null,
+      proposal: recoveredBoard,
+      provider: activeProvider,
+      model,
+    };
+  }
+
+  if (looksLikeJsonEnvelope) {
+    return {
+      reply:
+        extractedReply ||
+        "The model response was cut off before finishing its structured JSON. Try switching to Gemini or splitting this into a smaller request.",
       table: null,
       proposal: null,
       provider: activeProvider,
       model,
     };
   }
+
+  return {
+    reply: rawText.trim() || "I’m here to help with your workspace.",
+    table: null,
+    proposal: null,
+    provider: activeProvider,
+    model,
+  };
 }
 
 const OAUTH_STATE_TTL_MS = 15 * 60 * 1000;

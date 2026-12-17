@@ -132,6 +132,17 @@ subtitles display as plain text.
 | `npm run test` | Runs the Vitest automated integration, security, isolation, and editor test suite |
 | `npm run db:migrate` | Applies tracked SQL migrations in `db/migrations/` to the Neon development branch |
 | `npm run db:seed` | Initializes default accounts and achievement definitions with zero sample data |
+| `npm run mcp:stdio` | Runs the local Folio MCP `stdio` bridge (`mcp/folio-mcp.js`) for stdio-only desktop AI clients |
+
+## Folio MCP Server (Connect External AI Clients)
+
+Folio includes a zero-dependency, stateless **Model Context Protocol (MCP)** server at `POST /api/v1/mcp` (works on both `localhost` and Vercel Production) plus a local `stdio` bridge at `mcp/folio-mcp.js`.
+
+1. Open **Settings → Connected Apps → Folio MCP Server → Manage MCP**.
+2. Generate a Personal Access Token (`flio_mcp_...`) with **Read & Write** or **Read-Only** scope (stored SHA-256 hashed in Neon `mcp_tokens`).
+3. Copy the ready-to-paste **Remote HTTP** or **Local stdio** JSON snippet directly into Antigravity, Claude Desktop, Cursor, or any MCP-compatible client.
+
+External AI clients get 22 structured tools across Tasks, Kanban Project Boards (`update_project_board` with Safe Merge, Smart Dedup & `dryRun` previews), Goals, Library Documents (`.note`, `.docx`, `.xlsx`, `.md`, `.txt`, `.csv`, `.json`), and Lifestyle—while **Private Vault is permanently excluded** and every write is logged to `audit_events`.
 
 ## Security & Honest External Integration Boundaries
 

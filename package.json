@@ -12,7 +12,8 @@
     "preview": "vite preview",
     "test": "vitest run --testTimeout=20000",
     "db:migrate": "node db/migrate.js",
-    "db:seed": "node db/seed.js"
+    "db:seed": "node db/seed.js",
+    "mcp:stdio": "node mcp/folio-mcp.js"
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.4",

@@ -51,6 +51,21 @@ import {
   retrieveDocumentContext,
   buildDeterministicRagAnswer,
 } from "./ragEngine.js";
+import {
+  DEFAULT_BOARD_COLUMNS,
+  findTargetProject,
+  parseStructuredProjectBoardPrompt,
+  reconcileProjectColumns,
+  reconcileProjectTasks,
+} from "./projectBoardSync.js";
+import {
+  authenticateMcpToken,
+  createMcpToken,
+  extractBearerToken,
+  handleMcpJsonRpcPayload,
+  listMcpTokensAndActivity,
+  revokeMcpToken,
+} from "./mcpServer.js";
 import { initialData, TODAY } from "../src/data/fixtures.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1472,8 +1487,6 @@ export function createApp() {
           (Array.isArray(ws.tasks) ? ws.tasks.length : 0) +
           (Array.isArray(ws.goals) ? ws.goals.length : 0) +
           (Array.isArray(ws.projects) ? ws.projects.length : 0) +
-          (Array.isArray(ws.routines) ? ws.routines.length : 0) +
-          (Array.isArray(ws.automations) ? ws.automations.length : 0) +
           (Array.isArray(ws.files) ? ws.files.length : 0) +
           (Array.isArray(ws.presets) ? ws.presets.length : 0) +
           (Array.isArray(ws.sessions) ? ws.sessions.length : 0) +
@@ -1530,10 +1543,6 @@ export function createApp() {
           "tasks",
           "goals",
           "projects",
-          "routine_templates",
-          "routine_runs",
-          "automation_rules",
-          "automation_runs",
           "files",
           "folders",
           "workout_presets",
@@ -1557,7 +1566,7 @@ export function createApp() {
   });
 
   // ============================================================================
-  // PLAN: TASKS, PROJECTS, DEPENDENCIES (DAG), ROUTINES, AUTOMATIONS, CALENDAR
+  // PLAN: TODAY / CALENDAR, TASKS, PROJECTS (KANBAN), DEPENDENCIES (DAG)
   // ============================================================================
 
   app.get("/api/v1/tasks", requireAuth, async (req, res) => {
@@ -1583,13 +1592,13 @@ export function createApp() {
       const row = await withTransaction(async (client) => {
         const r = await client.query(
           `INSERT INTO tasks (
-            id, user_id, project_name, project_id, goal_id, title, notes, status, priority,
+            id, user_id, project_name, project_id, column_id, sort_order, goal_id, title, notes, status, priority,
             scheduled_date, scheduled_time, deadline, duration_minutes,
             repeat_rule, repeat_days, repeat_interval, month_rule, repeat_end,
             missed_policy, reminder, tags, major, vibration, linked_note_id,
             checklist, attachments, occurrences, archived
           ) VALUES (
-            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30
           )
           ON CONFLICT (id) DO UPDATE SET
             title = EXCLUDED.title,
@@ -1601,6 +1610,8 @@ export function createApp() {
             req.userId,
             req.body?.project || "Personal",
             req.body?.projectId || null,
+            req.body?.columnId || "",
+            Number(req.body?.sortOrder || 0),
             req.body?.goalId || null,
             title,
             req.body?.notes || "",
@@ -1676,31 +1687,34 @@ export function createApp() {
         const r = await client.query(
           `UPDATE tasks SET
             project_name = $3,
-            goal_id = $4,
-            title = $5,
-            notes = $6,
-            status = $7,
-            priority = $8,
-            scheduled_date = $9,
-            scheduled_time = $10,
-            deadline = $11,
-            duration_minutes = $12,
-            repeat_rule = $13,
-            repeat_days = $14,
-            repeat_interval = $15,
-            month_rule = $16,
-            repeat_end = $17,
-            missed_policy = $18,
-            reminder = $19,
-            tags = $20,
-            major = $21,
-            vibration = $22,
-            linked_note_id = $23,
-            checklist = $24,
-            attachments = $25,
-            occurrences = $26,
-            completed_at = $27,
-            archived = $28,
+            project_id = $4,
+            column_id = $5,
+            sort_order = $6,
+            goal_id = $7,
+            title = $8,
+            notes = $9,
+            status = $10,
+            priority = $11,
+            scheduled_date = $12,
+            scheduled_time = $13,
+            deadline = $14,
+            duration_minutes = $15,
+            repeat_rule = $16,
+            repeat_days = $17,
+            repeat_interval = $18,
+            month_rule = $19,
+            repeat_end = $20,
+            missed_policy = $21,
+            reminder = $22,
+            tags = $23,
+            major = $24,
+            vibration = $25,
+            linked_note_id = $26,
+            checklist = $27,
+            attachments = $28,
+            occurrences = $29,
+            completed_at = $30,
+            archived = $31,
             version = version + 1,
             updated_at = NOW()
           WHERE id = $1 AND user_id = $2
@@ -1709,6 +1723,9 @@ export function createApp() {
             req.params.id,
             req.userId,
             next.project || "Personal",
+            next.projectId || null,
+            next.columnId || "",
+            Number(next.sortOrder || 0),
             next.goalId || null,
             next.title.trim(),
             next.notes || "",
@@ -1835,21 +1852,27 @@ export function createApp() {
       );
     }
     const id = req.body?.id || crypto.randomUUID();
-    const steps = Array.isArray(req.body?.steps)
-      ? req.body.steps
-      : ["Research", "Outline", "Create", "Review", "Finish"].map((t) => ({
-          title: t,
-          done: false,
-        }));
+    const columns =
+      Array.isArray(req.body?.columns) && req.body.columns.length > 0
+        ? req.body.columns
+        : [
+            { id: "todo", title: "To Do", done: false },
+            { id: "doing", title: "Doing", done: false },
+            { id: "done", title: "Done", done: true },
+          ];
     const r = await query(
-      `INSERT INTO projects (id, user_id, title, description, steps)
-       VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+      `INSERT INTO projects (id, user_id, title, description, color, status, columns, target_date, linked_note_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
       [
         id,
         req.userId,
         title,
         req.body?.description || "",
-        JSON.stringify(steps),
+        req.body?.color || "#007AFF",
+        req.body?.status || "active",
+        JSON.stringify(columns),
+        req.body?.targetDate || "",
+        req.body?.linkedNoteId || "",
       ],
     );
     return res.status(201).json({ data: mapProjectRow(r.rows[0]) });
@@ -1867,20 +1890,49 @@ export function createApp() {
     const next = { ...cur, ...req.body };
     const row = await withTransaction(async (client) => {
       const r = await client.query(
-        `UPDATE projects SET title = $3, description = $4, steps = $5, version = version + 1, updated_at = NOW()
+        `UPDATE projects
+         SET title = $3,
+             description = $4,
+             color = $5,
+             status = $6,
+             columns = $7,
+             target_date = $8,
+             linked_note_id = $9,
+             archived_at = $10,
+             version = version + 1,
+             updated_at = NOW()
          WHERE id = $1 AND user_id = $2 RETURNING *`,
         [
           req.params.id,
           req.userId,
           next.title,
-          next.description,
-          JSON.stringify(next.steps || []),
+          next.description || "",
+          next.color || "#007AFF",
+          next.status || "active",
+          JSON.stringify(next.columns || cur.columns),
+          next.targetDate || "",
+          next.linkedNoteId || "",
+          next.archived ? new Date().toISOString() : null,
         ],
       );
       await evaluateAchievements(client, req.userId);
       return r.rows[0];
     });
     return res.json({ data: mapProjectRow(row) });
+  });
+
+  app.delete("/api/v1/projects/:id", requireAuth, async (req, res) => {
+    await withTransaction(async (client) => {
+      await client.query(
+        "UPDATE tasks SET project_id = NULL, column_id = '' WHERE project_id = $1 AND user_id = $2",
+        [req.params.id, req.userId],
+      );
+      await client.query(
+        "DELETE FROM projects WHERE id = $1 AND user_id = $2",
+        [req.params.id, req.userId],
+      );
+    });
+    return res.json({ data: { deleted: true } });
   });
 
   app.post(
@@ -2157,11 +2209,8 @@ export function createApp() {
     let storageKey = null;
     let sizeBytes = Buffer.byteLength(String(req.body?.content || ""), "utf8");
 
+    let storedContent = String(req.body?.content || "");
     if (req.body?.base64Data) {
-      const userDir = path.join(storageRoot, req.userId);
-      fs.mkdirSync(userDir, { recursive: true });
-      const safeFileName = `${id}-${path.basename(req.body?.originalName || name).replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-      const fullPath = path.join(userDir, safeFileName);
       const buf = Buffer.from(req.body.base64Data, "base64");
       if (buf.length > 10 * 1024 * 1024) {
         return sendError(
@@ -2171,8 +2220,23 @@ export function createApp() {
           "Files over 10 MB are not supported.",
         );
       }
-      fs.writeFileSync(fullPath, buf);
-      storageKey = `${req.userId}/${safeFileName}`;
+      const mime = String(req.body?.mimeType || "application/octet-stream");
+      if (
+        (type === "image" || mime.startsWith("image/")) &&
+        !storedContent.startsWith("data:image/")
+      ) {
+        storedContent = `data:${mime.startsWith("image/") ? mime : "image/png"};base64,${req.body.base64Data}`;
+      }
+      try {
+        const userDir = path.join(storageRoot, req.userId);
+        fs.mkdirSync(userDir, { recursive: true });
+        const safeFileName = `${id}-${path.basename(req.body?.originalName || name).replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+        const fullPath = path.join(userDir, safeFileName);
+        fs.writeFileSync(fullPath, buf);
+        storageKey = `${req.userId}/${safeFileName}`;
+      } catch {
+        // Serverless read-only filesystem fallback: inline content persists in Neon
+      }
       sizeBytes = buf.length;
     }
 
@@ -2191,7 +2255,7 @@ export function createApp() {
         type,
         req.body?.mimeType || "text/plain",
         req.body?.source || "App copy",
-        req.body?.content || "",
+        storedContent,
         storageKey,
         sizeBytes,
         Boolean(req.body?.favorite),
@@ -2387,22 +2451,36 @@ export function createApp() {
       return sendError(res, 404, "NOT_FOUND", "File not found.");
     }
     const f = r.rows[0];
-    if (!f.storage_key) {
-      return sendError(
-        res,
-        404,
-        "BINARY_NOT_FOUND",
-        "No stored local media file found for this record.",
-      );
+    const inlineDataSource =
+      (typeof f.content === "string" && f.content.trim().startsWith("data:")
+        ? f.content.trim()
+        : "") ||
+      (typeof f.annotations?.dataUrl === "string" &&
+      f.annotations.dataUrl.trim().startsWith("data:")
+        ? f.annotations.dataUrl.trim()
+        : "");
+    let fullPath = "";
+    if (f.storage_key) {
+      const normalized = path
+        .normalize(f.storage_key)
+        .replace(/^(\.\.(\/|\\|$))+/, "");
+      const candidate = path.resolve(storageRoot, normalized);
+      if (
+        candidate.startsWith(path.resolve(storageRoot, req.userId)) &&
+        fs.existsSync(candidate)
+      ) {
+        fullPath = candidate;
+      }
     }
-    const normalized = path
-      .normalize(f.storage_key)
-      .replace(/^(\.\.(\/|\\|$))+/, "");
-    const fullPath = path.resolve(storageRoot, normalized);
-    if (
-      !fullPath.startsWith(path.resolve(storageRoot, req.userId)) ||
-      !fs.existsSync(fullPath)
-    ) {
+    if (!fullPath) {
+      const inlineMatch = /^data:([^;]+);base64,(.+)$/.exec(inlineDataSource);
+      if (inlineMatch) {
+        const buf = Buffer.from(inlineMatch[2], "base64");
+        res.setHeader("Content-Type", inlineMatch[1] || f.mime_type || "image/png");
+        res.setHeader("Cache-Control", "private, max-age=3600");
+        res.setHeader("Content-Length", String(buf.length));
+        return res.status(200).send(buf);
+      }
       return sendError(
         res,
         404,
@@ -2591,23 +2669,28 @@ export function createApp() {
     try {
       const connectors = await listAiConnectorsForUser(userId, { includeSecrets: false });
       const enabled = connectors.filter((c) => c.enabled);
-      const hasCloud = enabled.some((c) => c.provider !== "kosmos" && c.provider !== "ollama");
-      const hasKosmos = enabled.some((c) => c.provider === "kosmos" || c.provider === "ollama");
-      const firstCloud = enabled.find((c) => c.provider !== "kosmos" && c.provider !== "ollama");
-      const firstKosmos = enabled.find((c) => c.provider === "kosmos" || c.provider === "ollama");
+      const isLocalProvider = (p) => p === "kosmos" || p === "ollama";
+      const hasCloud = enabled.some((c) => !isLocalProvider(c.provider));
+      const hasKosmos = enabled.some((c) => isLocalProvider(c.provider));
+      const primary = enabled[0] || null;
+      const firstCloud = enabled.find((c) => !isLocalProvider(c.provider));
+      const firstKosmos = enabled.find((c) => isLocalProvider(c.provider));
+      const primaryIsKosmos = Boolean(primary && isLocalProvider(primary.provider));
       return {
         ...base,
         aiManagedByHost: false,
         aiConnectorsCount: enabled.length,
         aiConnectors: connectors,
+        activeConnectorId: primary?.id || "",
+        activeConnectorLabel: primary?.label || "",
         aiConfigured: enabled.length > 0,
         cloudAiConfigured: hasCloud,
         kosmosConfigured: hasKosmos,
-        aiMode: hasCloud ? "cloud" : hasKosmos ? "kosmos" : "cloud",
-        aiProvider: enabled[0]?.provider || "gemini",
+        aiMode: primary ? (primaryIsKosmos ? "kosmos" : "cloud") : "cloud",
+        aiProvider: primary?.provider || "gemini",
         aiCloudProvider: firstCloud?.provider || "gemini",
         aiCloudModel: firstCloud?.model || "gemini-2.5-flash",
-        aiModel: enabled[0]?.model || "gemini-2.5-flash",
+        aiModel: primary?.model || "gemini-2.5-flash",
         kosmosModel: firstKosmos?.model || "kosmos",
         kosmosBaseUrl: firstKosmos?.baseUrl || "http://localhost:11434",
       };
@@ -2639,11 +2722,56 @@ export function createApp() {
     }
   });
 
-  // Backwards-compatible AI config route (stores as connector in Neon Postgres)
+  // Switch active AI connector/model or engine mode by promoting the chosen connector to priority #1 in Neon Postgres
   app.post("/api/v1/integrations/ai/config", requireAuth, async (req, res) => {
     try {
+      const requestedConnectorId = String(req.body?.connectorId || "").trim();
+      const requestedMode = String(req.body?.mode || "").trim().toLowerCase();
+      const existing = await listAiConnectorsForUser(req.userId, {
+        includeSecrets: true,
+      });
+
+      let reordered = null;
+      if (requestedConnectorId && existing.length > 0) {
+        const idx = existing.findIndex((c) => c.id === requestedConnectorId);
+        if (idx >= 0) {
+          const chosen = { ...existing[idx], enabled: true };
+          reordered = [
+            chosen,
+            ...existing.filter((c) => c.id !== requestedConnectorId),
+          ];
+        }
+      } else if (
+        (requestedMode === "kosmos" ||
+          requestedMode === "local" ||
+          requestedMode === "cloud") &&
+        existing.length > 0
+      ) {
+        const isLocal = (c) => c.provider === "kosmos" || c.provider === "ollama";
+        const matchesMode = (c) =>
+          requestedMode === "cloud" ? !isLocal(c) : isLocal(c);
+        const matchIdx =
+          existing.findIndex((c) => c.enabled && matchesMode(c)) >= 0
+            ? existing.findIndex((c) => c.enabled && matchesMode(c))
+            : existing.findIndex((c) => matchesMode(c));
+        if (matchIdx >= 0) {
+          const chosen = { ...existing[matchIdx], enabled: true };
+          reordered = [
+            chosen,
+            ...existing.filter((_, i) => i !== matchIdx),
+          ];
+        }
+      }
+
+      if (reordered) {
+        await saveAiConnectorsForUser(req.userId, reordered);
+      }
+
+      const connectors = await listAiConnectorsForUser(req.userId, {
+        includeSecrets: false,
+      });
       const providers = await getProvidersForUser(req.userId);
-      return res.json({ data: { providers } });
+      return res.json({ data: { connectors, providers } });
     } catch (err) {
       return sendError(res, 500, "INTERNAL_ERROR", err.message);
     }
@@ -2840,7 +2968,7 @@ function buildWorkspaceTableQuery(text, ctx) {
             g.status || "Planned",
             g.target_date || g.date || "No date",
           ],
-          path: "/goals/bucket-list",
+          path: `/goals/all-goals?goal=${g.id}`,
         })),
       },
     };
@@ -2982,6 +3110,8 @@ function buildWorkspaceTableQuery(text, ctx) {
       const companion = req.body?.companion === "badi" ? "badi" : "max";
       const requestedEngine =
         req.body?.engine === "local" ? "kosmos" : req.body?.engine;
+      const requestedConnectorId = String(req.body?.connectorId || "").trim();
+      const activeProjectId = String(req.body?.activeProjectId || "").trim();
       if (!text && !image) {
         return sendError(
           res,
@@ -3000,7 +3130,6 @@ function buildWorkspaceTableQuery(text, ctx) {
         tasksRes,
         goalsRes,
         projectsRes,
-        routinesRes,
         filesRes,
         presetsRes,
         sessionsRes,
@@ -3008,7 +3137,7 @@ function buildWorkspaceTableQuery(text, ctx) {
         measurementsRes,
       ] = await Promise.all([
         query(
-          "SELECT id, title, status, priority, scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE ORDER BY created_at DESC LIMIT 30",
+          "SELECT id, title, notes, status, priority, project_id, project_name, column_id, sort_order, checklist, linked_note_id, scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE ORDER BY sort_order ASC, created_at DESC LIMIT 100",
           [req.userId],
         ),
         query(
@@ -3016,15 +3145,11 @@ function buildWorkspaceTableQuery(text, ctx) {
           [req.userId],
         ),
         query(
-          "SELECT id, title FROM projects WHERE user_id = $1 AND archived_at IS NULL ORDER BY created_at DESC LIMIT 12",
+          "SELECT id, title, description, color, columns, target_date, linked_note_id FROM projects WHERE user_id = $1 AND archived_at IS NULL ORDER BY created_at DESC LIMIT 20",
           [req.userId],
         ),
         query(
-          "SELECT id, title, repeat_rule FROM routine_templates WHERE user_id = $1 ORDER BY created_at DESC LIMIT 12",
-          [req.userId],
-        ),
-        query(
-          "SELECT id, name, type, folder_name, modified_date, favorite, source, content, annotations FROM files WHERE user_id = $1 AND deleted = FALSE AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 60",
+          "SELECT id, name, type, mime_type, storage_key, folder_name, modified_date, favorite, source, content, annotations FROM files WHERE user_id = $1 AND deleted = FALSE AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 60",
           [req.userId],
         ),
         query(
@@ -3049,7 +3174,6 @@ function buildWorkspaceTableQuery(text, ctx) {
         tasks: tasksRes.rows,
         goals: goalsRes.rows,
         projects: projectsRes.rows,
-        routines: routinesRes.rows,
         files: filesRes.rows,
         presets: presetsRes.rows,
         sessions: sessionsRes.rows,
@@ -3057,15 +3181,137 @@ function buildWorkspaceTableQuery(text, ctx) {
         measurements: measurementsRes.rows,
       };
 
-      const ragResult =
-        images.length > 0 && !documentIds.length
-          ? { contextBlock: "", sources: [], matches: [] }
-          : retrieveDocumentContext({
-              query: text,
-              files: filesRes.rows,
-              pinnedDocIds: documentIds,
-              documentDrafts,
-            });
+      // Resolve image files selected from Library (documentIds) or explicitly named in prompt
+      const isImageFileRow = (row) =>
+        row &&
+        (String(row.type || "").toLowerCase() === "image" ||
+          String(row.mime_type || "").toLowerCase().startsWith("image/"));
+
+      const extractLibraryImage = (row) => {
+        if (!row) return null;
+        const candidates = [
+          typeof row.content === "string" ? row.content.trim() : "",
+          typeof row.annotations?.dataUrl === "string"
+            ? row.annotations.dataUrl.trim()
+            : "",
+        ];
+        for (const c of candidates) {
+          const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(c);
+          if (m && m[2].length < 12_000_000) {
+            return {
+              mimeType: m[1],
+              base64: m[2],
+              dataUrl: c,
+              name: row.name || "library-image",
+            };
+          }
+        }
+        if (row.storage_key) {
+          try {
+            const normalized = path
+              .normalize(row.storage_key)
+              .replace(/^(\.\.(\/|\\|$))+/, "");
+            const fullPath = path.resolve(storageRoot, normalized);
+            if (
+              fullPath.startsWith(path.resolve(storageRoot, req.userId)) &&
+              fs.existsSync(fullPath)
+            ) {
+              const stat = fs.statSync(fullPath);
+              if (stat.size > 0 && stat.size <= 9 * 1024 * 1024) {
+                const buf = fs.readFileSync(fullPath);
+                const base64 = buf.toString("base64");
+                const mimeType =
+                  row.mime_type && row.mime_type.startsWith("image/")
+                    ? row.mime_type
+                    : "image/png";
+                return {
+                  mimeType,
+                  base64,
+                  dataUrl: `data:${mimeType};base64,${base64}`,
+                  name: row.name || "library-image",
+                };
+              }
+            }
+          } catch {
+            // Fall through if disk file unavailable
+          }
+        }
+        return null;
+      };
+
+      const mergedImages = [...images];
+      const seenImgSigs = new Set(
+        mergedImages.map((i) => `${i.mimeType}:${String(i.base64 || "").slice(0, 64)}`),
+      );
+      const attachedImageStatusById = new Map();
+      const lowerPrompt = text.toLowerCase();
+
+      const candidateLibraryImageRows = filesRes.rows.filter((row) => {
+        if (!isImageFileRow(row)) return false;
+        if (documentIds.includes(row.id)) return true;
+        const cleanName = String(row.name || "").trim().toLowerCase();
+        return cleanName.length >= 3 && lowerPrompt.includes(cleanName);
+      });
+
+      for (const row of candidateLibraryImageRows) {
+        if (mergedImages.length >= 6) break;
+        const extracted = extractLibraryImage(row);
+        if (extracted) {
+          const sig = `${extracted.mimeType}:${extracted.base64.slice(0, 64)}`;
+          if (!seenImgSigs.has(sig)) {
+            seenImgSigs.add(sig);
+            mergedImages.push(extracted);
+          }
+          attachedImageStatusById.set(row.id, "attached");
+        } else {
+          attachedImageStatusById.set(row.id, "missing");
+        }
+      }
+
+      const finalImages = mergedImages;
+      const finalImage = finalImages[0] || null;
+
+      // Sanitize raw base64 image blobs out of text RAG while noting visual attachment status
+      const ragSafeFiles = filesRes.rows.map((row) => {
+        if (!isImageFileRow(row)) return row;
+        const status = attachedImageStatusById.get(row.id);
+        const caption = row.annotations?.annotation
+          ? ` Caption: "${row.annotations.annotation}".`
+          : "";
+        return {
+          ...row,
+          content:
+            status === "attached"
+              ? `[Library image "${row.name}" is attached visually to this message for direct inspection.${caption}]`
+              : status === "missing"
+                ? `[Library image "${row.name}" has no stored image binary available on the server.${caption} Ask the user to re-import this image into Library so Folio AI can view it.]`
+                : `[Library image "${row.name}".${caption}]`,
+        };
+      });
+
+      const mentionsAnyLibraryDocName = filesRes.rows.some((row) => {
+        const cleanName = String(row.name || "").trim().toLowerCase();
+        return cleanName.length >= 3 && lowerPrompt.includes(cleanName);
+      });
+      const asksAboutLibraryDocs =
+        /\b(my\s+(?:library|docs?|documents?|files?|notes?|drive|folders?)|in\s+(?:my\s+)?(?:library|app\s*drive|drive|files?)|from\s+(?:my\s+)?(?:doc|document|note|file|library)|summariz\w*\s+(?:my\s+)?(?:doc|document|note|file)|what(?:'s| is)\s+in\s+(?:my\s+)?(?:library|drive|files?|docs?)|list\s+(?:my\s+)?(?:files?|docs?|documents?|notes?))\b/i.test(
+          text,
+        );
+      const hasExplicitDocs =
+        documentIds.length > 0 ||
+        Object.keys(documentDrafts).length > 0 ||
+        candidateLibraryImageRows.length > 0;
+      const shouldRetrieveDocs =
+        hasExplicitDocs || mentionsAnyLibraryDocName || asksAboutLibraryDocs;
+
+      const ragResult = !shouldRetrieveDocs
+        ? { contextBlock: "", sources: [], matches: [] }
+        : retrieveDocumentContext({
+            query: text,
+            files: ragSafeFiles,
+            pinnedDocIds: documentIds,
+            documentDrafts,
+          });
 
       const directTableQuery = buildWorkspaceTableQuery(text, wsContext);
 
@@ -3092,9 +3338,12 @@ function buildWorkspaceTableQuery(text, ctx) {
             today: TODAY,
             ...wsContext,
             ragContext: ragResult.contextBlock,
+            hasAttachedDocs: hasExplicitDocs,
+            activeProjectId,
             engine: requestedEngine,
-            image,
-            images,
+            connectorId: requestedConnectorId,
+            image: finalImage,
+            images: finalImages,
           });
 
           if (aiResult) {
@@ -3169,6 +3418,19 @@ function buildWorkspaceTableQuery(text, ctx) {
                       duration: Number(item.duration || 45),
                       priority: item.priority || "Medium",
                       project: item.project || "Personal",
+                      notes: String(item.notes || item.description || "").trim(),
+                      checklist: Array.isArray(item.checklist)
+                        ? item.checklist
+                            .map((s) =>
+                              typeof s === "string"
+                                ? { title: s.trim(), done: false }
+                                : {
+                                    title: String(s?.title || s?.text || "").trim(),
+                                    done: Boolean(s?.done),
+                                  },
+                            )
+                            .filter((s) => s.title)
+                        : [],
                     }))
                   : [
                       {
@@ -3255,37 +3517,126 @@ function buildWorkspaceTableQuery(text, ctx) {
                 taskId: matchedTask?.id || p.taskId || "",
                 title: matchedTask?.title || p.title || "Selected task",
               };
+            } else if (
+              p.type === "project_update" ||
+              (p.type === "project" &&
+                /\b(update|modify|edit|existing|do not create a new project)\b/i.test(text) &&
+                Boolean(
+                  findTargetProject(projectsRes.rows, {
+                    projectId: p.projectId,
+                    projectTitle: p.projectTitle || p.title,
+                    text,
+                    activeProjectId,
+                  }),
+                ))
+            ) {
+              const targetProj = findTargetProject(projectsRes.rows, {
+                projectId: p.projectId,
+                projectTitle: p.projectTitle || p.title,
+                text,
+                activeProjectId,
+              });
+              if (targetProj) {
+                const existingProjectTasks = tasksRes.rows.filter(
+                  (t) =>
+                    t.project_id === targetProj.id ||
+                    String(t.project_name || "").toLowerCase() ===
+                      String(targetProj.title || "").toLowerCase(),
+                );
+                const colRes = reconcileProjectColumns(
+                  targetProj.columns,
+                  p.columns || [],
+                );
+                const rawTasks = Array.isArray(p.tasks)
+                  ? p.tasks
+                  : Array.isArray(p.steps)
+                    ? p.steps.map((s) =>
+                        typeof s === "string"
+                          ? { title: s, column: colRes.columns[0]?.title || "To Do" }
+                          : s,
+                      )
+                    : [];
+                const taskRes = reconcileProjectTasks(
+                  existingProjectTasks,
+                  rawTasks,
+                  colRes.columns,
+                );
+                const addedColumns = [
+                  ...colRes.addedColumns,
+                  ...taskRes.extraAddedColumns,
+                ];
+                intent = "project.update";
+                payload = {
+                  type: "project_update",
+                  projectId: targetProj.id,
+                  projectTitle: String(p.projectTitle || targetProj.title).trim(),
+                  description:
+                    p.description !== undefined
+                      ? String(p.description || "").trim()
+                      : targetProj.description || "",
+                  color: p.color || targetProj.color || "#007AFF",
+                  columns: taskRes.columns,
+                  addedColumns,
+                  removedColumnIds: colRes.removedColumnIds,
+                  tasks: taskRes.tasks,
+                  summary: {
+                    addedColumnsCount: addedColumns.length,
+                    updatedTasksCount: taskRes.summary.updatedTasksCount,
+                    createdTasksCount: taskRes.summary.createdTasksCount,
+                    deletedTasksCount: taskRes.summary.deletedTasksCount,
+                  },
+                };
+              } else {
+                // No matching existing project found — fall back safely to creating a rich project
+                const colRes = reconcileProjectColumns(
+                  DEFAULT_BOARD_COLUMNS,
+                  p.columns || [],
+                );
+                const taskRes = reconcileProjectTasks(
+                  [],
+                  Array.isArray(p.tasks) ? p.tasks : [],
+                  colRes.columns,
+                );
+                intent = "project.create";
+                payload = {
+                  type: "project",
+                  title: p.projectTitle || p.title || "New Project",
+                  description: p.description || "",
+                  color: p.color || "#007AFF",
+                  columns: taskRes.columns,
+                  tasks: taskRes.tasks,
+                  steps: taskRes.tasks.map((t) => t.title),
+                };
+              }
             } else if (p.type === "project") {
               intent = "project.create";
+              const colRes = reconcileProjectColumns(
+                DEFAULT_BOARD_COLUMNS,
+                Array.isArray(p.columns) ? p.columns : [],
+              );
+              const rawTasks =
+                Array.isArray(p.tasks) && p.tasks.length
+                  ? p.tasks
+                  : Array.isArray(p.steps) && p.steps.length
+                    ? p.steps.map((s) =>
+                        typeof s === "string"
+                          ? { title: s, column: colRes.columns[0]?.title || "To Do" }
+                          : s,
+                      )
+                    : [
+                        { title: "Outline scope", column: colRes.columns[0]?.title || "To Do" },
+                        { title: "Build core deliverable", column: colRes.columns[0]?.title || "To Do" },
+                        { title: "Review and finalize", column: colRes.columns[0]?.title || "To Do" },
+                      ];
+              const taskRes = reconcileProjectTasks([], rawTasks, colRes.columns);
               payload = {
                 type: "project",
                 title: p.title || "New Project",
                 description: p.description || "",
-                color: p.color || "#4169E1",
-                steps:
-                  Array.isArray(p.steps) && p.steps.length
-                    ? p.steps.map((s) => (typeof s === "string" ? s : s.title || "Step"))
-                    : ["Outline scope", "Build core deliverable", "Review and finalize"],
-              };
-            } else if (p.type === "routine") {
-              intent = "routine.create";
-              payload = {
-                type: "routine",
-                title: p.title || "Daily Routine",
-                repeat: ["Daily", "Weekdays", "Weekly"].includes(p.repeat)
-                  ? p.repeat
-                  : "Daily",
-                steps:
-                  Array.isArray(p.steps) && p.steps.length
-                    ? p.steps.map((s) =>
-                        typeof s === "string"
-                          ? { title: s, minutes: 10 }
-                          : { title: s.title || "Step", minutes: Number(s.minutes || 10) },
-                      )
-                    : [
-                        { title: "Review priorities", minutes: 10 },
-                        { title: "Deep work block", minutes: 45 },
-                      ],
+                color: p.color || "#007AFF",
+                columns: taskRes.columns,
+                tasks: taskRes.tasks,
+                steps: taskRes.tasks.map((t) => t.title),
               };
             } else if (p.type === "document") {
               intent = "document.create";
@@ -3455,7 +3806,25 @@ function buildWorkspaceTableQuery(text, ctx) {
         }
       }
 
-      if (/workout|exercise|badi|gym|squat/i.test(text)) {
+      const structuredBoardFallback = parseStructuredProjectBoardPrompt(
+        text,
+        projectsRes.rows,
+        tasksRes.rows,
+        activeProjectId,
+      );
+
+      if (structuredBoardFallback) {
+        if (structuredBoardFallback.type === "project_update") {
+          intent = "project.update";
+          payload = structuredBoardFallback;
+          const s = structuredBoardFallback.summary;
+          reply = `Ready to update "${structuredBoardFallback.projectTitle}": +${s.addedColumnsCount} column${s.addedColumnsCount === 1 ? "" : "s"}, ${s.updatedTasksCount} updated task${s.updatedTasksCount === 1 ? "" : "s"}, and +${s.createdTasksCount} new task${s.createdTasksCount === 1 ? "" : "s"}. Review the board diff below before confirming.`;
+        } else {
+          intent = "project.create";
+          payload = structuredBoardFallback;
+          reply = `Prepared "${structuredBoardFallback.title}" with ${structuredBoardFallback.columns.length} columns and ${structuredBoardFallback.tasks.length} tasks. Review before creating.`;
+        }
+      } else if (/workout|exercise|badi|gym|squat/i.test(text)) {
         const presets = await query(
           "SELECT * FROM workout_presets WHERE user_id = $1 AND archived = FALSE ORDER BY created_at ASC",
           [req.userId],
@@ -3699,20 +4068,36 @@ function buildWorkspaceTableQuery(text, ctx) {
             for (const item of p.items || []) {
               if (!item?.title?.trim()) continue;
               const taskId = crypto.randomUUID();
+              const normalizedChecklist = Array.isArray(item.checklist)
+                ? item.checklist
+                    .map((s) =>
+                      typeof s === "string"
+                        ? { id: crypto.randomUUID(), text: s.trim(), title: s.trim(), done: false }
+                        : {
+                            id: String(s?.id || crypto.randomUUID()),
+                            text: String(s?.title || s?.text || "").trim(),
+                            title: String(s?.title || s?.text || "").trim(),
+                            done: Boolean(s?.done),
+                          },
+                    )
+                    .filter((s) => s.title)
+                : [];
               await client.query(
                 `INSERT INTO tasks (
                   id, user_id, project_name, title, notes, status, priority,
-                  scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder, attachments
-                ) VALUES ($1,$2,$3,$4,'Created from companion batch proposal.','To do',$5,$6,$7,$8,'Never','10 minutes before',$9)`,
+                  scheduled_date, scheduled_time, duration_minutes, repeat_rule, reminder, checklist, attachments
+                ) VALUES ($1,$2,$3,$4,$5,'To do',$6,$7,$8,$9,'Never','10 minutes before',$10,$11)`,
                 [
                   taskId,
                   req.userId,
                   item.project || "Personal",
                   item.title.trim(),
+                  String(item.notes || "").trim() || "Created from Folio AI.",
                   item.priority || "Medium",
                   item.date || TODAY,
                   item.time || "19:00",
                   Number(item.duration || 45),
+                  JSON.stringify(normalizedChecklist),
                   JSON.stringify(
                     Array.isArray(item.attachments)
                       ? item.attachments
@@ -3850,51 +4235,205 @@ function buildWorkspaceTableQuery(text, ctx) {
               resultEntityType = "task.delete";
               resultEntityId = targetTaskId;
             }
+          } else if (p.type === "project_update") {
+            const projRes = await client.query(
+              "SELECT * FROM projects WHERE id = $1 AND user_id = $2",
+              [p.projectId, req.userId],
+            );
+            if (!projRes.rowCount) {
+              throw new Error("Target project no longer exists.");
+            }
+            const projRow = projRes.rows[0];
+            const existingTasksRes = await client.query(
+              "SELECT * FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND (project_id = $2 OR LOWER(project_name) = LOWER($3))",
+              [req.userId, projRow.id, projRow.title],
+            );
+
+            const colRes = reconcileProjectColumns(
+              projRow.columns,
+              Array.isArray(p.columns) ? p.columns : [],
+            );
+            const taskRes = reconcileProjectTasks(
+              existingTasksRes.rows,
+              Array.isArray(p.tasks) ? p.tasks : [],
+              colRes.columns,
+            );
+            const nextTitle = String(p.projectTitle || projRow.title).trim() || projRow.title;
+            const nextDescription =
+              p.description !== undefined ? String(p.description || "") : projRow.description;
+            const nextColor = p.color || projRow.color || "#007AFF";
+
+            const updatedTasksBefore = [];
+            const deletedTasksBefore = [];
+            const createdTaskIds = [];
+
+            await client.query(
+              `UPDATE projects
+               SET title = $3, description = $4, color = $5, columns = $6, version = version + 1, updated_at = NOW()
+               WHERE id = $1 AND user_id = $2`,
+              [
+                projRow.id,
+                req.userId,
+                nextTitle,
+                nextDescription,
+                nextColor,
+                JSON.stringify(taskRes.columns),
+              ],
+            );
+
+            const existingById = new Map(existingTasksRes.rows.map((r) => [r.id, r]));
+
+            for (const item of taskRes.tasks) {
+              if (item.mode === "delete" && item.taskId) {
+                const prevRow = existingById.get(item.taskId);
+                if (prevRow) deletedTasksBefore.push(prevRow);
+                await client.query(
+                  "UPDATE tasks SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1 AND user_id = $2",
+                  [item.taskId, req.userId],
+                );
+              } else if (item.mode === "update" && item.taskId) {
+                const prevRow = existingById.get(item.taskId);
+                if (prevRow) updatedTasksBefore.push(prevRow);
+                await client.query(
+                  `UPDATE tasks
+                   SET title = $3,
+                       notes = $4,
+                       project_id = $5,
+                       project_name = $6,
+                       column_id = $7,
+                       sort_order = $8,
+                       checklist = $9,
+                       scheduled_date = $10,
+                       scheduled_time = $11,
+                       priority = $12,
+                       linked_note_id = $13,
+                       status = $14,
+                       completed_at = CASE WHEN $14 = 'Completed' THEN COALESCE(completed_at, NOW()) ELSE NULL END,
+                       version = version + 1,
+                       updated_at = NOW()
+                   WHERE id = $1 AND user_id = $2`,
+                  [
+                    item.taskId,
+                    req.userId,
+                    item.title,
+                    item.notes,
+                    projRow.id,
+                    nextTitle,
+                    item.columnId,
+                    item.sortOrder,
+                    JSON.stringify(item.checklist || []),
+                    item.date,
+                    item.time,
+                    item.priority,
+                    item.linkedNote,
+                    item.status,
+                  ],
+                );
+              } else if (item.mode === "create") {
+                const newTaskId = crypto.randomUUID();
+                await client.query(
+                  `INSERT INTO tasks (
+                    id, user_id, project_name, project_id, column_id, sort_order,
+                    title, notes, status, priority, scheduled_date, scheduled_time,
+                    duration_minutes, repeat_rule, reminder, linked_note_id, checklist, completed_at
+                  ) VALUES (
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,30,'Never','None',$13,$14,
+                    CASE WHEN $9 = 'Completed' THEN NOW() ELSE NULL END
+                  )`,
+                  [
+                    newTaskId,
+                    req.userId,
+                    nextTitle,
+                    projRow.id,
+                    item.columnId,
+                    item.sortOrder,
+                    item.title,
+                    item.notes,
+                    item.status,
+                    item.priority,
+                    item.date,
+                    item.time,
+                    item.linkedNote,
+                    JSON.stringify(item.checklist || []),
+                  ],
+                );
+                createdTaskIds.push(newTaskId);
+              }
+            }
+
+            await evaluateAchievements(client, req.userId);
+            resultEntityType = "project.update";
+            resultEntityId = projRow.id;
+            previousState = {
+              projectBefore: {
+                id: projRow.id,
+                title: projRow.title,
+                description: projRow.description,
+                color: projRow.color,
+                columns: projRow.columns,
+              },
+              updatedTasksBefore,
+              deletedTasksBefore,
+              createdTaskIds,
+            };
           } else if (p.type === "project") {
             const projectId = crypto.randomUUID();
-            const steps = (p.steps || [])
-              .filter(Boolean)
-              .map((s) =>
-                typeof s === "string"
-                  ? { id: crypto.randomUUID(), title: s, done: false }
-                  : { id: crypto.randomUUID(), title: s.title || "Step", done: false },
-              );
+            const projectTitle = p.title || "New Project";
+            const colRes = reconcileProjectColumns(
+              DEFAULT_BOARD_COLUMNS,
+              Array.isArray(p.columns) ? p.columns : [],
+            );
+            const rawTasks =
+              Array.isArray(p.tasks) && p.tasks.length
+                ? p.tasks
+                : (p.steps || [])
+                    .filter(Boolean)
+                    .map((s) =>
+                      typeof s === "string"
+                        ? { title: s, column: colRes.columns[0]?.title || "To Do" }
+                        : s,
+                    );
+            const taskRes = reconcileProjectTasks([], rawTasks, colRes.columns);
+
             await client.query(
-              `INSERT INTO projects (id, user_id, title, description, color, status, steps)
+              `INSERT INTO projects (id, user_id, title, description, color, status, columns)
                VALUES ($1,$2,$3,$4,$5,'active',$6)`,
               [
                 projectId,
                 req.userId,
-                p.title || "New Project",
+                projectTitle,
                 p.description || "",
-                p.color || "#4169E1",
-                JSON.stringify(steps),
+                p.color || "#007AFF",
+                JSON.stringify(taskRes.columns),
               ],
             );
+            for (const item of taskRes.tasks) {
+              await client.query(
+                `INSERT INTO tasks (
+                  id, user_id, project_name, project_id, column_id, sort_order,
+                  title, notes, status, priority, scheduled_date, scheduled_time,
+                  duration_minutes, repeat_rule, reminder, linked_note_id, checklist
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,30,'Never','None',$13,$14)`,
+                [
+                  crypto.randomUUID(),
+                  req.userId,
+                  projectTitle,
+                  projectId,
+                  item.columnId,
+                  item.sortOrder,
+                  item.title,
+                  item.notes,
+                  item.status,
+                  item.priority,
+                  item.date,
+                  item.time,
+                  item.linkedNote,
+                  JSON.stringify(item.checklist || []),
+                ],
+              );
+            }
             resultEntityType = "project.create";
             resultEntityId = projectId;
-          } else if (p.type === "routine") {
-            const routineId = crypto.randomUUID();
-            const steps = (p.steps || [])
-              .filter(Boolean)
-              .map((s) =>
-                typeof s === "string"
-                  ? { title: s, minutes: 10 }
-                  : { title: s.title || "Step", minutes: Number(s.minutes || 10) },
-              );
-            await client.query(
-              `INSERT INTO routine_templates (id, user_id, title, repeat_rule, steps)
-               VALUES ($1,$2,$3,$4,$5)`,
-              [
-                routineId,
-                req.userId,
-                p.title || "Daily Routine",
-                p.repeat || "Daily",
-                JSON.stringify(steps),
-              ],
-            );
-            resultEntityType = "routine.create";
-            resultEntityId = routineId;
           } else if (p.type === "document") {
             const fileId = crypto.randomUUID();
             const content = String(p.content || "");
@@ -4131,14 +4670,79 @@ function buildWorkspaceTableQuery(text, ctx) {
                 prop.previous_state?.status || "To do",
               ],
             );
+          } else if (prop.result_entity_type === "project.update") {
+            const prev = prop.previous_state || {};
+            for (const tid of prev.createdTaskIds || []) {
+              await client.query(
+                "DELETE FROM tasks WHERE id = $1 AND user_id = $2",
+                [tid, req.userId],
+              );
+            }
+            for (const oldTask of prev.updatedTasksBefore || []) {
+              await client.query(
+                `UPDATE tasks
+                 SET title = $3,
+                     notes = $4,
+                     project_id = $5,
+                     project_name = $6,
+                     column_id = $7,
+                     sort_order = $8,
+                     checklist = $9,
+                     scheduled_date = $10,
+                     scheduled_time = $11,
+                     priority = $12,
+                     linked_note_id = $13,
+                     status = $14,
+                     completed_at = $15,
+                     updated_at = NOW()
+                 WHERE id = $1 AND user_id = $2`,
+                [
+                  oldTask.id,
+                  req.userId,
+                  oldTask.title,
+                  oldTask.notes || "",
+                  oldTask.project_id || null,
+                  oldTask.project_name || "Personal",
+                  oldTask.column_id || "todo",
+                  Number(oldTask.sort_order ?? 0),
+                  JSON.stringify(oldTask.checklist || []),
+                  oldTask.scheduled_date || "",
+                  oldTask.scheduled_time || "",
+                  oldTask.priority || "None",
+                  oldTask.linked_note_id || "",
+                  oldTask.status || "To do",
+                  oldTask.completed_at || null,
+                ],
+              );
+            }
+            for (const delTask of prev.deletedTasksBefore || []) {
+              await client.query(
+                "UPDATE tasks SET deleted_at = NULL, updated_at = NOW() WHERE id = $1 AND user_id = $2",
+                [delTask.id, req.userId],
+              );
+            }
+            if (prev.projectBefore?.id) {
+              await client.query(
+                `UPDATE projects
+                 SET title = $3, description = $4, color = $5, columns = $6, updated_at = NOW()
+                 WHERE id = $1 AND user_id = $2`,
+                [
+                  prev.projectBefore.id,
+                  req.userId,
+                  prev.projectBefore.title,
+                  prev.projectBefore.description || "",
+                  prev.projectBefore.color || "#007AFF",
+                  JSON.stringify(prev.projectBefore.columns || DEFAULT_BOARD_COLUMNS),
+                ],
+              );
+            }
           } else if (prop.result_entity_type === "project.create") {
             await client.query(
-              "DELETE FROM projects WHERE id = $1 AND user_id = $2",
+              "DELETE FROM tasks WHERE project_id = $1 AND user_id = $2",
               [prop.result_entity_id, req.userId],
             );
-          } else if (prop.result_entity_type === "routine.create") {
             await client.query(
-              "DELETE FROM routine_templates WHERE id = $1 AND user_id = $2",
+              "DELETE FROM projects WHERE id = $1 AND user_id = $2",
               [prop.result_entity_id, req.userId],
             );
           } else if (prop.result_entity_type === "document.create") {
@@ -4473,6 +5077,117 @@ function buildWorkspaceTableQuery(text, ctx) {
       }
     },
   );
+
+  // ============================================================================
+  // FOLIO MCP SERVER (Streamable HTTP JSON-RPC 2.0 + Personal Access Tokens)
+  // ============================================================================
+
+  app.get("/api/v1/mcp/tokens", requireAuth, async (req, res) => {
+    try {
+      const data = await listMcpTokensAndActivity(req.userId);
+      const proto = req.headers["x-forwarded-proto"] || req.protocol || "http";
+      const host = req.headers["x-forwarded-host"] || req.get("host") || "localhost:3001";
+      return res.json({
+        data: {
+          ...data,
+          endpointUrl: `${proto}://${host}/api/v1/mcp`,
+        },
+      });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.post("/api/v1/mcp/tokens", requireAuth, async (req, res) => {
+    try {
+      const name = String(req.body?.name || "").trim();
+      const scope = req.body?.scope === "read" ? "read" : "read_write";
+      if (!name) {
+        return sendError(
+          res,
+          400,
+          "VALIDATION_ERROR",
+          "Token name is required (e.g. Antigravity, Claude Desktop, Cursor).",
+        );
+      }
+      const created = await createMcpToken(req.userId, { name, scope });
+      return res.status(201).json({ data: created });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.delete("/api/v1/mcp/tokens/:id", requireAuth, async (req, res) => {
+    try {
+      const revoked = await revokeMcpToken(req.userId, req.params.id);
+      if (!revoked) {
+        return sendError(res, 404, "NOT_FOUND", "MCP token not found.");
+      }
+      return res.json({ data: { revoked: true, id: req.params.id } });
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
+  });
+
+  app.options("/api/v1/mcp", (_req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version",
+    );
+    return res.status(204).end();
+  });
+
+  app.get("/api/v1/mcp", (_req, res) => {
+    res.setHeader("Allow", "POST, OPTIONS");
+    return res.status(405).json({
+      jsonrpc: "2.0",
+      id: null,
+      error: {
+        code: -32000,
+        message: "Method Not Allowed: Folio MCP uses stateless Streamable HTTP over POST.",
+      },
+    });
+  });
+
+  app.post("/api/v1/mcp", async (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const rawToken =
+        extractBearerToken(req.headers.authorization) ||
+        String(req.headers["x-folio-mcp-token"] || "").trim();
+      const auth = await authenticateMcpToken(rawToken);
+      if (!auth) {
+        res.setHeader("WWW-Authenticate", 'Bearer realm="folio-mcp"');
+        return res.status(401).json({
+          jsonrpc: "2.0",
+          id: req.body?.id ?? null,
+          error: {
+            code: -32001,
+            message:
+              "Unauthorized: valid Bearer token (flio_mcp_...) required. Generate one in Folio Settings -> Connected Apps -> Folio MCP Server.",
+          },
+        });
+      }
+
+      const responsePayload = await handleMcpJsonRpcPayload(req.body, auth);
+      if (responsePayload === null) {
+        return res.status(202).end();
+      }
+      return res.status(200).json(responsePayload);
+    } catch (err) {
+      return res.status(500).json({
+        jsonrpc: "2.0",
+        id: req.body?.id ?? null,
+        error: {
+          code: -32603,
+          message: err?.message || "Internal MCP server error",
+        },
+      });
+    }
+  });
 
   return app;
 }

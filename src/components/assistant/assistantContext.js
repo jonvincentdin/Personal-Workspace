@@ -41,17 +41,17 @@ export function resolvePageContext(pathname = "", data = {}, attachedDocs = []) 
     }
   }
 
-  if (path.startsWith("/plan/calendar")) {
+  if (path.startsWith("/plan/today") || path.startsWith("/plan/calendar")) {
     return {
-      label: "Plan · Calendar",
-      pillLabel: "Plan · Calendar",
+      label: "Plan · Today",
+      pillLabel: "Plan · Today",
       space: "Plan",
       activeDoc: null,
       companionKey: "max",
       summary:
         todayTasksCount > 0
-          ? `${todayTasksCount} ${todayTasksCount === 1 ? "task" : "tasks"} scheduled today. Ask me to add, reschedule, or batch tasks.`
-          : "Your calendar is clear today. Ask me to schedule focus blocks, tasks, or routines.",
+          ? `${todayTasksCount} ${todayTasksCount === 1 ? "task" : "tasks"} scheduled today. Ask me to time-block, add, or reschedule tasks.`
+          : "Your schedule is clear today. Ask me to plan focus blocks, tasks, or project milestones.",
       quickPrompts: [
         "Add a 45-minute focused study session today at 7pm",
         "Create 3 tasks to organize my week",
@@ -74,7 +74,7 @@ export function resolvePageContext(pathname = "", data = {}, attachedDocs = []) 
       quickPrompts: [
         "Split my study plan into separate tasks for today and tomorrow",
         "Add a high-priority task for today",
-        "Build a repeatable daily focus routine",
+        "Show an overview of my open tasks",
       ],
     };
   }
@@ -87,46 +87,34 @@ export function resolvePageContext(pathname = "", data = {}, attachedDocs = []) 
       activeDoc: null,
       companionKey: "max",
       summary:
-        "Turn a rough idea into an ordered multi-step project plan synced to your workspace.",
+        "Turn an idea into a Kanban project board with real tasks synced to Today and Tasks.",
       quickPrompts: [
-        "Create a step-by-step project plan for a capstone milestone",
+        "Create a Kanban project for a capstone milestone",
         "Draft a project brief document in Projects",
         "Break a goal into scheduled tasks",
       ],
     };
   }
 
-  if (path.startsWith("/plan/routines")) {
-    return {
-      label: "Plan · Routines",
-      pillLabel: "Plan · Routines",
-      space: "Plan",
-      activeDoc: null,
-      companionKey: "max",
-      summary:
-        "Design repeatable morning, study, or wind-down checklists you can run anytime.",
-      quickPrompts: [
-        "Create a 30-minute morning focus routine",
-        "Create a weekday evening review routine",
-        "Schedule a daily recurring task",
-      ],
-    };
-  }
-
   if (path.startsWith("/goals/")) {
-    const viewName = path.includes("achievements")
-      ? "Goals · Achievements"
-      : "Goals · Bucket List";
+    const isAwards = path.includes("achievements");
+    const activeGoals = (data?.goals || []).filter(
+      (g) => !g.archived && g.status !== "Completed",
+    );
+    const viewName = isAwards ? "Goals · Achievements" : "Goals · All Goals";
     return {
       label: viewName,
       pillLabel: viewName,
       space: "Goals",
       activeDoc: null,
       companionKey: "max",
-      summary:
-        "Capture long-term goals with concrete milestones and an automatic first-step task.",
+      summary: isAwards
+        ? "Track cross-app achievements and capture reflection memories for completed goals."
+        : activeGoals.length > 0
+          ? `${activeGoals.length} active ${activeGoals.length === 1 ? "goal" : "goals"} in progress. Ask me to add milestones, break down a goal, or create tasks.`
+          : "Capture long-term goals with concrete milestones and live links to Plan projects.",
       quickPrompts: [
-        "Add a bucket-list goal with 4 milestones",
+        "Add a goal with 4 concrete milestones",
         "Draft a planning note for my next big goal",
         "Create tasks for my top priority goal",
       ],
@@ -258,9 +246,9 @@ export function getProposalHeading(proposal) {
     case "goal":
       return "Add a bucket-list goal";
     case "project":
-      return "Create a multi-step project";
-    case "routine":
-      return "Create a reusable routine";
+      return "Create a Kanban project";
+    case "project_update":
+      return `Update "${proposal.projectTitle || "Project"}" board`;
     case "document":
       return `Create ${(proposal.docType || "note").toUpperCase()} document`;
     case "meal":
@@ -287,9 +275,8 @@ export function getProposalIconName(type) {
     case "goal":
       return "Bucket List";
     case "project":
+    case "project_update":
       return "Projects";
-    case "routine":
-      return "Routines";
     case "document":
       return "All Documents";
     case "meal":
@@ -325,9 +312,15 @@ export function getResultDestination(type, entityId) {
         path: "/plan/tasks",
       };
     case "project":
-      return { title: "Project created", path: "/plan/projects" };
-    case "routine":
-      return { title: "Routine template saved", path: "/plan/routines" };
+      return {
+        title: "Project created",
+        path: entityId ? `/plan/projects?project=${entityId}` : "/plan/projects",
+      };
+    case "project_update":
+      return {
+        title: "Project board updated",
+        path: entityId ? `/plan/projects?project=${entityId}` : "/plan/projects",
+      };
     case "document":
       return {
         title: "Document created in Library",
@@ -350,10 +343,10 @@ export function getResultDestination(type, entityId) {
     case "goal":
       return {
         title: "Goal and linked task saved",
-        path: "/goals/bucket-list",
+        path: "/goals/all-goals",
       };
     default:
-      return { title: "Workspace updated", path: "/plan/calendar" };
+      return { title: "Workspace updated", path: "/plan/today" };
   }
 }
 
@@ -366,11 +359,10 @@ export function getAreaMetaForType(type, entityId) {
     case "task_delete":
       return { path: "/plan/tasks", area: "Plan → Tasks" };
     case "project":
+    case "project_update":
       return { path: "/plan/projects", area: "Plan → Projects" };
-    case "routine":
-      return { path: "/plan/routines", area: "Plan → Routines" };
     case "goal":
-      return { path: "/goals/bucket-list", area: "Goals → Bucket List" };
+      return { path: "/goals/all-goals", area: "Goals → All Goals" };
     case "document":
       return {
         path: entityId
@@ -393,28 +385,28 @@ export function getAreaMetaForType(type, entityId) {
     case "workout":
       return { path: "/lifestyle/workouts", area: "Lifestyle → Workouts" };
     default:
-      return { path: "/plan/calendar", area: "Plan → Calendar" };
+      return { path: "/plan/today", area: "Plan → Today" };
   }
 }
 
 export function inferTargetFromPrompt(promptText) {
   const v = String(promptText || "");
-  if (/meal|lunch|dinner|breakfast|snack|kcal|calor|protein|food/i.test(v))
-    return getAreaMetaForType("meal");
-  if (/weight|height|check-in|measurement|kg|cm/i.test(v))
-    return getAreaMetaForType("measurement");
-  if (/preset|create.*workout|build.*workout/i.test(v))
-    return getAreaMetaForType("workout_preset");
-  if (/workout|exercise|gym|squat/i.test(v))
-    return getAreaMetaForType("workout");
-  if (/note|draft|document|markdown|guide|write|csv|json|docx/i.test(v))
-    return getAreaMetaForType("document");
-  if (/project/i.test(v)) return getAreaMetaForType("project");
-  if (/routine/i.test(v)) return getAreaMetaForType("routine");
-  if (/goal|bucket|trip|japan|dream/i.test(v))
-    return getAreaMetaForType("goal");
-  if (/task|assignment|homework|deadline|schedule|study|remind|calendar/i.test(v))
+  if (/\b(task|tasks|subtask|subtasks|assignment|homework|deadline|schedule|calendar|todo|to-do)\b/i.test(v))
     return getAreaMetaForType("task");
+  if (/\b(project|kanban|board)\b/i.test(v))
+    return getAreaMetaForType("project");
+  if (/\b(goal|goals|bucket\s*list)\b/i.test(v))
+    return getAreaMetaForType("goal");
+  if (/\b(workout\s+preset|create.*workout|build.*workout)\b/i.test(v))
+    return getAreaMetaForType("workout_preset");
+  if (/\b(workout|exercise|gym|squat|push-?ups?)\b/i.test(v))
+    return getAreaMetaForType("workout");
+  if (/\b(meal|lunch|dinner|breakfast|snack|kcal|calories?|protein|nutrition)\b/i.test(v))
+    return getAreaMetaForType("meal");
+  if (/\b(body\s+measurement|weight|height|bmi|check-in)\b/i.test(v))
+    return getAreaMetaForType("measurement");
+  if (/\b(draft|document|note|markdown|guide|csv|json|docx)\b/i.test(v))
+    return getAreaMetaForType("document");
   return null;
 }
 

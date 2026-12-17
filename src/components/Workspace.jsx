@@ -1299,6 +1299,20 @@ export default function Workspace() {
       let cachedBuf = null;
       if (["txt", "md", "json", "csv", "srt", "vtt", "sub", "ass", "ssa"].includes(fileType))
         content = await f.text();
+      if (fileType === "image") {
+        try {
+          cachedBuf = await f.arrayBuffer();
+          const bytes = new Uint8Array(cachedBuf);
+          let binary = "";
+          for (let i = 0; i < bytes.byteLength; i++) {
+            binary += String.fromCharCode(bytes[i]);
+          }
+          const mime = f.type || "image/png";
+          content = `data:${mime};base64,${btoa(binary)}`;
+        } catch {
+          content = "";
+        }
+      }
       if (fileType === "docx") {
         try {
           cachedBuf = await f.arrayBuffer();

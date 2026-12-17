@@ -107,7 +107,7 @@ export function CommandSearch({ onClose, onToggleAi }) {
           title: g.title,
           detail: "Goal",
           kind: "goal",
-          path: "/goals/bucket-list",
+          path: `/goals/all-goals?goal=${g.id}`,
         })),
       ...(data.files || [])
         .filter((f) => !f.deleted)
@@ -477,6 +477,16 @@ export function Settings({ onLock }) {
     model: "gemini-2.5-flash",
     baseUrl: "",
   });
+  const [mcpModal, setMcpModal] = useState(false);
+  const [mcpLoading, setMcpLoading] = useState(false);
+  const [mcpSaving, setMcpSaving] = useState(false);
+  const [mcpTokens, setMcpTokens] = useState([]);
+  const [mcpActivity, setMcpActivity] = useState([]);
+  const [mcpEndpointUrl, setMcpEndpointUrl] = useState("");
+  const [mcpConfigTab, setMcpConfigTab] = useState("Remote HTTP");
+  const [newMcpTokenName, setNewMcpTokenName] = useState("");
+  const [newMcpScope, setNewMcpScope] = useState("read_write");
+  const [createdMcpSecret, setCreatedMcpSecret] = useState("");
 
   const settings = data.settings || {};
   const userProfile = data.profile || {};
@@ -592,7 +602,7 @@ export function Settings({ onLock }) {
         title="Settings"
         description="Preferences, sync, integrations, and security."
       >
-        <Button onClick={() => navigate("/plan/calendar")}>
+        <Button onClick={() => navigate("/plan/today")}>
           Back to workspace
         </Button>
       </PageTitle>
@@ -1326,6 +1336,39 @@ export function Settings({ onLock }) {
                   </Button>
                 </div>
 
+                <div className="pw-setting-row">
+                  <div>
+                    <strong>Folio MCP Server (External AI Clients)</strong>
+                    <p>
+                      Connect Antigravity, Claude Desktop, Cursor, or Make.com
+                      directly to Folio (Plan, Goals, Library documents &amp;
+                      Lifestyle — Private Vault excluded).
+                    </p>
+                  </div>
+                  <Button
+                    onClick={async () => {
+                      setMcpModal(true);
+                      setCreatedMcpSecret("");
+                      setMcpLoading(true);
+                      try {
+                        const res = await api.getMcpTokens();
+                        setMcpTokens(res?.data?.tokens || []);
+                        setMcpActivity(res?.data?.recentActivity || []);
+                        setMcpEndpointUrl(
+                          res?.data?.endpointUrl ||
+                            `${window.location.origin}/api/v1/mcp`,
+                        );
+                      } catch (err) {
+                        notify(err.message);
+                      } finally {
+                        setMcpLoading(false);
+                      }
+                    }}
+                  >
+                    Manage MCP
+                  </Button>
+                </div>
+
                 <Toggle
                   label="Auto-follow AI actions"
                   description="Automatically navigate to the page Folio AI is updating."
@@ -1567,7 +1610,7 @@ export function Settings({ onLock }) {
               setData(structuredClone(initialData));
             }
             notify("Workspace data reset");
-            navigate("/plan/calendar");
+            navigate("/plan/today");
           }}
         />
       )}
@@ -1882,6 +1925,291 @@ export function Settings({ onLock }) {
                 }}
               >
                 {aiConnectorsSaving ? "Saving…" : "Save Connectors"}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {mcpModal && (
+        <Modal
+          title="Folio MCP Server"
+          onClose={() => {
+            setMcpModal(false);
+            setCreatedMcpSecret("");
+          }}
+          wide
+        >
+          <div className="pw-form pw-mcp-modal">
+            <p className="pw-muted" style={{ marginTop: 0 }}>
+              Connect external AI agents to Folio via Streamable HTTP (
+              <code>{mcpEndpointUrl || "/api/v1/mcp"}</code>) or local{" "}
+              <code>stdio</code>. Exposes 22 tools across Tasks, Kanban
+              Projects, Goals, Library Documents (`.note`, `.docx`, `.xlsx`,
+              `.md`, `.csv`, `.json`), and Lifestyle.{" "}
+              <strong>Private Vault is permanently excluded.</strong>
+            </p>
+
+            {/* Create new token */}
+            <form
+              className="pw-mcp-create-row"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const cleanName = newMcpTokenName.trim();
+                if (!cleanName || mcpSaving) return;
+                setMcpSaving(true);
+                try {
+                  const res = await api.createMcpToken({
+                    name: cleanName,
+                    scope: newMcpScope,
+                  });
+                  if (res?.data?.token) {
+                    setCreatedMcpSecret(res.data.token);
+                  }
+                  if (res?.data?.record) {
+                    setMcpTokens((prev) => [res.data.record, ...prev]);
+                  }
+                  setNewMcpTokenName("");
+                  notify("MCP token created — copy it now");
+                } catch (err) {
+                  notify(err.message);
+                } finally {
+                  setMcpSaving(false);
+                }
+              }}
+            >
+              <Field
+                label="New token label"
+                placeholder="e.g. Antigravity, Claude Desktop, Cursor"
+                value={newMcpTokenName}
+                onChange={(e) => setNewMcpTokenName(e.target.value)}
+                maxLength={64}
+              />
+              <Select
+                label="Permission scope"
+                value={newMcpScope}
+                onChange={(e) => setNewMcpScope(e.target.value)}
+                options={[
+                  { value: "read_write", label: "Read & Write" },
+                  { value: "read", label: "Read-Only" },
+                ]}
+              />
+              <Button
+                type="submit"
+                kind="primary"
+                icon={Plus}
+                disabled={mcpSaving || !newMcpTokenName.trim()}
+              >
+                {mcpSaving ? "Generating…" : "Generate Token"}
+              </Button>
+            </form>
+
+            {/* One-time reveal banner */}
+            {createdMcpSecret && (
+              <div className="pw-mcp-secret-banner">
+                <div className="pw-row-between">
+                  <strong>Copy your new MCP token (shown once)</strong>
+                  <Button
+                    size="sm"
+                    kind="primary"
+                    icon={Copy}
+                    onClick={() => {
+                      navigator.clipboard?.writeText(createdMcpSecret);
+                      notify("MCP token copied to clipboard");
+                    }}
+                  >
+                    Copy Token
+                  </Button>
+                </div>
+                <code className="pw-mcp-secret-code">{createdMcpSecret}</code>
+              </div>
+            )}
+
+            {/* Ready-to-paste client config */}
+            <div className="pw-mcp-config-box">
+              <div className="pw-row-between">
+                <Segments
+                  items={["Remote HTTP", "Local stdio"]}
+                  value={mcpConfigTab}
+                  onChange={setMcpConfigTab}
+                />
+                <Button
+                  size="sm"
+                  icon={Copy}
+                  onClick={() => {
+                    const effectiveUrl =
+                      mcpEndpointUrl ||
+                      `${window.location.origin}/api/v1/mcp`;
+                    const tokenValue =
+                      createdMcpSecret || "<YOUR_FOLIO_MCP_TOKEN>";
+                    const snippet =
+                      mcpConfigTab === "Remote HTTP"
+                        ? JSON.stringify(
+                            {
+                              mcpServers: {
+                                folio: {
+                                  serverUrl: effectiveUrl,
+                                  headers: {
+                                    Authorization: `Bearer ${tokenValue}`,
+                                  },
+                                },
+                              },
+                            },
+                            null,
+                            2,
+                          )
+                        : JSON.stringify(
+                            {
+                              mcpServers: {
+                                folio: {
+                                  command: "node",
+                                  args: ["mcp/folio-mcp.js"],
+                                  env: {
+                                    FOLIO_MCP_URL: effectiveUrl,
+                                    FOLIO_MCP_TOKEN: tokenValue,
+                                  },
+                                },
+                              },
+                            },
+                            null,
+                            2,
+                          );
+                    navigator.clipboard?.writeText(snippet);
+                    notify("MCP client config copied");
+                  }}
+                >
+                  Copy JSON
+                </Button>
+              </div>
+              <pre className="pw-mcp-code-block">
+                {mcpConfigTab === "Remote HTTP"
+                  ? JSON.stringify(
+                      {
+                        mcpServers: {
+                          folio: {
+                            serverUrl:
+                              mcpEndpointUrl ||
+                              (typeof window !== "undefined"
+                                ? `${window.location.origin}/api/v1/mcp`
+                                : "/api/v1/mcp"),
+                            headers: {
+                              Authorization: `Bearer ${createdMcpSecret || "<YOUR_FOLIO_MCP_TOKEN>"}`,
+                            },
+                          },
+                        },
+                      },
+                      null,
+                      2,
+                    )
+                  : JSON.stringify(
+                      {
+                        mcpServers: {
+                          folio: {
+                            command: "node",
+                            args: ["mcp/folio-mcp.js"],
+                            env: {
+                              FOLIO_MCP_URL:
+                                mcpEndpointUrl ||
+                                (typeof window !== "undefined"
+                                  ? `${window.location.origin}/api/v1/mcp`
+                                  : "/api/v1/mcp"),
+                              FOLIO_MCP_TOKEN:
+                                createdMcpSecret || "<YOUR_FOLIO_MCP_TOKEN>",
+                            },
+                          },
+                        },
+                      },
+                      null,
+                      2,
+                    )}
+              </pre>
+            </div>
+
+            {/* Active tokens list */}
+            <div className="pw-mcp-section">
+              <div className="pw-row-between">
+                <h3>Active Tokens</h3>
+                <span className="pw-muted pw-tabular">
+                  {mcpTokens.length} active
+                </span>
+              </div>
+              {mcpLoading ? (
+                <p className="pw-muted">Loading MCP tokens…</p>
+              ) : mcpTokens.length === 0 ? (
+                <p className="pw-muted">
+                  No active MCP tokens yet. Generate one above to connect an
+                  external AI.
+                </p>
+              ) : (
+                <div className="pw-list-surface">
+                  {mcpTokens.map((tok) => (
+                    <div key={tok.id} className="pw-mcp-token-row">
+                      <div className="pw-mcp-token-meta">
+                        <strong>{tok.name}</strong>
+                        <span className="pw-muted pw-tabular">
+                          <code>{tok.tokenPrefix}</code> ·{" "}
+                          {tok.lastUsedAt
+                            ? `Last used ${new Date(tok.lastUsedAt).toLocaleDateString()}`
+                            : "Never used"}
+                        </span>
+                      </div>
+                      <Badge tone={tok.scope === "read" ? "" : "teal"}>
+                        {tok.scope === "read" ? "Read-Only" : "Read & Write"}
+                      </Badge>
+                      <Button
+                        size="sm"
+                        kind="danger"
+                        onClick={async () => {
+                          try {
+                            await api.revokeMcpToken(tok.id);
+                            setMcpTokens((prev) =>
+                              prev.filter((x) => x.id !== tok.id),
+                            );
+                            notify(`Revoked token "${tok.name}"`);
+                          } catch (err) {
+                            notify(err.message);
+                          }
+                        }}
+                      >
+                        Revoke
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Recent MCP activity audit */}
+            {mcpActivity.length > 0 && (
+              <div className="pw-mcp-section">
+                <h3>Recent External AI Activity</h3>
+                <div className="pw-list-surface">
+                  {mcpActivity.slice(0, 6).map((ev) => (
+                    <div key={ev.id} className="pw-mcp-audit-row">
+                      <div>
+                        <strong>{ev.title}</strong>
+                        {ev.detail && (
+                          <span className="pw-muted"> · {ev.detail}</span>
+                        )}
+                      </div>
+                      <span className="pw-muted pw-tabular">
+                        {ev.metadata?.tokenName || "MCP"} ·{" "}
+                        {new Date(ev.createdAt).toLocaleDateString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="pw-form-actions">
+              <Button
+                type="button"
+                onClick={() => {
+                  setMcpModal(false);
+                  setCreatedMcpSecret("");
+                }}
+              >
+                Done
               </Button>
             </div>
           </div>

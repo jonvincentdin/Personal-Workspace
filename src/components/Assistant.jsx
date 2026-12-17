@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
-import { X, RotateCcw, Sparkles, Plus, FileText } from "lucide-react";
+import {
+  X,
+  RotateCcw,
+  Sparkles,
+  Plus,
+  FileText,
+  ChevronDown,
+  Check,
+  Settings as SettingsIcon,
+} from "lucide-react";
 import { useStore } from "./Store";
 import { TODAY, uid } from "../data/fixtures";
 import { api } from "../lib/apiClient";
@@ -36,6 +45,8 @@ export default function Assistant({ embedded = false, onClose } = {}) {
     setCompanionMoment,
     activeWorkout,
     setActiveWorkout,
+    activeProjectId,
+    setActiveProjectId,
     notify,
     serverConnected,
     providers,
@@ -53,6 +64,8 @@ export default function Assistant({ embedded = false, onClose } = {}) {
   const [docQuery, setDocQuery] = useState("");
   const [pickerFolder, setPickerFolder] = useState("");
   const [switchingEngine, setSwitchingEngine] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const modelMenuRef = useRef(null);
 
   const [messages, setMessages] = useState([]);
   const [proposal, setProposal] = useState(null);
@@ -94,16 +107,31 @@ export default function Assistant({ embedded = false, onClose } = {}) {
         ? "max"
         : pageContext.companionKey;
 
+  const connectors = Array.isArray(providers?.aiConnectors)
+    ? providers.aiConnectors
+    : [];
+  const enabledConnectors = connectors.filter((c) => c.enabled);
+  const activeConnector =
+    enabledConnectors.find((c) => c.id === providers?.activeConnectorId) ||
+    enabledConnectors[0] ||
+    null;
+
   const aiEngine =
-    providers?.aiMode === "kosmos" && providers?.kosmosConfigured
+    activeConnector &&
+    (activeConnector.provider === "kosmos" ||
+      activeConnector.provider === "ollama")
       ? "kosmos"
-      : providers?.cloudAiConfigured
+      : activeConnector
         ? "cloud"
-        : providers?.kosmosConfigured
+        : providers?.aiMode === "kosmos" && providers?.kosmosConfigured
           ? "kosmos"
-          : providers?.aiConfigured
+          : providers?.cloudAiConfigured
             ? "cloud"
-            : null;
+            : providers?.kosmosConfigured
+              ? "kosmos"
+              : providers?.aiConfigured
+                ? "cloud"
+                : null;
   const aiAvailable = Boolean(serverConnected && !isOffline && aiEngine);
 
   const pickerFiles = libraryFiles.filter((f) => {
@@ -131,19 +159,18 @@ export default function Assistant({ embedded = false, onClose } = {}) {
     );
   }
 
-  async function handleSwitchEngine(nextMode) {
-    if (switchingEngine) return;
+  async function handleSwitchModel(connector) {
+    if (switchingEngine || !connector?.id) return;
     setSwitchingEngine(true);
+    setModelMenuOpen(false);
     try {
-      const res = await api.saveAiConfig({ mode: nextMode });
+      const res = await api.saveAiConfig({ connectorId: connector.id });
       if (res?.data?.providers) {
         setProviders(res.data.providers);
       }
-      notify(
-        nextMode === "cloud" ? "Switched to Cloud AI." : "Switched to Kosmos (Local).",
-      );
+      notify(`Switched to ${connector.label || connector.provider} (${connector.model})`);
     } catch (err) {
-      notify(err.message || "Could not switch AI engine.");
+      notify(err.message || "Could not switch AI model.");
     } finally {
       setSwitchingEngine(false);
     }
@@ -209,13 +236,88 @@ export default function Assistant({ embedded = false, onClose } = {}) {
   }
 
   async function request(value, imageOverride = null) {
-    const imgs = imageOverride
+    const baseImgs = imageOverride
       ? Array.isArray(imageOverride)
         ? imageOverride
         : [imageOverride]
       : attachedImages;
+
+    // Auto-include active image document when chatting while viewing an image in the editor
+    const effectiveAttachedDocs =
+      attachedDocs.length === 0 &&
+      pageContext.activeDoc &&
+      pageContext.activeDoc.type === "image"
+        ? [pageContext.activeDoc]
+        : attachedDocs;
+    const activeDocs = [...effectiveAttachedDocs, ...tempDocs];
+
+    // Extract inline/streamable image payloads from any attached Library image files
+    const imgs = [...baseImgs];
+    const seenImgKeys = new Set(
+      imgs.map((i) => `${i.mimeType}:${String(i.base64 || "").slice(0, 48)}`),
+    );
+    for (const doc of activeDocs) {
+      if (imgs.length >= 6) break;
+      const isImgDoc =
+        String(doc?.type || "").toLowerCase() === "image" ||
+        String(doc?.mimeType || "").toLowerCase().startsWith("image/");
+      if (!isImgDoc) continue;
+      let dataUrl =
+        (typeof doc.content === "string" &&
+        doc.content.trim().startsWith("data:image/")
+          ? doc.content.trim()
+          : "") ||
+        (typeof doc.annotations?.dataUrl === "string" &&
+        doc.annotations.dataUrl.trim().startsWith("data:image/")
+          ? doc.annotations.dataUrl.trim()
+          : "") ||
+        (typeof doc.mediaUrl === "string" &&
+        doc.mediaUrl.trim().startsWith("data:image/")
+          ? doc.mediaUrl.trim()
+          : "");
+      if (!dataUrl) {
+        const fetchUrl =
+          doc.mediaUrl ||
+          (doc.storageKey && serverConnected
+            ? `/api/v1/files/${doc.id}/stream`
+            : "") ||
+          (typeof doc.url === "string" ? doc.url : "");
+        if (fetchUrl) {
+          try {
+            const resp = await fetch(fetchUrl);
+            if (resp.ok) {
+              const blob = await resp.blob();
+              if (blob.size > 0 && blob.size <= 8 * 1024 * 1024) {
+                dataUrl = await new Promise((resolve) => {
+                  const reader = new FileReader();
+                  reader.onload = () => resolve(String(reader.result || ""));
+                  reader.onerror = () => resolve("");
+                  reader.readAsDataURL(blob);
+                });
+              }
+            }
+          } catch {
+            // Server will still attempt storage_key lookup
+          }
+        }
+      }
+      const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(dataUrl);
+      if (match) {
+        const key = `${match[1]}:${match[2].slice(0, 48)}`;
+        if (!seenImgKeys.has(key)) {
+          seenImgKeys.add(key);
+          imgs.push({
+            id: `doc-img-${doc.id}`,
+            name: doc.name || "library-image.png",
+            mimeType: match[1],
+            base64: match[2],
+            dataUrl,
+          });
+        }
+      }
+    }
+
     const img = imgs[0] || null;
-    const activeDocs = [...attachedDocs, ...tempDocs];
     const promptText = String(value || "").trim();
     if ((!promptText && imgs.length === 0 && activeDocs.length === 0) || thinking)
       return;
@@ -264,9 +366,6 @@ export default function Assistant({ embedded = false, onClose } = {}) {
     setThinking(true);
 
     const guessed = inferTargetFromPrompt(effectivePrompt);
-    if (followCompanion && guessed?.path && location.pathname !== guessed.path) {
-      navigate(guessed.path);
-    }
     setCompanionActivity({
       phase: "analyzing",
       actionLabel:
@@ -274,10 +373,8 @@ export default function Assistant({ embedded = false, onClose } = {}) {
           ? `Analyzing ${imgs.length === 1 ? "attached image" : `${imgs.length} attached images`}…`
           : activeDocs.length > 0
             ? `Reading ${activeDocs.length} attached ${activeDocs.length === 1 ? "document" : "documents"}…`
-            : guessed
-              ? `Checking ${guessed.area}…`
-              : "Analyzing request…",
-      targetPath: guessed?.path || location.pathname,
+            : "Analyzing request…",
+      targetPath: location.pathname,
       targetArea:
         activeDocs.length > 0
           ? "Library Documents"
@@ -295,10 +392,12 @@ export default function Assistant({ embedded = false, onClose } = {}) {
           status: "active",
         },
         {
-          label: guessed ? `Inspecting ${guessed.area}` : "Searching documents",
+          label:
+            activeDocs.length > 0
+              ? "Reading attached context"
+              : "Preparing answer",
           status: "pending",
         },
-        { label: "Preparing answer", status: "pending" },
       ],
     });
 
@@ -318,6 +417,10 @@ export default function Assistant({ embedded = false, onClose } = {}) {
           text: effectivePrompt,
           companion: companionKey,
           ...(aiEngine ? { engine: aiEngine } : {}),
+          ...(activeConnector?.id ? { connectorId: activeConnector.id } : {}),
+          ...(location.pathname.startsWith("/plan/projects") && activeProjectId
+            ? { activeProjectId }
+            : {}),
           ...(img ? { image: img } : {}),
           ...(imgs.length ? { images: imgs } : {}),
           ...(documentIds.length ? { documentIds } : {}),
@@ -576,24 +679,6 @@ export default function Assistant({ embedded = false, onClose } = {}) {
             "Prepare final presentation",
           ],
         });
-      } else if (/routine/i.test(v)) {
-        setMessages((m) => [
-          ...m,
-          {
-            role: "assistant",
-            text: "Review this reusable routine template before saving.",
-          },
-        ]);
-        applyProposal({
-          type: "routine",
-          title: "Morning Focus Routine",
-          repeat: "Daily",
-          steps: [
-            { title: "Hydrate and stretch", minutes: 10 },
-            { title: "Review today's priorities", minutes: 10 },
-            { title: "First deep work block", minutes: 45 },
-          ],
-        });
       } else if (/japan|trip|goal|bucket/i.test(v)) {
         setMessages((m) => [
           ...m,
@@ -668,7 +753,7 @@ export default function Assistant({ embedded = false, onClose } = {}) {
           ...m,
           {
             role: "assistant",
-            text: "I can create tasks, batch schedules, projects, routines, documents, bucket-list goals, workout presets, meals, and body check-ins. Ask anything or attach a file or screenshot.",
+            text: "I can create tasks, batch schedules, Kanban projects, documents, bucket-list goals, workout presets, meals, and body check-ins. Ask anything or attach a file or screenshot.",
           },
         ]);
       }
@@ -1063,38 +1148,150 @@ export default function Assistant({ embedded = false, onClose } = {}) {
         }),
         "/plan/tasks",
       );
+    } else if (p.type === "project_update") {
+      const targetProj = (data?.projects || []).find(
+        (proj) =>
+          proj.id === p.projectId ||
+          String(proj.title || "").toLowerCase() ===
+            String(p.projectTitle || "").toLowerCase(),
+      );
+      if (targetProj) {
+        const nextCols =
+          Array.isArray(p.columns) && p.columns.length
+            ? p.columns
+            : targetProj.columns || [
+                { id: "todo", title: "To Do", done: false },
+                { id: "doing", title: "Doing", done: false },
+                { id: "done", title: "Done", done: true },
+              ];
+        const nextProjTitle = p.projectTitle || targetProj.title;
+        commit(
+          `AI updated "${nextProjTitle}" board`,
+          (d) => {
+            const projects = (d.projects || []).map((proj) =>
+              proj.id === targetProj.id
+                ? {
+                    ...proj,
+                    title: nextProjTitle,
+                    description:
+                      p.description !== undefined
+                        ? p.description
+                        : proj.description,
+                    color: p.color || proj.color,
+                    columns: nextCols,
+                  }
+                : proj,
+            );
+            let tasks = [...(d.tasks || [])];
+            for (const item of p.tasks || []) {
+              if (item.mode === "delete" && item.taskId) {
+                tasks = tasks.filter((t) => t.id !== item.taskId);
+              } else if (item.mode === "update" && item.taskId) {
+                tasks = tasks.map((t) =>
+                  t.id === item.taskId
+                    ? {
+                        ...t,
+                        title: item.title,
+                        notes: item.notes ?? t.notes,
+                        projectId: targetProj.id,
+                        project: nextProjTitle,
+                        columnId: item.columnId || t.columnId,
+                        sortOrder: item.sortOrder ?? t.sortOrder,
+                        checklist: Array.isArray(item.checklist)
+                          ? item.checklist
+                          : t.checklist,
+                        date: item.date ?? "",
+                        time: item.time ?? "",
+                        priority: item.priority || "None",
+                        linkedNote: item.linkedNote ?? "",
+                        status: item.status || t.status,
+                      }
+                    : t,
+                );
+              } else if (item.mode === "create") {
+                tasks.push({
+                  id: uid(),
+                  title: item.title,
+                  notes: item.notes || "",
+                  projectId: targetProj.id,
+                  project: nextProjTitle,
+                  columnId: item.columnId || nextCols[0]?.id || "todo",
+                  sortOrder: item.sortOrder ?? 0,
+                  checklist: Array.isArray(item.checklist) ? item.checklist : [],
+                  date: item.date || "",
+                  time: item.time || "",
+                  priority: item.priority || "None",
+                  linkedNote: item.linkedNote || "",
+                  duration: 30,
+                  repeat: "Never",
+                  reminder: "None",
+                  status: item.status || "To do",
+                });
+              }
+            }
+            return { ...d, projects, tasks };
+          },
+          `/plan/projects?project=${targetProj.id}`,
+        );
+        setActiveProjectId?.(targetProj.id);
+      }
     } else if (p.type === "project") {
+      const projectId = uid();
+      const projectTitle = p.title || "New Project";
+      const nextCols =
+        Array.isArray(p.columns) && p.columns.length
+          ? p.columns
+          : [
+              { id: "todo", title: "To Do", done: false },
+              { id: "doing", title: "Doing", done: false },
+              { id: "done", title: "Done", done: true },
+            ];
       const project = {
-        id: uid(),
-        title: p.title || "New Project",
+        id: projectId,
+        title: projectTitle,
         description: p.description || "",
         color: p.color || "#007AFF",
         status: "active",
-        steps: (p.steps || [])
-          .filter(Boolean)
-          .map((s) => ({
-            id: uid(),
-            title: typeof s === "string" ? s : s.title,
-            done: false,
-          })),
+        columns: nextCols,
+        targetDate: "",
+        linkedNoteId: "",
       };
+      const sourceTasks =
+        Array.isArray(p.tasks) && p.tasks.length
+          ? p.tasks
+          : (p.steps || [])
+              .filter(Boolean)
+              .map((s, idx) => ({
+                title: typeof s === "string" ? s : s.title || "Task",
+                columnId: nextCols[0]?.id || "todo",
+                sortOrder: idx,
+              }));
+      const newTasks = sourceTasks.map((item, idx) => ({
+        id: uid(),
+        title: item.title || "Task",
+        notes: item.notes || "",
+        project: projectTitle,
+        projectId,
+        columnId: item.columnId || nextCols[0]?.id || "todo",
+        sortOrder: item.sortOrder ?? idx,
+        status: item.status || "To do",
+        priority: item.priority || "None",
+        date: item.date || "",
+        time: item.time || "",
+        linkedNote: item.linkedNote || "",
+        duration: 30,
+        checklist: Array.isArray(item.checklist) ? item.checklist : [],
+      }));
       commit(
         "AI created a project",
-        (d) => ({ ...d, projects: [...d.projects, project] }),
-        "/plan/projects",
+        (d) => ({
+          ...d,
+          projects: [...d.projects, project],
+          tasks: [...d.tasks, ...newTasks],
+        }),
+        `/plan/projects?project=${projectId}`,
       );
-    } else if (p.type === "routine") {
-      const routine = {
-        id: uid(),
-        title: p.title || "Daily Routine",
-        repeat: p.repeat || "Daily",
-        steps: (p.steps || []).filter(Boolean),
-      };
-      commit(
-        "AI created a routine",
-        (d) => ({ ...d, routines: [...d.routines, routine] }),
-        "/plan/routines",
-      );
+      setActiveProjectId?.(projectId);
     } else if (p.type === "document") {
       const fileId = uid();
       const doc = {
@@ -1185,7 +1382,7 @@ export default function Assistant({ embedded = false, onClose } = {}) {
       commit(
         "AI added a goal and linked task",
         (d) => ({ ...d, goals: [...d.goals, goal], tasks: [...d.tasks, task] }),
-        "/goals/bucket-list",
+        "/goals/all-goals",
       );
     }
 
@@ -1250,35 +1447,73 @@ export default function Assistant({ embedded = false, onClose } = {}) {
     pageContext.activeDoc && assistantDocs.includes(pageContext.activeDoc.id),
   );
 
-  const canToggleEngine =
-    !isOffline &&
-    !providers?.aiManagedByHost &&
-    Boolean(providers?.cloudAiConfigured) &&
-    Boolean(providers?.kosmosConfigured);
-
   const engineLabel = isOffline
     ? "Offline"
     : aiAvailable
-      ? aiEngine === "kosmos"
-        ? "Kosmos"
-        : (providers?.aiCloudProvider || providers?.aiProvider || "Cloud AI")
-            .toString()
-            .replace(/^./, (c) => c.toUpperCase())
+      ? activeConnector?.label ||
+        (activeConnector?.provider ||
+          (aiEngine === "kosmos"
+            ? "Kosmos"
+            : providers?.aiCloudProvider || providers?.aiProvider || "Cloud AI"))
+          .toString()
+          .replace(/^./, (c) => c.toUpperCase())
       : "Built-in";
 
   const engineDotClass = isOffline ? "offline" : aiAvailable ? "" : "builtin";
 
   useEffect(() => {
+    if (!isOpen || !serverConnected || isOffline) return undefined;
+    if (Array.isArray(providers?.aiConnectors)) return undefined;
+    let active = true;
+    api
+      .getAiConnectors()
+      .then((res) => {
+        if (active && res?.data?.providers) {
+          setProviders(res.data.providers);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isOpen, serverConnected, isOffline, providers?.aiConnectors, setProviders]);
+
+  useEffect(() => {
+    if (!modelMenuOpen) return undefined;
+    const onPointerDown = (e) => {
+      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target)) {
+        setModelMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setModelMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [modelMenuOpen]);
+
+  useEffect(() => {
     if (!isOpen || embedded) return undefined;
     const onKey = (e) => {
       if (e.key === "Escape") {
+        if (modelMenuOpen) {
+          setModelMenuOpen(false);
+          return;
+        }
         if (onClose) onClose();
         else setAssistant(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen, embedded, onClose, setAssistant]);
+  }, [isOpen, embedded, modelMenuOpen, onClose, setAssistant]);
 
   const isConfirmDisabled =
     confirming ||
@@ -1290,7 +1525,6 @@ export default function Assistant({ embedded = false, onClose } = {}) {
       "task",
       "goal",
       "project",
-      "routine",
       "workout_preset",
     ].includes(proposal?.type) &&
       !proposal?.title?.trim());
@@ -1420,29 +1654,104 @@ export default function Assistant({ embedded = false, onClose } = {}) {
               </div>
 
               <div className="pw-assistant-header-actions">
-                <button
-                  type="button"
-                  className="pw-assistant-engine-mini"
-                  disabled={switchingEngine}
-                  onClick={() => {
-                    if (canToggleEngine) {
-                      handleSwitchEngine(aiEngine === "kosmos" ? "cloud" : "kosmos");
-                    } else {
-                      navigateFromAssistant("/settings?section=ai");
+                <div className="pw-assistant-model-wrap" ref={modelMenuRef}>
+                  <button
+                    type="button"
+                    className={`pw-assistant-engine-mini ${modelMenuOpen ? "open" : ""}`}
+                    disabled={switchingEngine || isOffline}
+                    aria-haspopup="menu"
+                    aria-expanded={modelMenuOpen}
+                    onClick={() => {
+                      if (!serverConnected || isOffline) {
+                        navigateFromAssistant("/settings?section=ai");
+                        return;
+                      }
+                      setModelMenuOpen((v) => !v);
+                    }}
+                    title={
+                      activeConnector
+                        ? `${activeConnector.label} (${activeConnector.model}) — click to switch AI model`
+                        : `${engineLabel} — click to choose or configure AI model`
                     }
-                  }}
-                  title={
-                    canToggleEngine
-                      ? `${engineLabel} — click to switch engine`
-                      : `${engineLabel} — configure in Settings`
-                  }
-                >
-                  <span
-                    className={`pw-assistant-engine-dot ${engineDotClass}`}
-                    aria-hidden="true"
-                  />
-                  <span>{switchingEngine ? "…" : engineLabel}</span>
-                </button>
+                  >
+                    <span
+                      className={`pw-assistant-engine-dot ${engineDotClass}`}
+                      aria-hidden="true"
+                    />
+                    <span className="pw-assistant-engine-label">
+                      {switchingEngine ? "Switching…" : engineLabel}
+                    </span>
+                    <ChevronDown size={11} aria-hidden="true" />
+                  </button>
+
+                  {modelMenuOpen && (
+                    <div
+                      className="pw-assistant-model-menu"
+                      role="menu"
+                      aria-label="Switch AI model"
+                    >
+                      <div className="pw-assistant-model-menu-head">
+                        AI Model
+                      </div>
+                      {connectors.length > 0 ? (
+                        <div className="pw-assistant-model-list">
+                          {connectors.map((conn) => {
+                            const isSelected = activeConnector?.id === conn.id;
+                            return (
+                              <button
+                                key={conn.id}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={isSelected}
+                                className={`pw-assistant-model-option ${
+                                  isSelected ? "active" : ""
+                                } ${conn.enabled ? "" : "disabled-conn"}`}
+                                onClick={() => handleSwitchModel(conn)}
+                              >
+                                <span className="pw-assistant-model-option-main">
+                                  <span className="pw-assistant-model-option-title">
+                                    {conn.label || conn.provider}
+                                    {!conn.enabled && (
+                                      <small className="pw-assistant-model-tag">
+                                        Off
+                                      </small>
+                                    )}
+                                  </span>
+                                  <span className="pw-assistant-model-option-sub">
+                                    {conn.provider.toUpperCase()} · {conn.model}
+                                  </span>
+                                </span>
+                                {isSelected && (
+                                  <Check
+                                    size={13}
+                                    className="pw-assistant-model-check"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <p className="pw-assistant-model-empty">
+                          No AI models configured yet.
+                        </p>
+                      )}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="pw-assistant-model-manage"
+                        onClick={() => {
+                          setModelMenuOpen(false);
+                          navigateFromAssistant("/settings?section=ai");
+                        }}
+                      >
+                        <SettingsIcon size={12} aria-hidden="true" />
+                        <span>Manage models &amp; API keys…</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
 
                 <IconButton
                   label="Restart conversation"

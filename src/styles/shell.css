@@ -459,6 +459,25 @@
   white-space: nowrap;
 }
 
+.pw-root .pw-breadcrumb-link {
+  border: 0;
+  background: transparent;
+  padding: 2px 5px;
+  margin: -2px -5px;
+  border-radius: var(--radius-xs);
+  color: var(--muted);
+  font-size: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.pw-root .pw-breadcrumb-link:hover {
+  background: var(--subtle);
+  color: var(--ink);
+}
+
 .pw-root .pw-breadcrumb strong {
   color: var(--ink);
   font-weight: 600;

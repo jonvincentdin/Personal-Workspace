@@ -81,10 +81,6 @@ function mergeLocalAndServerWorkspace(localWs, serverWs) {
     tasks: mergeById(localWs?.tasks, serverWs?.tasks),
     goals: mergeById(localWs?.goals, serverWs?.goals),
     projects: mergeById(localWs?.projects, serverWs?.projects),
-    routines: mergeById(localWs?.routines, serverWs?.routines),
-    instances: mergeById(localWs?.instances, serverWs?.instances),
-    automations: mergeById(localWs?.automations, serverWs?.automations),
-    runs: mergeById(localWs?.runs, serverWs?.runs),
     files: mergeById(localWs?.files, serverWs?.files),
     folders,
     presets: mergeById(localWs?.presets, serverWs?.presets),
@@ -168,6 +164,7 @@ export function StoreProvider({ children }) {
     });
   }, []);
   const [activeWorkout, setActiveWorkout] = useState(null);
+  const [activeProjectId, setActiveProjectId] = useState("");
   const [openDocs, setOpenDocs] = useState([]);
   const [drafts, setDrafts] = useState(() => {
     try {
@@ -726,7 +723,7 @@ export function StoreProvider({ children }) {
           { label: "All-time done", value: String(totalDone) },
         ],
         primaryAction: { label: "Awesome!", closeOnly: true },
-        secondaryAction: { label: "View History", path: "/plan/history" },
+        secondaryAction: { label: "View Completed", path: "/plan/tasks?view=completed" },
       });
       return;
     }
@@ -826,37 +823,23 @@ export function StoreProvider({ children }) {
       return;
     }
 
-    if (actionType === "add" && ["goals", "projects", "routines", "presets"].includes(key)) {
+    if (actionType === "add" && ["goals", "projects", "presets"].includes(key)) {
       const map = {
         goals: {
           title: "NEW GOAL ADDED!",
           eyebrow: "Bucket list",
-          mascot: "max/costumes/max_costume_bucket-list_01.png",
-          dog: "max",
           tone: "violet",
           statLabel: "Total goals",
         },
         projects: {
           title: "PROJECT READY!",
-          eyebrow: "Step-by-step chain",
-          mascot: "max/costumes/max_costume_calendar_01.png",
-          dog: "max",
+          eyebrow: "Kanban workspace",
           tone: "cobalt",
           statLabel: "Projects",
-        },
-        routines: {
-          title: "ROUTINE SAVED!",
-          eyebrow: "Daily rhythm",
-          mascot: "max/costumes/max_costume_tasks_01.png",
-          dog: "max",
-          tone: "cobalt",
-          statLabel: "Routines",
         },
         presets: {
           title: "PRESET READY!",
           eyebrow: "Workout builder",
-          mascot: "badi/costumes/badi_costume_gym-workout_01.png",
-          dog: "badi",
           tone: "emerald",
           statLabel: "Presets",
         },
@@ -927,6 +910,8 @@ export function StoreProvider({ children }) {
         setFollowCompanion,
         activeWorkout,
         setActiveWorkout,
+        activeProjectId,
+        setActiveProjectId,
         openDocs,
         setOpenDocs,
         drafts,
