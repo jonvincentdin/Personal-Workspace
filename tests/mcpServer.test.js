@@ -43,6 +43,7 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
       await query("DELETE FROM projects WHERE user_id = $1", [id]);
       await query("DELETE FROM goals WHERE user_id = $1", [id]);
       await query("DELETE FROM files WHERE user_id = $1", [id]);
+      await query("DELETE FROM folders WHERE user_id = $1", [id]);
       await query("DELETE FROM nutrition_entries WHERE user_id = $1", [id]);
       await query("DELETE FROM workout_sessions WHERE user_id = $1", [id]);
       await query("DELETE FROM audit_events WHERE user_id = $1", [id]);
@@ -86,6 +87,7 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
       await query("DELETE FROM projects WHERE user_id = $1", [id]);
       await query("DELETE FROM goals WHERE user_id = $1", [id]);
       await query("DELETE FROM files WHERE user_id = $1", [id]);
+      await query("DELETE FROM folders WHERE user_id = $1", [id]);
       await query("DELETE FROM nutrition_entries WHERE user_id = $1", [id]);
       await query("DELETE FROM workout_sessions WHERE user_id = $1", [id]);
       await query("DELETE FROM audit_events WHERE user_id = $1", [id]);
@@ -105,7 +107,7 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
 
     // Ensure zero vault tools exist
     expect(MCP_TOOLS.some((t) => /vault|pin|password/i.test(t.name))).toBe(false);
-    expect(MCP_TOOLS).toHaveLength(23);
+    expect(MCP_TOOLS).toHaveLength(33);
 
     // Verify Markdown-to-HTML helper
     expect(markdownToHtml("# Spec\n- Item **one**")).toContain("<h1>Spec</h1>");
@@ -128,7 +130,7 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
       method: "tools/list",
     });
     expect(listRes.status).toBe(200);
-    expect(listRes.body.result.tools).toHaveLength(23);
+    expect(listRes.body.result.tools).toHaveLength(33);
 
     // Read-only token can read workspace summary
     const readRes = await mcpPost(roTokenA, {
@@ -535,4 +537,253 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
     // Clean up test OAuth client
     await query("DELETE FROM mcp_oauth_clients WHERE client_id = $1", [clientId]);
   }, 20000);
+
+  it("supports MCP v2 brief reassignment, retry dedup, subtasks, goals promotion, folders, trash restore, lifestyle edits, and Google tool guards", async () => {
+    const freshTok = await agentA
+      .post("/api/v1/mcp/tokens")
+      .send({ name: "MCP v2 Suite", scope: "read_write" });
+    expect(freshTok.status).toBe(201);
+    const v2Token = freshTok.body.data.token;
+
+    // 1. Concurrent retry dedup on create_task, create_goal, create_document
+    const [t1, t2] = await Promise.all([
+      mcpPost(v2Token, {
+        jsonrpc: "2.0",
+        id: 301,
+        method: "tools/call",
+        params: { name: "create_task", arguments: { title: "Retry Task Test", checklist: ["First step"] } },
+      }),
+      mcpPost(v2Token, {
+        jsonrpc: "2.0",
+        id: 302,
+        method: "tools/call",
+        params: { name: "create_task", arguments: { title: "Retry Task Test", checklist: ["First step"] } },
+      }),
+    ]);
+    const taskId = t1.body.result.structuredContent.task.id;
+    expect(t2.body.result.structuredContent.task.id).toBe(taskId);
+    expect([t1.body.result.structuredContent.created, t2.body.result.structuredContent.created].sort()).toEqual([false, true]);
+
+    const [g1, g2] = await Promise.all([
+      mcpPost(v2Token, {
+        jsonrpc: "2.0",
+        id: 303,
+        method: "tools/call",
+        params: { name: "create_goal", arguments: { title: "Ship MCP v2", milestones: ["Write tools", "Pass tests"] } },
+      }),
+      mcpPost(v2Token, {
+        jsonrpc: "2.0",
+        id: 304,
+        method: "tools/call",
+        params: { name: "create_goal", arguments: { title: "Ship MCP v2", milestones: ["Write tools", "Pass tests"] } },
+      }),
+    ]);
+    const goalId = g1.body.result.structuredContent.goalId;
+    expect(g2.body.result.structuredContent.goalId).toBe(goalId);
+    expect([g1.body.result.structuredContent.created, g2.body.result.structuredContent.created].sort()).toEqual([false, true]);
+
+    const [d1, d2] = await Promise.all([
+      mcpPost(v2Token, {
+        jsonrpc: "2.0",
+        id: 305,
+        method: "tools/call",
+        params: { name: "create_document", arguments: { name: "Brief Alpha", type: "note", folder: "Projects", content: "# Alpha" } },
+      }),
+      mcpPost(v2Token, {
+        jsonrpc: "2.0",
+        id: 306,
+        method: "tools/call",
+        params: { name: "create_document", arguments: { name: "Brief Alpha", type: "note", folder: "Projects", content: "# Alpha" } },
+      }),
+    ]);
+    const brief1Id = d1.body.result.structuredContent.file.id;
+    expect(d2.body.result.structuredContent.file.id).toBe(brief1Id);
+    expect([d1.body.result.structuredContent.created, d2.body.result.structuredContent.created].sort()).toEqual([false, true]);
+
+    const dBeta = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 307,
+      method: "tools/call",
+      params: { name: "create_document", arguments: { name: "Brief Beta", type: "docx", folder: "Projects", content: "# Beta" } },
+    });
+    const brief2Id = dBeta.body.result.structuredContent.file.id;
+
+    // 2. update_subtask (add, toggle, rename, remove)
+    const stAdd = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 308,
+      method: "tools/call",
+      params: { name: "update_subtask", arguments: { taskId, action: "add", text: "Second step" } },
+    });
+    expect(stAdd.body.result.structuredContent.checklist).toHaveLength(2);
+    const stToggle = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 309,
+      method: "tools/call",
+      params: { name: "update_subtask", arguments: { taskId, action: "toggle", text: "Second step" } },
+    });
+    expect(stToggle.body.result.structuredContent.checklist[1].done).toBe(true);
+    const stRename = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 310,
+      method: "tools/call",
+      params: { name: "update_subtask", arguments: { taskId, action: "rename", index: 1, newText: "Final step" } },
+    });
+    expect(stRename.body.result.structuredContent.checklist[1].text).toBe("Final step");
+    const stRemove = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 311,
+      method: "tools/call",
+      params: { name: "update_subtask", arguments: { taskId, action: "remove", index: 0 } },
+    });
+    expect(stRemove.body.result.structuredContent.checklist).toHaveLength(1);
+
+    // 3. promote_goal_to_project + brief assignment, reassignment, and unlink + delete_goal
+    const promo1 = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 312,
+      method: "tools/call",
+      params: { name: "promote_goal_to_project", arguments: { goalId, color: "purple" } },
+    });
+    expect(promo1.body.result.structuredContent.promoted).toBe(true);
+    expect(promo1.body.result.structuredContent.createdTasksCount).toBe(2);
+    const promoProjId = promo1.body.result.structuredContent.projectId;
+
+    const promo2 = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 313,
+      method: "tools/call",
+      params: { name: "promote_goal_to_project", arguments: { goalId } },
+    });
+    expect(promo2.body.result.structuredContent.alreadyLinked).toBe(true);
+
+    const assignBrief = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 314,
+      method: "tools/call",
+      params: { name: "update_project_board", arguments: { projectId: promoProjId, linkedNoteId: brief1Id } },
+    });
+    expect(assignBrief.body.result.structuredContent.linkedNoteId).toBe(brief1Id);
+    expect(assignBrief.body.result.structuredContent.linkedNoteName).toBe("Brief Alpha");
+
+    const reassignBrief = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 315,
+      method: "tools/call",
+      params: { name: "update_project_board", arguments: { projectId: promoProjId, linkedNoteName: "Brief Beta" } },
+    });
+    expect(reassignBrief.body.result.structuredContent.linkedNoteId).toBe(brief2Id);
+    expect(reassignBrief.body.result.structuredContent.linkedNoteName).toBe("Brief Beta");
+
+    const unlinkBrief = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 316,
+      method: "tools/call",
+      params: { name: "update_project_board", arguments: { projectId: promoProjId, unlinkBrief: true } },
+    });
+    expect(unlinkBrief.body.result.structuredContent.linkedNoteId).toBe("");
+
+    const delGoalDry = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 317,
+      method: "tools/call",
+      params: { name: "delete_goal", arguments: { goalId, dryRun: true } },
+    });
+    expect(delGoalDry.body.result.structuredContent.dryRun).toBe(true);
+    const delGoalLive = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 318,
+      method: "tools/call",
+      params: { name: "delete_goal", arguments: { goalId } },
+    });
+    expect(delGoalLive.body.result.structuredContent.deleted).toBe(true);
+
+    // 4. manage_folders + delete_document + restore_document
+    const mkFolder = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 319,
+      method: "tools/call",
+      params: { name: "manage_folders", arguments: { action: "create", name: "Drafts" } },
+    });
+    expect(mkFolder.body.result.structuredContent.created).toBe(true);
+    const renFolder = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 320,
+      method: "tools/call",
+      params: { name: "manage_folders", arguments: { action: "rename", name: "Drafts", newName: "Specs" } },
+    });
+    expect(renFolder.body.result.structuredContent.renamed).toBe(true);
+    const delFolder = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 321,
+      method: "tools/call",
+      params: { name: "manage_folders", arguments: { action: "delete", name: "Specs" } },
+    });
+    expect(delFolder.body.result.structuredContent.deleted).toBe(true);
+
+    const trashDoc = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 322,
+      method: "tools/call",
+      params: { name: "delete_document", arguments: { fileId: brief1Id } },
+    });
+    expect(trashDoc.body.result.structuredContent.movedToTrash).toBe(true);
+    const restoreDoc = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 323,
+      method: "tools/call",
+      params: { name: "restore_document", arguments: { fileId: brief1Id } },
+    });
+    expect(restoreDoc.body.result.structuredContent.restored).toBe(true);
+
+    // 5. manage_lifestyle_entry (update_meal + delete_meal)
+    const loggedMeal = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 324,
+      method: "tools/call",
+      params: { name: "log_meal", arguments: { food: "Oats", mealType: "Breakfast", calories: 320, protein: 12 } },
+    });
+    const mealId = loggedMeal.body.result.structuredContent.mealId;
+    const updMeal = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 325,
+      method: "tools/call",
+      params: { name: "manage_lifestyle_entry", arguments: { action: "update_meal", entryId: mealId, calories: 410, protein: 24 } },
+    });
+    expect(updMeal.body.result.structuredContent.calories).toBe(410);
+    const delMeal = await mcpPost(v2Token, {
+      jsonrpc: "2.0",
+      id: 326,
+      method: "tools/call",
+      params: { name: "manage_lifestyle_entry", arguments: { action: "delete_meal", entryId: mealId } },
+    });
+    expect(delMeal.body.result.structuredContent.deleted).toBe(true);
+
+    // 6. Connected Google tools: read-only scope check + graceful disconnected handling
+    const gmailRead = await mcpPost(roTokenA, {
+      jsonrpc: "2.0",
+      id: 327,
+      method: "tools/call",
+      params: { name: "list_gmail_messages", arguments: { limit: 5 } },
+    });
+    expect(gmailRead.body.result.isError).toBe(false);
+    expect(gmailRead.body.result.structuredContent.messages).toEqual([]);
+
+    const driveNotConnected = await mcpPost(roTokenA, {
+      jsonrpc: "2.0",
+      id: 328,
+      method: "tools/call",
+      params: { name: "list_google_drive_files", arguments: {} },
+    });
+    expect(driveNotConnected.body.result.isError).toBe(true);
+    expect(driveNotConnected.body.result.content[0].text).toContain("Google Drive is not connected");
+
+    const exportBlockedRo = await mcpPost(roTokenA, {
+      jsonrpc: "2.0",
+      id: 329,
+      method: "tools/call",
+      params: { name: "export_document_to_drive", arguments: { fileId: brief1Id } },
+    });
+    expect(exportBlockedRo.body.error.code).toBe(-32003);
+  }, 45000);
 });

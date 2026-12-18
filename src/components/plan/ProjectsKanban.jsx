@@ -341,6 +341,20 @@ export default function ProjectsKanban({ selectedTaskId, onSelectTask }) {
     }
   }
 
+  function handleChangeProjectBrief(projectId, linkedNoteId) {
+    if (!projectId) return;
+    playTap();
+    update(
+      "projects",
+      projectId,
+      { linkedNoteId },
+      linkedNoteId ? "Project brief updated" : "Project brief unlinked",
+    );
+    if (serverConnected && !data?.settings?.offline) {
+      api.updateProject(projectId, { linkedNoteId }).catch(() => {});
+    }
+  }
+
   function handleDeleteProject(targetProj = activeProject) {
     if (!targetProj?.id) return;
     playDelete();
@@ -992,9 +1006,7 @@ export default function ProjectsKanban({ selectedTaskId, onSelectTask }) {
               <select
                 value={activeProject.linkedNoteId || ""}
                 onChange={(e) =>
-                  update("projects", activeProject.id, {
-                    linkedNoteId: e.target.value,
-                  })
+                  handleChangeProjectBrief(activeProject.id, e.target.value)
                 }
               >
                 <option value="">None</option>

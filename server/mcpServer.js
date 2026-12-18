@@ -9,6 +9,12 @@ import {
   reconcileProjectColumns,
   reconcileProjectTasks,
 } from "./projectBoardSync.js";
+import {
+  exportFileToGoogleDrive,
+  fetchGmailMessagesForUser,
+  fetchGoogleDriveFilesForUser,
+} from "./googleIntegration.js";
+import { copyGoogleDriveItem } from "./driveImport.js";
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 export const MCP_SERVER_INFO = {
@@ -461,7 +467,7 @@ export const MCP_TOOLS = [
   {
     name: "create_task",
     description:
-      "Create a new task in Folio Plan > Tasks (and optionally place it inside a Kanban project column). Blank date/time/priority/linkedNoteId remain genuinely unset.",
+      "Create a new task in Folio Plan > Tasks (and optionally place it inside a Kanban project column). Blank date/time/priority/linkedNoteId remain genuinely unset. Protected against rapid duplicate retries within 30s unless allowDuplicate: true.",
     readOnly: false,
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
@@ -484,6 +490,7 @@ export const MCP_TOOLS = [
         },
         linkedNoteId: { type: "string", description: "Optional Library document ID to link" },
         major: { type: "boolean", description: "Mark as major milestone task" },
+        allowDuplicate: { type: "boolean", description: "Bypass 30s duplicate-retry protection (default false)" },
       },
     },
   },
@@ -615,6 +622,8 @@ export const MCP_TOOLS = [
             "Accent color hex (e.g. #7C3AED) or color name (blue, green, emerald, orange, purple, pink, red, cyan, gray). Default #007AFF.",
         },
         targetDate: { type: "string", description: "Optional YYYY-MM-DD target date" },
+        linkedNoteId: { type: "string", description: "Optional Library document ID to link as the project's Brief document" },
+        linkedNoteName: { type: "string", description: "Optional Library document name to link as the project's Brief document (if linkedNoteId not provided)" },
         allowDuplicate: {
           type: "boolean",
           description:
@@ -647,7 +656,7 @@ export const MCP_TOOLS = [
   {
     name: "update_project_board",
     description:
-      "Safely update an existing Kanban project board in-place (Safe Merge & Smart Dedup): change project title, description, accent color (hex or color name like 'purple', 'green', 'blue', 'red'), targetDate, archive status, add/insert/rename/remove columns, update existing tasks by ID or title without duplicates, and add new tasks per column. Supports dryRun: true to preview the exact diff.",
+      "Safely update an existing Kanban project board in-place (Safe Merge & Smart Dedup): change project title, description, accent color (hex or color name like 'purple', 'green', 'blue', 'red'), targetDate, archive status, reassign or unlink the project Brief document (linkedNoteId / linkedNoteName / unlinkBrief), add/insert/rename/remove columns, update existing tasks by ID or title without duplicates, and add new tasks per column. Supports dryRun: true to preview the exact diff.",
     readOnly: false,
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
@@ -659,6 +668,9 @@ export const MCP_TOOLS = [
         description: { type: "string" },
         color: { type: "string", description: "Accent color as #RRGGBB hex or color name (blue, green, teal, orange, purple, pink, red, cyan, gray)" },
         targetDate: { type: "string", description: "Optional YYYY-MM-DD target date" },
+        linkedNoteId: { type: "string", description: "Library document ID to assign as the project's Brief document (pass empty string '' to unlink)" },
+        linkedNoteName: { type: "string", description: "Library document name to assign as the project's Brief document (if linkedNoteId not provided)" },
+        unlinkBrief: { type: "boolean", description: "Set true to unlink the project's Brief document" },
         archived: { type: "boolean", description: "Set true to archive or false to restore the project" },
         columns: {
           type: "array",
@@ -730,7 +742,8 @@ export const MCP_TOOLS = [
   },
   {
     name: "create_goal",
-    description: "Create a new long-term Goal in Folio with optional milestones, target date, category, and linked project.",
+    description:
+      "Create a new long-term Goal in Folio with optional milestones, target date, category, and linked project. Idempotent by title: if an active goal with the same title already exists, merges safely without duplicating unless allowDuplicate: true.",
     readOnly: false,
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
@@ -747,6 +760,7 @@ export const MCP_TOOLS = [
           type: "array",
           items: { anyOf: [{ type: "string" }, { type: "object", properties: { title: { type: "string" }, done: { type: "boolean" }, dueDate: { type: "string" } } }] },
         },
+        allowDuplicate: { type: "boolean", description: "Set true only if you intentionally want a second active goal with the same title (default false)" },
       },
     },
   },
@@ -801,7 +815,7 @@ export const MCP_TOOLS = [
   {
     name: "create_document",
     description:
-      "Create a new native document directly in Folio Library across all 7 formats: note, docx (Word doc — accepts HTML or Markdown), xlsx (Excel workbook — accepts structured sheets object with formulas), md, txt, csv, or json. Auto-creates new folders and can link directly to a project or task.",
+      "Create a new native document directly in Folio Library across all 7 formats: note, docx (Word doc — accepts HTML or Markdown), xlsx (Excel workbook — accepts structured sheets object with formulas), md, txt, csv, or json. Auto-creates new folders and can link directly to a project or task. Protected against duplicate retries within 60s unless allowDuplicate: true.",
     readOnly: false,
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
@@ -824,6 +838,7 @@ export const MCP_TOOLS = [
         favorite: { type: "boolean" },
         linkToProjectId: { type: "string", description: "Optional Project ID to set linked_note_id on" },
         linkToTaskId: { type: "string", description: "Optional Task ID to set linked_note_id on" },
+        allowDuplicate: { type: "boolean", description: "Bypass 60s duplicate-retry protection (default false)" },
       },
     },
   },
@@ -910,6 +925,179 @@ export const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: "update_subtask",
+    description:
+      "Surgically toggle, add, remove, or rename a single subtask inside a task's checklist without replacing the entire checklist.",
+    readOnly: false,
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        taskId: { type: "string", description: "Target task ID" },
+        taskTitle: { type: "string", description: "Target task title (if taskId not provided)" },
+        action: {
+          type: "string",
+          enum: ["toggle", "add", "remove", "rename"],
+          description: "Checklist mutation action",
+        },
+        index: { type: "number", description: "0-based subtask index (optional if text is provided)" },
+        text: { type: "string", description: "Subtask text to add, or existing subtask text to match for toggle/remove/rename" },
+        newText: { type: "string", description: "New subtask text when action='rename'" },
+        done: { type: "boolean", description: "Optional explicit completion state for toggle/add" },
+      },
+    },
+  },
+  {
+    name: "delete_goal",
+    description:
+      "Soft-delete a Goal by goalId or goalTitle. Supports dryRun: true to preview first.",
+    readOnly: false,
+    annotations: { readOnlyHint: false, destructiveHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        goalId: { type: "string" },
+        goalTitle: { type: "string" },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "promote_goal_to_project",
+    description:
+      "Convert a Goal and its milestones into a live Kanban project board (To Do, Doing, Done) and link the goal to that project. Idempotent if the goal is already linked to an active project.",
+    readOnly: false,
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        goalId: { type: "string" },
+        goalTitle: { type: "string" },
+        color: {
+          type: "string",
+          description: "Optional accent color hex or name (blue, green, purple, orange, pink, red, cyan, gray)",
+        },
+      },
+    },
+  },
+  {
+    name: "manage_folders",
+    description:
+      "List, create, rename, or delete folders in Folio Library. Default folders (Personal, Projects, Travel) cannot be renamed or deleted; deleting a custom folder moves its files to Personal.",
+    readOnly: false,
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: { type: "string", enum: ["list", "create", "rename", "delete"] },
+        name: { type: "string", description: "Folder name for create/rename/delete" },
+        newName: { type: "string", description: "New folder name when action='rename'" },
+      },
+    },
+  },
+  {
+    name: "restore_document",
+    description:
+      "Restore a soft-deleted Library document from Trash by fileId or name.",
+    readOnly: false,
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        fileId: { type: "string" },
+        name: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "manage_lifestyle_entry",
+    description:
+      "Edit a logged meal or delete an incorrect meal, workout session, or body measurement entry by entryId. Supports dryRun: true for deletes.",
+    readOnly: false,
+    annotations: { readOnlyHint: false, destructiveHint: true },
+    inputSchema: {
+      type: "object",
+      required: ["action", "entryId"],
+      properties: {
+        action: {
+          type: "string",
+          enum: ["update_meal", "delete_meal", "delete_workout", "delete_measurement"],
+        },
+        entryId: { type: "string", description: "ID of the meal, workout session, or measurement entry" },
+        food: { type: "string" },
+        mealType: { type: "string", enum: ["Breakfast", "Lunch", "Dinner", "Snack"] },
+        portion: { type: "string" },
+        calories: { type: "number" },
+        protein: { type: "number" },
+        date: { type: "string", description: "YYYY-MM-DD" },
+        notes: { type: "string" },
+        dryRun: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "list_gmail_messages",
+    description:
+      "Read-only inbox lookup across Google accounts connected in Folio Settings > Connected Apps. Filter optionally by query string.",
+    readOnly: true,
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Optional case-insensitive filter across subject, sender, and snippet" },
+        limit: { type: "number", description: "Max messages to return (default 15, max 30)" },
+      },
+    },
+  },
+  {
+    name: "list_google_drive_files",
+    description:
+      "Browse files and folders from the user's connected Google Drive account in Folio (read-only).",
+    readOnly: true,
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        accountKey: { type: "string", description: "Optional connected Google account key (auto-selects primary Drive account if omitted)" },
+        folder: { type: "string", description: "Google Drive folder ID (default 'root')" },
+        query: { type: "string", description: "Optional case-insensitive name filter" },
+        pageToken: { type: "string", description: "Optional pagination token" },
+      },
+    },
+  },
+  {
+    name: "import_from_google_drive",
+    description:
+      "Import a file or folder from connected Google Drive into Folio Library by Drive item ID.",
+    readOnly: false,
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["driveItemId"],
+      properties: {
+        driveItemId: { type: "string", description: "Google Drive file or folder ID (from list_google_drive_files)" },
+        accountKey: { type: "string", description: "Optional connected Google account key" },
+      },
+    },
+  },
+  {
+    name: "export_document_to_drive",
+    description:
+      "Export an existing Folio Library document (by fileId or name) to the user's connected Google Drive.",
+    readOnly: false,
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        fileId: { type: "string", description: "Folio Library file ID" },
+        name: { type: "string", description: "Folio Library file name (if fileId not provided)" },
+        accountKey: { type: "string", description: "Optional connected Google account key" },
+      },
+    },
+  },
 ];
 
 export const MCP_RESOURCES = [
@@ -943,6 +1131,93 @@ async function resolveProjectForUser(userId, { projectId = "", projectTitle = ""
     [userId],
   );
   return findTargetProject(res.rows, { projectId, projectTitle });
+}
+
+const DEFAULT_LIBRARY_FOLDERS = new Set(["personal", "projects", "travel"]);
+
+async function resolveLibraryDocumentForUser(
+  userId,
+  { fileId = "", name = "" } = {},
+  client = null,
+) {
+  const run = client ? (sql, params) => client.query(sql, params) : query;
+  const cleanId = String(fileId || "").trim();
+  const cleanName = String(name || "").trim();
+  if (cleanId) {
+    const res = await run(
+      "SELECT id, name, type, folder_name FROM files WHERE id = $1 AND user_id = $2 AND deleted = FALSE AND deleted_at IS NULL",
+      [cleanId, userId],
+    );
+    return res.rows[0] || null;
+  }
+  if (cleanName) {
+    const res = await run(
+      "SELECT id, name, type, folder_name FROM files WHERE user_id = $1 AND deleted = FALSE AND deleted_at IS NULL AND LOWER(TRIM(name)) = LOWER(TRIM($2)) ORDER BY updated_at DESC LIMIT 1",
+      [userId, cleanName],
+    );
+    return res.rows[0] || null;
+  }
+  return null;
+}
+
+async function resolveBriefLinkUpdate(
+  userId,
+  args,
+  currentLinkedNoteId = "",
+  client = null,
+) {
+  const hasExplicitUnlink =
+    args.unlinkBrief === true ||
+    (args.linkedNoteId !== undefined && String(args.linkedNoteId || "").trim() === "");
+  if (hasExplicitUnlink) {
+    return { linkedNoteId: "", linkedNoteName: "" };
+  }
+  const hasId =
+    args.linkedNoteId !== undefined && String(args.linkedNoteId || "").trim() !== "";
+  const hasName =
+    args.linkedNoteName !== undefined && String(args.linkedNoteName || "").trim() !== "";
+  if (hasId || hasName) {
+    const doc = await resolveLibraryDocumentForUser(
+      userId,
+      { fileId: args.linkedNoteId, name: args.linkedNoteName },
+      client,
+    );
+    if (!doc) {
+      throw new Error(
+        `Linked brief document not found (${args.linkedNoteId || args.linkedNoteName})`,
+      );
+    }
+    return { linkedNoteId: doc.id, linkedNoteName: doc.name };
+  }
+  const existingId = String(currentLinkedNoteId || "").trim();
+  if (!existingId) return { linkedNoteId: "", linkedNoteName: "" };
+  const existingDoc = await resolveLibraryDocumentForUser(
+    userId,
+    { fileId: existingId },
+    client,
+  );
+  return {
+    linkedNoteId: existingId,
+    linkedNoteName: existingDoc?.name || "",
+  };
+}
+
+async function resolveDriveAccountKeyForUser(userId, accountKey = "") {
+  const cleanKey = String(accountKey || "").trim();
+  if (cleanKey) return cleanKey;
+  const connRes = await query(
+    `SELECT account_key FROM connected_accounts
+     WHERE user_id = $1 AND provider IN ('google_drive', 'gmail') AND status = 'connected'
+     ORDER BY CASE WHEN provider = 'google_drive' THEN 0 ELSE 1 END, updated_at DESC
+     LIMIT 1`,
+    [userId],
+  );
+  if (!connRes.rowCount) {
+    throw new Error(
+      "Google Drive is not connected. Connect Google in Folio Settings > Connected Apps first.",
+    );
+  }
+  return connRes.rows[0].account_key;
 }
 
 async function getWorkspaceSummaryData(userId) {
@@ -1099,6 +1374,7 @@ async function executeMcpTool(toolName, args = {}, auth) {
     case "create_task": {
       const title = String(args.title || "").trim();
       if (!title) throw new Error("title is required");
+      const allowDuplicate = Boolean(args.allowDuplicate);
 
       const proj =
         args.projectId || args.project
@@ -1117,12 +1393,56 @@ async function executeMcpTool(toolName, args = {}, auth) {
           ) || cols[0]
         : null;
 
-      const taskId = crypto.randomUUID();
       const checklist = normalizeChecklistItems(args.checklist);
       const priority = normalizePriority(args.priority, "None");
       const status = matchedCol?.done ? "Completed" : "To do";
+      const targetProjectId = proj ? proj.id : null;
+      const targetProjectName = proj
+        ? proj.title
+        : String(args.project || "Personal").trim() || "Personal";
+      const targetColumnId = matchedCol ? matchedCol.id : "";
 
-      await withTransaction(async (client) => {
+      return await withTransaction(async (client) => {
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+          `folio:mcp:create_task:${userId}`,
+        ]);
+
+        if (!allowDuplicate) {
+          const dupRes = await client.query(
+            `SELECT * FROM tasks
+             WHERE user_id = $1
+               AND deleted_at IS NULL
+               AND LOWER(TRIM(title)) = LOWER(TRIM($2))
+               AND COALESCE(project_id, '') = COALESCE($3, '')
+               AND column_id = $4
+               AND created_at >= NOW() - INTERVAL '30 seconds'
+             ORDER BY created_at DESC
+             LIMIT 1`,
+            [userId, title, targetProjectId || "", targetColumnId],
+          );
+          if (dupRes.rowCount > 0) {
+            const existing = dupRes.rows[0];
+            return {
+              created: false,
+              deduplicated: true,
+              task: {
+                id: existing.id,
+                title: existing.title,
+                notes: existing.notes || "",
+                projectId: existing.project_id || null,
+                project: existing.project_name || "Personal",
+                columnId: existing.column_id || "",
+                date: existing.scheduled_date || "",
+                time: existing.scheduled_time || "",
+                priority: existing.priority || "None",
+                checklist: Array.isArray(existing.checklist) ? existing.checklist : [],
+                status: existing.status || "To do",
+              },
+            };
+          }
+        }
+
+        const taskId = crypto.randomUUID();
         await client.query(
           `INSERT INTO tasks (
             id, user_id, project_name, project_id, column_id, sort_order,
@@ -1135,9 +1455,9 @@ async function executeMcpTool(toolName, args = {}, auth) {
           [
             taskId,
             userId,
-            proj ? proj.title : String(args.project || "Personal").trim() || "Personal",
-            proj ? proj.id : null,
-            matchedCol ? matchedCol.id : "",
+            targetProjectName,
+            targetProjectId,
+            targetColumnId,
             title,
             String(args.notes || "").trim(),
             status,
@@ -1161,24 +1481,25 @@ async function executeMcpTool(toolName, args = {}, auth) {
           detail: proj ? `Project: ${proj.title}` : "",
           path: "/plan/tasks",
         });
-      });
 
-      return {
-        created: true,
-        task: {
-          id: taskId,
-          title,
-          notes: String(args.notes || "").trim(),
-          projectId: proj ? proj.id : null,
-          project: proj ? proj.title : String(args.project || "Personal"),
-          columnId: matchedCol ? matchedCol.id : "",
-          date: String(args.date || "").trim(),
-          time: String(args.time || "").trim(),
-          priority,
-          checklist,
-          status,
-        },
-      };
+        return {
+          created: true,
+          deduplicated: false,
+          task: {
+            id: taskId,
+            title,
+            notes: String(args.notes || "").trim(),
+            projectId: targetProjectId,
+            project: targetProjectName,
+            columnId: targetColumnId,
+            date: String(args.date || "").trim(),
+            time: String(args.time || "").trim(),
+            priority,
+            checklist,
+            status,
+          },
+        };
+      });
     }
 
     case "create_tasks_batch": {
@@ -1427,17 +1748,32 @@ async function executeMcpTool(toolName, args = {}, auth) {
         "SELECT id, project_id, status FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE AND project_id IS NOT NULL",
         [userId],
       );
+      const noteIds = Array.from(
+        new Set(
+          projectsRes.rows.map((p) => String(p.linked_note_id || "").trim()).filter(Boolean),
+        ),
+      );
+      const noteNameById = new Map();
+      if (noteIds.length) {
+        const filesRes = await query(
+          "SELECT id, name FROM files WHERE user_id = $1 AND deleted = FALSE AND deleted_at IS NULL AND id = ANY($2::text[])",
+          [userId, noteIds],
+        );
+        for (const f of filesRes.rows) noteNameById.set(f.id, f.name);
+      }
       return {
         projects: projectsRes.rows.map((p) => {
           const pTasks = tasksRes.rows.filter((t) => t.project_id === p.id);
           const done = pTasks.filter((t) => t.status === "Completed").length;
+          const linkedNoteId = p.linked_note_id || "";
           return {
             id: p.id,
             title: p.title,
             description: p.description || "",
             color: p.color,
             targetDate: p.target_date || "",
-            linkedNoteId: p.linked_note_id || "",
+            linkedNoteId,
+            linkedNoteName: noteNameById.get(linkedNoteId) || "",
             columns: normalizeBoardColumns(p.columns),
             doneTasks: done,
             totalTasks: pTasks.length,
@@ -1461,6 +1797,9 @@ async function executeMcpTool(toolName, args = {}, auth) {
          ORDER BY sort_order ASC, created_at ASC`,
         [userId, proj.id, proj.title],
       );
+      const briefDoc = proj.linked_note_id
+        ? await resolveLibraryDocumentForUser(userId, { fileId: proj.linked_note_id })
+        : null;
       return {
         project: {
           id: proj.id,
@@ -1469,6 +1808,7 @@ async function executeMcpTool(toolName, args = {}, auth) {
           color: proj.color,
           targetDate: proj.target_date || "",
           linkedNoteId: proj.linked_note_id || "",
+          linkedNoteName: briefDoc?.name || "",
         },
         columns: cols.map((col) => ({
           ...col,
@@ -1536,10 +1876,16 @@ async function executeMcpTool(toolName, args = {}, auth) {
               args.targetDate !== undefined && String(args.targetDate).trim()
                 ? String(args.targetDate).trim()
                 : existingProj.target_date || "";
+            const nextBrief = await resolveBriefLinkUpdate(
+              userId,
+              args,
+              existingProj.linked_note_id || "",
+              client,
+            );
 
             await client.query(
               `UPDATE projects
-               SET description = $3, color = $4, columns = $5, target_date = $6, version = version + 1, updated_at = NOW()
+               SET description = $3, color = $4, columns = $5, target_date = $6, linked_note_id = $7, version = version + 1, updated_at = NOW()
                WHERE id = $1 AND user_id = $2`,
               [
                 existingProj.id,
@@ -1548,6 +1894,7 @@ async function executeMcpTool(toolName, args = {}, auth) {
                 nextColor,
                 JSON.stringify(taskRes.columns),
                 nextTargetDate,
+                nextBrief.linkedNoteId,
               ],
             );
 
@@ -1614,6 +1961,8 @@ async function executeMcpTool(toolName, args = {}, auth) {
               projectId: existingProj.id,
               title: existingProj.title,
               color: nextColor,
+              linkedNoteId: nextBrief.linkedNoteId,
+              linkedNoteName: nextBrief.linkedNoteName,
               columns: taskRes.columns,
               createdTasksCount,
               updatedTasksCount,
@@ -1632,10 +1981,11 @@ async function executeMcpTool(toolName, args = {}, auth) {
         );
         const projectId = crypto.randomUUID();
         const projectColor = resolveProjectColor(args.color, "#007AFF");
+        const brief = await resolveBriefLinkUpdate(userId, args, "", client);
 
         await client.query(
-          `INSERT INTO projects (id, user_id, title, description, color, status, columns, target_date)
-           VALUES ($1,$2,$3,$4,$5,'active',$6,$7)`,
+          `INSERT INTO projects (id, user_id, title, description, color, status, columns, target_date, linked_note_id)
+           VALUES ($1,$2,$3,$4,$5,'active',$6,$7,$8)`,
           [
             projectId,
             userId,
@@ -1644,6 +1994,7 @@ async function executeMcpTool(toolName, args = {}, auth) {
             projectColor,
             JSON.stringify(taskRes.columns),
             String(args.targetDate || "").trim(),
+            brief.linkedNoteId,
           ],
         );
         for (const item of taskRes.tasks) {
@@ -1689,6 +2040,8 @@ async function executeMcpTool(toolName, args = {}, auth) {
           projectId,
           title,
           color: projectColor,
+          linkedNoteId: brief.linkedNoteId,
+          linkedNoteName: brief.linkedNoteName,
           columns: taskRes.columns,
           createdTasksCount: taskRes.tasks.length,
         };
@@ -1744,6 +2097,11 @@ async function executeMcpTool(toolName, args = {}, auth) {
             ? new Date().toISOString()
             : null
           : proj.archived_at;
+      const nextBrief = await resolveBriefLinkUpdate(
+        userId,
+        args,
+        proj.linked_note_id || "",
+      );
 
       if (args.dryRun) {
         return {
@@ -1752,6 +2110,8 @@ async function executeMcpTool(toolName, args = {}, auth) {
           projectTitle: nextTitle,
           color: nextColor,
           targetDate: nextTargetDate,
+          linkedNoteId: nextBrief.linkedNoteId,
+          linkedNoteName: nextBrief.linkedNoteName,
           archived: Boolean(nextArchivedAt),
           columns: taskRes.columns,
           addedColumns,
@@ -1770,7 +2130,7 @@ async function executeMcpTool(toolName, args = {}, auth) {
         await client.query(
           `UPDATE projects
            SET title = $3, description = $4, color = $5, columns = $6,
-               target_date = $7, archived_at = $8, version = version + 1, updated_at = NOW()
+               target_date = $7, archived_at = $8, linked_note_id = $9, version = version + 1, updated_at = NOW()
            WHERE id = $1 AND user_id = $2`,
           [
             proj.id,
@@ -1781,6 +2141,7 @@ async function executeMcpTool(toolName, args = {}, auth) {
             JSON.stringify(taskRes.columns),
             nextTargetDate,
             nextArchivedAt,
+            nextBrief.linkedNoteId,
           ],
         );
 
@@ -1866,6 +2227,8 @@ async function executeMcpTool(toolName, args = {}, auth) {
         projectTitle: nextTitle,
         color: nextColor,
         targetDate: nextTargetDate,
+        linkedNoteId: nextBrief.linkedNoteId,
+        linkedNoteName: nextBrief.linkedNoteName,
         archived: Boolean(nextArchivedAt),
         columns: taskRes.columns,
         summary,
@@ -1982,7 +2345,7 @@ async function executeMcpTool(toolName, args = {}, auth) {
     case "create_goal": {
       const title = String(args.title || "").trim();
       if (!title) throw new Error("title is required");
-      const goalId = crypto.randomUUID();
+      const allowDuplicate = Boolean(args.allowDuplicate);
       const milestones = (Array.isArray(args.milestones) ? args.milestones : [])
         .map((m) =>
           typeof m === "string"
@@ -1999,7 +2362,68 @@ async function executeMcpTool(toolName, args = {}, auth) {
         ? args.status
         : "Planned";
 
-      await withTransaction(async (client) => {
+      return await withTransaction(async (client) => {
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+          `folio:mcp:create_goal:${userId}`,
+        ]);
+
+        if (!allowDuplicate) {
+          const dupRes = await client.query(
+            `SELECT * FROM goals
+             WHERE user_id = $1 AND deleted_at IS NULL AND archived = FALSE
+               AND LOWER(TRIM(title)) = LOWER(TRIM($2))
+             ORDER BY created_at ASC
+             LIMIT 1`,
+            [userId, title],
+          );
+          if (dupRes.rowCount > 0) {
+            const existing = dupRes.rows[0];
+            const prevMilestones = Array.isArray(existing.milestones)
+              ? existing.milestones
+              : [];
+            const seenTitles = new Set(
+              prevMilestones.map((m) => String(m?.title || "").trim().toLowerCase()),
+            );
+            const mergedMilestones = [...prevMilestones];
+            for (const m of milestones) {
+              const key = m.title.toLowerCase();
+              if (!seenTitles.has(key)) {
+                seenTitles.add(key);
+                mergedMilestones.push(m);
+              }
+            }
+            const nextDesc =
+              args.description !== undefined && String(args.description).trim()
+                ? String(args.description).trim()
+                : existing.description || "";
+            const nextProjId =
+              args.projectId !== undefined && String(args.projectId).trim()
+                ? String(args.projectId).trim()
+                : existing.linked_project_id || "";
+            await client.query(
+              `UPDATE goals
+               SET description = $3, linked_project_id = $4, milestones = $5, version = version + 1, updated_at = NOW()
+               WHERE id = $1 AND user_id = $2`,
+              [
+                existing.id,
+                userId,
+                nextDesc,
+                nextProjId,
+                JSON.stringify(mergedMilestones),
+              ],
+            );
+            return {
+              created: false,
+              deduplicated: true,
+              goalId: existing.id,
+              title: existing.title,
+              status: existing.status,
+              milestonesCount: mergedMilestones.length,
+            };
+          }
+        }
+
+        const goalId = crypto.randomUUID();
         await client.query(
           `INSERT INTO goals (
             id, user_id, title, category, description, target_date, status,
@@ -2028,9 +2452,16 @@ async function executeMcpTool(toolName, args = {}, auth) {
           title: `Created goal "${title}"`,
           path: `/goals/all-goals?goal=${goalId}`,
         });
-      });
 
-      return { created: true, goalId, title, status, milestonesCount: milestones.length };
+        return {
+          created: true,
+          deduplicated: false,
+          goalId,
+          title,
+          status,
+          milestonesCount: milestones.length,
+        };
+      });
     }
 
     case "update_goal": {
@@ -2174,6 +2605,7 @@ async function executeMcpTool(toolName, args = {}, auth) {
     case "create_document": {
       const name = String(args.name || "").trim();
       if (!name) throw new Error("name is required");
+      const allowDuplicate = Boolean(args.allowDuplicate);
       const rawType = String(args.type || "note").trim().toLowerCase();
       const docType = VALID_DOC_TYPES.has(rawType) ? rawType : "note";
       const folder = String(args.folder || "Personal").trim() || "Personal";
@@ -2183,11 +2615,58 @@ async function executeMcpTool(toolName, args = {}, auth) {
         sheets: args.sheets,
         activeSheet: args.activeSheet,
       });
-      const fileId = crypto.randomUUID();
       const sizeBytes = Buffer.byteLength(content, "utf8");
       const checksum = crypto.createHash("sha256").update(content).digest("hex");
 
-      await withTransaction(async (client) => {
+      return await withTransaction(async (client) => {
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+          `folio:mcp:create_document:${userId}`,
+        ]);
+
+        if (!allowDuplicate) {
+          const dupRes = await client.query(
+            `SELECT id, name, type, folder_name, size_bytes FROM files
+             WHERE user_id = $1
+               AND deleted = FALSE
+               AND deleted_at IS NULL
+               AND LOWER(TRIM(name)) = LOWER(TRIM($2))
+               AND type = $3
+               AND LOWER(TRIM(folder_name)) = LOWER(TRIM($4))
+               AND created_at >= NOW() - INTERVAL '60 seconds'
+             ORDER BY created_at DESC
+             LIMIT 1`,
+            [userId, name, docType, folder],
+          );
+          if (dupRes.rowCount > 0) {
+            const existing = dupRes.rows[0];
+            if (args.linkToProjectId) {
+              await client.query(
+                "UPDATE projects SET linked_note_id = $3, updated_at = NOW() WHERE id = $1 AND user_id = $2",
+                [String(args.linkToProjectId), userId, existing.id],
+              );
+            }
+            if (args.linkToTaskId) {
+              await client.query(
+                "UPDATE tasks SET linked_note_id = $3, updated_at = NOW() WHERE id = $1 AND user_id = $2",
+                [String(args.linkToTaskId), userId, existing.id],
+              );
+            }
+            return {
+              created: false,
+              deduplicated: true,
+              file: {
+                id: existing.id,
+                name: existing.name,
+                type: existing.type,
+                folder: existing.folder_name,
+                sizeBytes: Number(existing.size_bytes || 0),
+                path: `/workspace/editor/${existing.id}`,
+              },
+            };
+          }
+        }
+
+        const fileId = crypto.randomUUID();
         await client.query(
           `INSERT INTO folders (id, user_id, name, source)
            VALUES ($1, $2, $3, 'app')
@@ -2242,19 +2721,20 @@ async function executeMcpTool(toolName, args = {}, auth) {
           detail: `Folder: ${folder}`,
           path: `/workspace/editor/${fileId}`,
         });
-      });
 
-      return {
-        created: true,
-        file: {
-          id: fileId,
-          name,
-          type: docType,
-          folder,
-          sizeBytes,
-          path: `/workspace/editor/${fileId}`,
-        },
-      };
+        return {
+          created: true,
+          deduplicated: false,
+          file: {
+            id: fileId,
+            name,
+            type: docType,
+            folder,
+            sizeBytes,
+            path: `/workspace/editor/${fileId}`,
+          },
+        };
+      });
     }
 
     case "update_document": {
@@ -2523,6 +3003,745 @@ async function executeMcpTool(toolName, args = {}, auth) {
       }
 
       throw new Error("kind must be 'workout' or 'measurement'");
+    }
+
+    case "update_subtask": {
+      const action = String(args.action || "").trim().toLowerCase();
+      if (!["toggle", "add", "remove", "rename"].includes(action)) {
+        throw new Error("action must be 'toggle', 'add', 'remove', or 'rename'");
+      }
+      let taskRow = null;
+      if (args.taskId) {
+        const res = await query(
+          "SELECT * FROM tasks WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+          [String(args.taskId).trim(), userId],
+        );
+        taskRow = res.rows[0] || null;
+      } else if (args.taskTitle) {
+        const res = await query(
+          "SELECT * FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND LOWER(TRIM(title)) = LOWER(TRIM($2)) ORDER BY updated_at DESC LIMIT 1",
+          [userId, String(args.taskTitle).trim()],
+        );
+        taskRow = res.rows[0] || null;
+      }
+      if (!taskRow) throw new Error("Matching task not found");
+
+      const list = (Array.isArray(taskRow.checklist) ? taskRow.checklist : []).map(
+        (item) => ({
+          id: String(item?.id || crypto.randomUUID()),
+          text: String(item?.text || item?.title || "").trim(),
+          done: Boolean(item?.done),
+        }),
+      );
+
+      const findSubtaskIndex = () => {
+        if (args.index !== undefined && Number.isInteger(Number(args.index))) {
+          const i = Number(args.index);
+          if (i >= 0 && i < list.length) return i;
+        }
+        const matchText = String(args.text || "").trim().toLowerCase();
+        if (matchText) {
+          const exact = list.findIndex((s) => s.text.toLowerCase() === matchText);
+          if (exact >= 0) return exact;
+          const partial = list.findIndex((s) => s.text.toLowerCase().includes(matchText));
+          if (partial >= 0) return partial;
+        }
+        return -1;
+      };
+
+      if (action === "add") {
+        const text = String(args.text || "").trim();
+        if (!text) throw new Error("text is required when action='add'");
+        if (!list.some((s) => s.text.toLowerCase() === text.toLowerCase())) {
+          list.push({ id: crypto.randomUUID(), text, done: Boolean(args.done) });
+        }
+      } else if (action === "toggle") {
+        const idx = findSubtaskIndex();
+        if (idx < 0) throw new Error("Matching subtask not found");
+        list[idx] = {
+          ...list[idx],
+          done: args.done !== undefined ? Boolean(args.done) : !list[idx].done,
+        };
+      } else if (action === "remove") {
+        const idx = findSubtaskIndex();
+        if (idx < 0) throw new Error("Matching subtask not found");
+        list.splice(idx, 1);
+      } else if (action === "rename") {
+        const idx = findSubtaskIndex();
+        if (idx < 0) throw new Error("Matching subtask not found");
+        const nextText = String(args.newText || "").trim();
+        if (!nextText) throw new Error("newText is required when action='rename'");
+        list[idx] = { ...list[idx], text: nextText };
+      }
+
+      await withTransaction(async (client) => {
+        await client.query(
+          "UPDATE tasks SET checklist = $3, version = version + 1, updated_at = NOW() WHERE id = $1 AND user_id = $2",
+          [taskRow.id, userId, JSON.stringify(list)],
+        );
+        await logMcpAudit(client, {
+          userId,
+          tokenName,
+          toolName,
+          entityType: "task",
+          entityId: taskRow.id,
+          action: `subtask_${action}`,
+          title: `Updated subtasks on "${taskRow.title}"`,
+          path: "/plan/tasks",
+        });
+      });
+
+      return {
+        updated: true,
+        taskId: taskRow.id,
+        title: taskRow.title,
+        checklist: list,
+      };
+    }
+
+    case "delete_goal": {
+      let goalRow = null;
+      if (args.goalId) {
+        const res = await query(
+          "SELECT * FROM goals WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+          [String(args.goalId).trim(), userId],
+        );
+        goalRow = res.rows[0] || null;
+      } else if (args.goalTitle) {
+        const res = await query(
+          "SELECT * FROM goals WHERE user_id = $1 AND deleted_at IS NULL AND LOWER(TRIM(title)) = LOWER(TRIM($2)) ORDER BY created_at ASC LIMIT 1",
+          [userId, String(args.goalTitle).trim()],
+        );
+        goalRow = res.rows[0] || null;
+      }
+      if (!goalRow) throw new Error("Goal not found");
+
+      if (args.dryRun) {
+        return {
+          dryRun: true,
+          wouldDeleteGoal: {
+            id: goalRow.id,
+            title: goalRow.title,
+            category: goalRow.category,
+            status: goalRow.status,
+          },
+        };
+      }
+
+      await withTransaction(async (client) => {
+        await client.query(
+          "UPDATE goals SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1 AND user_id = $2",
+          [goalRow.id, userId],
+        );
+        await logMcpAudit(client, {
+          userId,
+          tokenName,
+          toolName,
+          entityType: "goal",
+          entityId: goalRow.id,
+          action: "delete",
+          title: `Deleted goal "${goalRow.title}"`,
+          path: "/goals/all-goals",
+        });
+      });
+
+      return { deleted: true, goalId: goalRow.id, title: goalRow.title };
+    }
+
+    case "promote_goal_to_project": {
+      let goalRow = null;
+      if (args.goalId) {
+        const res = await query(
+          "SELECT * FROM goals WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+          [String(args.goalId).trim(), userId],
+        );
+        goalRow = res.rows[0] || null;
+      } else if (args.goalTitle) {
+        const res = await query(
+          "SELECT * FROM goals WHERE user_id = $1 AND deleted_at IS NULL AND LOWER(TRIM(title)) = LOWER(TRIM($2)) ORDER BY created_at ASC LIMIT 1",
+          [userId, String(args.goalTitle).trim()],
+        );
+        goalRow = res.rows[0] || null;
+      }
+      if (!goalRow) throw new Error("Goal not found");
+
+      return await withTransaction(async (client) => {
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+          `folio:mcp:promote_goal:${userId}:${goalRow.id}`,
+        ]);
+
+        if (goalRow.linked_project_id) {
+          const existingProj = await client.query(
+            "SELECT id, title, color FROM projects WHERE id = $1 AND user_id = $2",
+            [goalRow.linked_project_id, userId],
+          );
+          if (existingProj.rowCount > 0) {
+            return {
+              promoted: false,
+              alreadyLinked: true,
+              goalId: goalRow.id,
+              projectId: existingProj.rows[0].id,
+              projectTitle: existingProj.rows[0].title,
+            };
+          }
+        }
+
+        const projectId = crypto.randomUUID();
+        const projectColor = resolveProjectColor(args.color, "#007AFF");
+        const columns = DEFAULT_BOARD_COLUMNS.map((c) => ({ ...c }));
+        const milestones = Array.isArray(goalRow.milestones)
+          ? goalRow.milestones
+          : [];
+
+        await client.query(
+          `INSERT INTO projects (id, user_id, title, description, color, status, columns, target_date)
+           VALUES ($1,$2,$3,$4,$5,'active',$6,$7)`,
+          [
+            projectId,
+            userId,
+            goalRow.title,
+            goalRow.description || "",
+            projectColor,
+            JSON.stringify(columns),
+            goalRow.target_date || "",
+          ],
+        );
+
+        let createdTasksCount = 0;
+        for (let idx = 0; idx < milestones.length; idx += 1) {
+          const m = milestones[idx];
+          const mTitle = String(m?.title || "").trim();
+          if (!mTitle) continue;
+          const isDone = Boolean(m?.done);
+          createdTasksCount += 1;
+          await client.query(
+            `INSERT INTO tasks (
+              id, user_id, project_name, project_id, column_id, sort_order, goal_id,
+              title, notes, status, priority, scheduled_date, scheduled_time,
+              duration_minutes, repeat_rule, reminder, linked_note_id, checklist, completed_at
+            ) VALUES (
+              $1,$2,$3,$4,$5,$6,$7,$8,'',$9,'None',$10,'',30,'Never','None','','[]'::jsonb,
+              CASE WHEN $9 = 'Completed' THEN NOW() ELSE NULL END
+            )`,
+            [
+              crypto.randomUUID(),
+              userId,
+              goalRow.title,
+              projectId,
+              isDone ? "done" : "todo",
+              idx,
+              goalRow.id,
+              mTitle,
+              isDone ? "Completed" : "To do",
+              String(m?.dueDate || ""),
+            ],
+          );
+        }
+
+        await client.query(
+          `UPDATE goals
+           SET linked_project_id = $3,
+               status = CASE WHEN status = 'Planned' THEN 'In progress' ELSE status END,
+               version = version + 1,
+               updated_at = NOW()
+           WHERE id = $1 AND user_id = $2`,
+          [goalRow.id, userId, projectId],
+        );
+        await evaluateAchievements(client, userId);
+        await logMcpAudit(client, {
+          userId,
+          tokenName,
+          toolName,
+          entityType: "project",
+          entityId: projectId,
+          action: "promote_goal",
+          title: `Promoted goal "${goalRow.title}" to project`,
+          detail: `${createdTasksCount} milestone tasks created`,
+          path: `/plan/projects?project=${projectId}`,
+        });
+
+        return {
+          promoted: true,
+          alreadyLinked: false,
+          goalId: goalRow.id,
+          projectId,
+          projectTitle: goalRow.title,
+          color: projectColor,
+          createdTasksCount,
+        };
+      });
+    }
+
+    case "manage_folders": {
+      const action = String(args.action || "").trim().toLowerCase();
+      if (!["list", "create", "rename", "delete"].includes(action)) {
+        throw new Error("action must be 'list', 'create', 'rename', or 'delete'");
+      }
+
+      if (action === "list") {
+        const res = await query(
+          "SELECT name, source FROM folders WHERE user_id = $1 AND deleted_at IS NULL ORDER BY name ASC",
+          [userId],
+        );
+        return { folders: res.rows.map((r) => ({ name: r.name, source: r.source || "app" })) };
+      }
+
+      const name = String(args.name || "").trim();
+      if (!name) throw new Error("name is required");
+
+      if (action === "create") {
+        await withTransaction(async (client) => {
+          await client.query(
+            `INSERT INTO folders (id, user_id, name, source, deleted_at)
+             VALUES ($1, $2, $3, 'app', NULL)
+             ON CONFLICT (user_id, name) DO UPDATE SET deleted_at = NULL`,
+            [crypto.randomUUID(), userId, name],
+          );
+          await logMcpAudit(client, {
+            userId,
+            tokenName,
+            toolName,
+            entityType: "folder",
+            action: "create",
+            title: `Created folder "${name}"`,
+            path: "/workspace/documents",
+          });
+        });
+        return { created: true, name };
+      }
+
+      if (DEFAULT_LIBRARY_FOLDERS.has(name.toLowerCase())) {
+        throw new Error(`Default folder "${name}" cannot be renamed or deleted`);
+      }
+
+      if (action === "rename") {
+        const newName = String(args.newName || "").trim();
+        if (!newName) throw new Error("newName is required when action='rename'");
+        await withTransaction(async (client) => {
+          const existing = await client.query(
+            "SELECT id, name FROM folders WHERE user_id = $1 AND deleted_at IS NULL AND LOWER(name) = LOWER($2) LIMIT 1",
+            [userId, name],
+          );
+          if (!existing.rowCount) throw new Error(`Folder "${name}" not found`);
+          const oldName = existing.rows[0].name;
+          const activeConflict = await client.query(
+            "SELECT id FROM folders WHERE user_id = $1 AND deleted_at IS NULL AND LOWER(name) = LOWER($2) AND id <> $3 LIMIT 1",
+            [userId, newName, existing.rows[0].id],
+          );
+          if (activeConflict.rowCount) {
+            throw new Error(`Folder "${newName}" already exists`);
+          }
+          // Purge any soft-deleted tombstone with the target name so UNIQUE(user_id, name) never collides
+          await client.query(
+            "DELETE FROM folders WHERE user_id = $1 AND deleted_at IS NOT NULL AND LOWER(name) = LOWER($2)",
+            [userId, newName],
+          );
+          await client.query(
+            "UPDATE folders SET name = $3 WHERE id = $1 AND user_id = $2",
+            [existing.rows[0].id, userId, newName],
+          );
+          await client.query(
+            "UPDATE files SET folder_name = $3, updated_at = NOW() WHERE user_id = $1 AND LOWER(folder_name) = LOWER($2)",
+            [userId, oldName, newName],
+          );
+          await logMcpAudit(client, {
+            userId,
+            tokenName,
+            toolName,
+            entityType: "folder",
+            action: "rename",
+            title: `Renamed folder "${oldName}" to "${newName}"`,
+            path: "/workspace/documents",
+          });
+        });
+        return { renamed: true, oldName: name, newName };
+      }
+
+      // action === "delete"
+      let movedFilesCount = 0;
+      await withTransaction(async (client) => {
+        const existing = await client.query(
+          "SELECT id, name FROM folders WHERE user_id = $1 AND deleted_at IS NULL AND LOWER(name) = LOWER($2) LIMIT 1",
+          [userId, name],
+        );
+        if (!existing.rowCount) throw new Error(`Folder "${name}" not found`);
+        const oldName = existing.rows[0].name;
+        const moved = await client.query(
+          "UPDATE files SET folder_name = 'Personal', updated_at = NOW() WHERE user_id = $1 AND LOWER(folder_name) = LOWER($2)",
+          [userId, oldName],
+        );
+        movedFilesCount = moved.rowCount || 0;
+        await client.query(
+          "UPDATE folders SET deleted_at = NOW() WHERE id = $1 AND user_id = $2",
+          [existing.rows[0].id, userId],
+        );
+        await logMcpAudit(client, {
+          userId,
+          tokenName,
+          toolName,
+          entityType: "folder",
+          action: "delete",
+          title: `Deleted folder "${oldName}"`,
+          detail: `${movedFilesCount} files moved to Personal`,
+          path: "/workspace/documents",
+        });
+      });
+      return { deleted: true, name, movedFilesCount, fallbackFolder: "Personal" };
+    }
+
+    case "restore_document": {
+      let trashed = null;
+      if (args.fileId) {
+        const res = await query(
+          "SELECT id, name, type, folder_name FROM files WHERE id = $1 AND user_id = $2 AND (deleted = TRUE OR deleted_at IS NOT NULL)",
+          [String(args.fileId).trim(), userId],
+        );
+        trashed = res.rows[0] || null;
+      } else if (args.name) {
+        const res = await query(
+          "SELECT id, name, type, folder_name FROM files WHERE user_id = $1 AND (deleted = TRUE OR deleted_at IS NOT NULL) AND LOWER(TRIM(name)) = LOWER(TRIM($2)) ORDER BY updated_at DESC LIMIT 1",
+          [userId, String(args.name).trim()],
+        );
+        trashed = res.rows[0] || null;
+      }
+      if (!trashed) throw new Error("Trashed document not found");
+      const folder = String(trashed.folder_name || "Personal").trim() || "Personal";
+
+      await withTransaction(async (client) => {
+        await client.query(
+          `INSERT INTO folders (id, user_id, name, source, deleted_at)
+           VALUES ($1, $2, $3, 'app', NULL)
+           ON CONFLICT (user_id, name) DO UPDATE SET deleted_at = NULL`,
+          [crypto.randomUUID(), userId, folder],
+        );
+        await client.query(
+          "UPDATE files SET deleted = FALSE, deleted_at = NULL, updated_at = NOW() WHERE id = $1 AND user_id = $2",
+          [trashed.id, userId],
+        );
+        await logMcpAudit(client, {
+          userId,
+          tokenName,
+          toolName,
+          entityType: "file",
+          entityId: trashed.id,
+          action: "restore",
+          title: `Restored "${trashed.name}" from Trash`,
+          path: `/workspace/editor/${trashed.id}`,
+        });
+      });
+
+      return {
+        restored: true,
+        fileId: trashed.id,
+        name: trashed.name,
+        type: trashed.type,
+        folder,
+      };
+    }
+
+    case "manage_lifestyle_entry": {
+      const action = String(args.action || "").trim().toLowerCase();
+      const entryId = String(args.entryId || "").trim();
+      if (!entryId) throw new Error("entryId is required");
+
+      if (action === "update_meal") {
+        const res = await query(
+          "SELECT * FROM nutrition_entries WHERE id = $1 AND user_id = $2",
+          [entryId, userId],
+        );
+        if (!res.rowCount) throw new Error("Meal entry not found");
+        const prev = res.rows[0];
+        const nextFood =
+          args.food !== undefined && String(args.food).trim()
+            ? String(args.food).trim()
+            : prev.food_name;
+        const nextMealType =
+          args.mealType !== undefined &&
+          ["Breakfast", "Lunch", "Dinner", "Snack"].includes(args.mealType)
+            ? args.mealType
+            : prev.meal_type;
+        const nextPortion =
+          args.portion !== undefined ? String(args.portion) : prev.portion;
+        const nextCalories =
+          args.calories !== undefined
+            ? Math.max(0, Math.round(Number(args.calories || 0)))
+            : Number(prev.calories || 0);
+        const nextProtein =
+          args.protein !== undefined
+            ? Math.max(0, Math.round(Number(args.protein || 0)))
+            : Number(prev.protein_g || 0);
+        const nextDate =
+          args.date !== undefined && String(args.date).trim()
+            ? String(args.date).trim()
+            : prev.entry_date;
+        const nextNotes =
+          args.notes !== undefined ? String(args.notes) : prev.notes;
+
+        await withTransaction(async (client) => {
+          await client.query(
+            `UPDATE nutrition_entries
+             SET entry_date = $3, meal_type = $4, food_name = $5, portion = $6,
+                 calories = $7, protein_g = $8, notes = $9
+             WHERE id = $1 AND user_id = $2`,
+            [
+              entryId,
+              userId,
+              nextDate,
+              nextMealType,
+              nextFood,
+              nextPortion,
+              nextCalories,
+              nextProtein,
+              nextNotes,
+            ],
+          );
+          await logMcpAudit(client, {
+            userId,
+            tokenName,
+            toolName,
+            entityType: "nutrition_entry",
+            entityId: entryId,
+            action: "update",
+            title: `Updated meal "${nextFood}"`,
+            path: "/lifestyle/nutrition",
+          });
+        });
+        return {
+          updated: true,
+          entryId,
+          food: nextFood,
+          mealType: nextMealType,
+          calories: nextCalories,
+          protein: nextProtein,
+          date: nextDate,
+        };
+      }
+
+      if (action === "delete_meal") {
+        const res = await query(
+          "SELECT id, food_name, entry_date, calories FROM nutrition_entries WHERE id = $1 AND user_id = $2",
+          [entryId, userId],
+        );
+        if (!res.rowCount) throw new Error("Meal entry not found");
+        if (args.dryRun) return { dryRun: true, wouldDeleteMeal: res.rows[0] };
+        await withTransaction(async (client) => {
+          await client.query(
+            "DELETE FROM nutrition_entries WHERE id = $1 AND user_id = $2",
+            [entryId, userId],
+          );
+          await logMcpAudit(client, {
+            userId,
+            tokenName,
+            toolName,
+            entityType: "nutrition_entry",
+            entityId: entryId,
+            action: "delete",
+            title: `Deleted meal "${res.rows[0].food_name}"`,
+            path: "/lifestyle/nutrition",
+          });
+        });
+        return { deleted: true, kind: "meal", entryId };
+      }
+
+      if (action === "delete_workout") {
+        const res = await query(
+          "SELECT id, title, session_date, minutes FROM workout_sessions WHERE id = $1 AND user_id = $2",
+          [entryId, userId],
+        );
+        if (!res.rowCount) throw new Error("Workout session not found");
+        if (args.dryRun) return { dryRun: true, wouldDeleteWorkout: res.rows[0] };
+        await withTransaction(async (client) => {
+          await client.query(
+            "DELETE FROM workout_sessions WHERE id = $1 AND user_id = $2",
+            [entryId, userId],
+          );
+          await logMcpAudit(client, {
+            userId,
+            tokenName,
+            toolName,
+            entityType: "workout_session",
+            entityId: entryId,
+            action: "delete",
+            title: `Deleted workout "${res.rows[0].title}"`,
+            path: "/lifestyle/workouts",
+          });
+        });
+        return { deleted: true, kind: "workout", entryId };
+      }
+
+      if (action === "delete_measurement") {
+        const res = await query(
+          "SELECT id, measured_on, weight_kg, height_cm FROM measurements WHERE id = $1 AND user_id = $2",
+          [entryId, userId],
+        );
+        if (!res.rowCount) throw new Error("Measurement entry not found");
+        if (args.dryRun) return { dryRun: true, wouldDeleteMeasurement: res.rows[0] };
+        await withTransaction(async (client) => {
+          await client.query(
+            "DELETE FROM measurements WHERE id = $1 AND user_id = $2",
+            [entryId, userId],
+          );
+          await logMcpAudit(client, {
+            userId,
+            tokenName,
+            toolName,
+            entityType: "measurement",
+            entityId: entryId,
+            action: "delete",
+            title: `Deleted body check-in (${res.rows[0].measured_on})`,
+            path: "/lifestyle/measurements",
+          });
+        });
+        return { deleted: true, kind: "measurement", entryId };
+      }
+
+      throw new Error(
+        "action must be 'update_meal', 'delete_meal', 'delete_workout', or 'delete_measurement'",
+      );
+    }
+
+    case "list_gmail_messages": {
+      const result = await fetchGmailMessagesForUser(userId);
+      let msgs = Array.isArray(result?.messages) ? result.messages : [];
+      const q = String(args.query || "").trim().toLowerCase();
+      if (q) {
+        msgs = msgs.filter((m) =>
+          `${m.subject || ""} ${m.from || ""} ${m.snippet || ""} ${m.accountEmail || ""}`
+            .toLowerCase()
+            .includes(q),
+        );
+      }
+      const limit = Math.min(30, Math.max(1, Number(args.limit || 15)));
+      return {
+        connectedAccounts: result?.connectedAccounts || 0,
+        accountErrors: result?.accountErrors || [],
+        totalMatched: msgs.length,
+        messages: msgs.slice(0, limit).map((m) => ({
+          id: m.id,
+          subject: m.subject || "(No subject)",
+          from: m.from || "",
+          date: m.date || "",
+          snippet: m.snippet || "",
+          unread: Boolean(m.unread),
+          accountEmail: m.accountEmail || "",
+        })),
+      };
+    }
+
+    case "list_google_drive_files": {
+      const accountKey = await resolveDriveAccountKeyForUser(
+        userId,
+        args.accountKey,
+      );
+      const listing = await fetchGoogleDriveFilesForUser(userId, accountKey, {
+        folder: String(args.folder || "root").trim() || "root",
+        pageToken: args.pageToken ? String(args.pageToken) : undefined,
+      });
+      let items = Array.isArray(listing?.items)
+        ? listing.items
+        : Array.isArray(listing?.files)
+          ? listing.files
+          : [];
+      const q = String(args.query || "").trim().toLowerCase();
+      if (q) {
+        items = items.filter((item) =>
+          String(item?.name || "").toLowerCase().includes(q),
+        );
+      }
+      return {
+        accountKey,
+        folder: listing?.folder || String(args.folder || "root"),
+        path: listing?.path || [],
+        nextPageToken: listing?.nextPageToken || null,
+        items,
+      };
+    }
+
+    case "import_from_google_drive": {
+      const driveItemId = String(args.driveItemId || "").trim();
+      if (!driveItemId) throw new Error("driveItemId is required");
+      const accountKey = await resolveDriveAccountKeyForUser(
+        userId,
+        args.accountKey,
+      );
+      const imported = await copyGoogleDriveItem(
+        userId,
+        accountKey,
+        driveItemId,
+        `mcp-${driveItemId}`,
+      );
+      await withTransaction(async (client) => {
+        await logMcpAudit(client, {
+          userId,
+          tokenName,
+          toolName,
+          entityType: "file",
+          entityId: driveItemId,
+          action: "drive_import",
+          title: `Imported Google Drive item into Library`,
+          detail: `${(imported?.files || []).length} file(s)`,
+          path: "/workspace/documents",
+        });
+      });
+      return {
+        imported: true,
+        accountKey,
+        folders: imported?.folders || [],
+        files: (imported?.files || []).map((f) => ({
+          id: f.id,
+          name: f.name,
+          type: f.type,
+          folder: f.folder,
+        })),
+      };
+    }
+
+    case "export_document_to_drive": {
+      let row = null;
+      if (args.fileId) {
+        const res = await query(
+          "SELECT * FROM files WHERE id = $1 AND user_id = $2 AND deleted = FALSE AND deleted_at IS NULL",
+          [String(args.fileId).trim(), userId],
+        );
+        row = res.rows[0] || null;
+      } else if (args.name) {
+        const res = await query(
+          "SELECT * FROM files WHERE user_id = $1 AND deleted = FALSE AND deleted_at IS NULL AND LOWER(TRIM(name)) = LOWER(TRIM($2)) ORDER BY updated_at DESC LIMIT 1",
+          [userId, String(args.name).trim()],
+        );
+        row = res.rows[0] || null;
+      }
+      if (!row) throw new Error("Document not found in Folio Library");
+      const accountKey = await resolveDriveAccountKeyForUser(
+        userId,
+        args.accountKey,
+      );
+      const exported = await exportFileToGoogleDrive(userId, accountKey, {
+        id: row.id,
+        name: row.name,
+        type: row.type,
+        mimeType: row.mime_type,
+        content: row.content,
+      });
+      await withTransaction(async (client) => {
+        await logMcpAudit(client, {
+          userId,
+          tokenName,
+          toolName,
+          entityType: "file",
+          entityId: row.id,
+          action: "drive_export",
+          title: `Exported "${row.name}" to Google Drive`,
+          path: `/workspace/editor/${row.id}`,
+        });
+      });
+      return {
+        exported: true,
+        accountKey,
+        fileId: row.id,
+        name: row.name,
+        driveFile: exported,
+      };
     }
 
     default:

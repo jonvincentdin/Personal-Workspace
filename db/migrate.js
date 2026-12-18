@@ -10,7 +10,10 @@ export async function runMigrations() {
   const pool = getPool(true);
   const client = await pool.connect();
   const applied = [];
+  let lockAcquired = false;
   try {
+    await client.query("SELECT pg_advisory_lock(hashtext('folio:db:migrations'))");
+    lockAcquired = true;
     await client.query(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         version TEXT PRIMARY KEY,
@@ -45,6 +48,11 @@ export async function runMigrations() {
     await client.query("ROLLBACK").catch(() => {});
     throw err;
   } finally {
+    if (lockAcquired) {
+      await client
+        .query("SELECT pg_advisory_unlock(hashtext('folio:db:migrations'))")
+        .catch(() => {});
+    }
     client.release();
     await pool.end();
   }

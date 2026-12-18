@@ -311,7 +311,34 @@ export const ACHIEVEMENT_DEFINITIONS = [
   ],
 ];
 
+let achievementDefsEnsured = false;
+
 export async function ensureAchievementDefinitions(client) {
+  if (achievementDefsEnsured) return;
+  const existing = await client.query(
+    "SELECT id, title, condition_text, tier, target_value, source_path FROM achievement_definitions",
+  );
+  const byId = new Map(existing.rows.map((r) => [r.id, r]));
+  const needsSync = ACHIEVEMENT_DEFINITIONS.some(
+    ([id, title, cond, tier, target, src]) => {
+      const cur = byId.get(id);
+      return (
+        !cur ||
+        cur.title !== title ||
+        cur.condition_text !== cond ||
+        cur.tier !== tier ||
+        Number(cur.target_value) !== Number(target) ||
+        cur.source_path !== src
+      );
+    },
+  );
+  if (!needsSync) {
+    achievementDefsEnsured = true;
+    return;
+  }
+  await client.query(
+    "SELECT pg_advisory_xact_lock(hashtext('folio:achievement_definitions'))",
+  );
   for (const [id, title, cond, tier, target, src] of ACHIEVEMENT_DEFINITIONS) {
     await client.query(
       `INSERT INTO achievement_definitions (id, title, condition_text, tier, target_value, source_path)
@@ -321,10 +348,14 @@ export async function ensureAchievementDefinitions(client) {
          condition_text = EXCLUDED.condition_text,
          tier = EXCLUDED.tier,
          target_value = EXCLUDED.target_value,
-         source_path = EXCLUDED.source_path`,
+         source_path = EXCLUDED.source_path
+       WHERE (achievement_definitions.title, achievement_definitions.condition_text, achievement_definitions.tier, achievement_definitions.target_value, achievement_definitions.source_path)
+             IS DISTINCT FROM
+             (EXCLUDED.title, EXCLUDED.condition_text, EXCLUDED.tier, EXCLUDED.target_value, EXCLUDED.source_path)`,
       [id, title, cond, tier, target, src],
     );
   }
+  achievementDefsEnsured = true;
 }
 
 export async function evaluateAchievements(client, userId) {
