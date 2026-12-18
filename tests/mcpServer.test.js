@@ -105,7 +105,7 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
 
     // Ensure zero vault tools exist
     expect(MCP_TOOLS.some((t) => /vault|pin|password/i.test(t.name))).toBe(false);
-    expect(MCP_TOOLS).toHaveLength(22);
+    expect(MCP_TOOLS).toHaveLength(23);
 
     // Verify Markdown-to-HTML helper
     expect(markdownToHtml("# Spec\n- Item **one**")).toContain("<h1>Spec</h1>");
@@ -128,7 +128,7 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
       method: "tools/list",
     });
     expect(listRes.status).toBe(200);
-    expect(listRes.body.result.tools).toHaveLength(22);
+    expect(listRes.body.result.tools).toHaveLength(23);
 
     // Read-only token can read workspace summary
     const readRes = await mcpPost(roTokenA, {
@@ -155,8 +155,8 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
   });
 
   it("executes tasks, Kanban board sync (dryRun + live), goals, Word/Excel documents, lifestyle, audit log, and cross-user isolation", async () => {
-    // 1. Create a Kanban project
-    const projRes = await mcpPost(rwTokenA, {
+    // 1. Create a Kanban project (and verify concurrent duplicate retry deduplicates into 1 project)
+    const createPayload = {
       jsonrpc: "2.0",
       id: 10,
       method: "tools/call",
@@ -172,9 +172,26 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
           tasks: [{ column: "To Do", title: "Automation", notes: "Initial" }],
         },
       },
-    });
+    };
+    const [projRes, dupRetryRes] = await Promise.all([
+      mcpPost(rwTokenA, createPayload),
+      mcpPost(rwTokenA, { ...createPayload, id: 101 }),
+    ]);
     const projectId = projRes.body.result.structuredContent.projectId;
     expect(projectId).toBeTruthy();
+    expect(dupRetryRes.body.result.structuredContent.projectId).toBe(projectId);
+    const createdFlags = [
+      projRes.body.result.structuredContent.created,
+      dupRetryRes.body.result.structuredContent.created,
+    ].sort();
+    expect(createdFlags).toEqual([false, true]);
+    const afterCreateList = await mcpPost(rwTokenA, {
+      jsonrpc: "2.0",
+      id: 102,
+      method: "tools/call",
+      params: { name: "list_projects", arguments: {} },
+    });
+    expect(afterCreateList.body.result.structuredContent.projects).toHaveLength(1);
 
     // 2. Dry-run board update previews diff without mutating
     const dryRes = await mcpPost(rwTokenA, {
@@ -202,7 +219,7 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
       deletedTasksCount: 0,
     });
 
-    // 3. Apply live board update
+    // 3. Apply live board update (including named project color -> hex)
     const liveRes = await mcpPost(rwTokenA, {
       jsonrpc: "2.0",
       id: 12,
@@ -211,6 +228,7 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
         name: "update_project_board",
         arguments: {
           projectId,
+          color: "purple",
           columns: [{ title: "Ball Territory", insertBefore: "Doing" }],
           tasks: [
             { column: "To Do", title: "Automation", notes: "Updated via MCP", checklist: ["Step 1"], date: "", time: "", priority: "None" },
@@ -220,12 +238,20 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
       },
     });
     expect(liveRes.body.result.structuredContent.updated).toBe(true);
+    expect(liveRes.body.result.structuredContent.color).toBe("#7C3AED");
     expect(liveRes.body.result.structuredContent.columns.map((c) => c.title)).toEqual([
       "To Do",
       "Ball Territory",
       "Doing",
       "Done",
     ]);
+
+    // Verify REST PATCH /api/v1/projects/:id updates color (named + hex)
+    const patchColor = await agentA
+      .patch(`/api/v1/projects/${projectId}`)
+      .send({ color: "emerald" });
+    expect(patchColor.status).toBe(200);
+    expect(patchColor.body.data.color).toBe("#108A6E");
 
     // 4. Create native Word (.docx) and Excel (.xlsx) documents directly from MCP
     const docxRes = await mcpPost(rwTokenA, {
@@ -331,6 +357,49 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
     });
     expect(userBReadDoc.body.result.isError).toBe(true);
 
+    // 6b. MCP delete_project (dryRun preview + live delete detaching tasks & clearing goal link)
+    const delDry = await mcpPost(rwTokenA, {
+      jsonrpc: "2.0",
+      id: 201,
+      method: "tools/call",
+      params: {
+        name: "delete_project",
+        arguments: { projectId, dryRun: true },
+      },
+    });
+    expect(delDry.body.result.structuredContent.dryRun).toBe(true);
+    expect(delDry.body.result.structuredContent.affectedTasksCount).toBeGreaterThanOrEqual(2);
+    expect(delDry.body.result.structuredContent.tasksAction).toBe("detach_to_personal");
+
+    const delLive = await mcpPost(rwTokenA, {
+      jsonrpc: "2.0",
+      id: 202,
+      method: "tools/call",
+      params: {
+        name: "delete_project",
+        arguments: { projectId, deleteTasks: false },
+      },
+    });
+    expect(delLive.body.result.structuredContent.deleted).toBe(true);
+    expect(delLive.body.result.structuredContent.tasksAction).toBe("detach_to_personal");
+
+    const afterDelList = await mcpPost(rwTokenA, {
+      jsonrpc: "2.0",
+      id: 203,
+      method: "tools/call",
+      params: { name: "list_projects", arguments: {} },
+    });
+    expect(afterDelList.body.result.structuredContent.projects).toHaveLength(0);
+
+    // 6c. REST DELETE /api/v1/projects/:id works cleanly even when deleting the last project
+    const tempProj = await agentA
+      .post("/api/v1/projects")
+      .send({ title: "Temp Delete Board", color: "#E11D48" });
+    expect(tempProj.status).toBe(201);
+    const restDel = await agentA.delete(`/api/v1/projects/${tempProj.body.data.id}`);
+    expect(restDel.status).toBe(200);
+    expect(restDel.body.data.deleted).toBe(true);
+
     // 7. Verify Settings tokens + audit activity + token revocation
     const tokensList = await agentA.get("/api/v1/mcp/tokens");
     expect(tokensList.status).toBe(200);
@@ -345,7 +414,7 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
       method: "ping",
     });
     expect(afterRevoke.status).toBe(401);
-  }, 25000);
+  }, 45000);
 
   it("completes the full Gemini MCP OAuth 2.1 flow (RFC 9728 + RFC 8414 + RFC 7591 DCR + PKCE S256 + refresh token)", async () => {
     // 1. 401 challenge includes RFC 9728 resource_metadata

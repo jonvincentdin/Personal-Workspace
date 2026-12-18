@@ -5757,16 +5757,87 @@
 
 .pw-root .pw-project-rail-item {
   width: 100%;
-  text-align: left;
-  padding: 9px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 4px;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.pw-root .pw-project-rail-main {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  padding: 9px 6px 9px 10px;
+  border: none;
   background: transparent;
   display: flex;
   flex-direction: column;
   gap: 6px;
   cursor: pointer;
+}
+
+.pw-root .pw-project-rail-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  opacity: 0.42;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.pw-root .pw-project-rail-item:hover .pw-project-rail-actions,
+.pw-root .pw-project-rail-item:focus-within .pw-project-rail-actions,
+.pw-root .pw-project-rail-item.active .pw-project-rail-actions {
+  opacity: 1;
+}
+
+.pw-root .pw-project-rail-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.pw-root .pw-project-rail-icon:hover {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.pw-root .pw-project-rail-icon.danger:hover {
+  background: var(--danger-soft, rgba(217, 45, 32, 0.12));
+  color: var(--danger, #d92d20);
+}
+
+.pw-root .pw-project-dot-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
   transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.pw-root .pw-project-dot-btn:hover {
+  background: var(--subtle);
+  border-color: var(--border);
 }
 
 .pw-root .pw-project-rail-item:hover {
@@ -6214,20 +6285,56 @@
 .pw-root .pw-color-swatches {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
 }
 
 .pw-root .pw-color-swatch {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   border: 2px solid transparent;
   cursor: pointer;
   padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.pw-root .pw-color-swatch:hover {
+  transform: scale(1.08);
 }
 
 .pw-root .pw-color-swatch.active {
   box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--ink);
+}
+
+.pw-root .pw-color-custom-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.pw-root .pw-color-custom {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.pw-root .pw-color-custom::-webkit-color-swatch-wrapper {
+  padding: 2px;
+}
+
+.pw-root .pw-color-custom::-webkit-color-swatch {
+  border: none;
+  border-radius: 50%;
 }
 
 .pw-root .pw-modal-actions {

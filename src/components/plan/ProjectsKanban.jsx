@@ -14,8 +14,9 @@ import {
   X,
 } from "lucide-react";
 import { useStore } from "../Store";
-import { Button, Empty, Field, IconButton, Modal, Progress } from "../ui";
+import { Button, Confirm, Empty, Field, IconButton, Modal, Progress } from "../ui";
 import { TODAY, uid } from "../../data/fixtures";
+import { api } from "../../lib/apiClient";
 import { playSuccess, playDelete, playTap } from "../../lib/soundEffects";
 import { useUnifiedDrag } from "../../lib/drag";
 import {
@@ -32,8 +33,14 @@ import {
 } from "./planHelpers";
 
 export default function ProjectsKanban({ selectedTaskId, onSelectTask }) {
-  const { data, commit, update, activeProjectId, setActiveProjectId } =
-    useStore();
+  const {
+    data,
+    commit,
+    update,
+    serverConnected,
+    activeProjectId,
+    setActiveProjectId,
+  } = useStore();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const queryProjectId = searchParams.get("project") || "";
@@ -56,8 +63,9 @@ export default function ProjectsKanban({ selectedTaskId, onSelectTask }) {
   const [newColor, setNewColor] = useState(PROJECT_COLORS[0]);
   const [newTargetDate, setNewTargetDate] = useState("");
 
-  // Settings modal for active project
+  // Settings & Delete confirm modals
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [confirmDeleteProject, setConfirmDeleteProject] = useState(null);
 
   // Inline column add / rename + inline card add
   const [addingColumn, setAddingColumn] = useState(false);
@@ -324,10 +332,19 @@ export default function ProjectsKanban({ selectedTaskId, onSelectTask }) {
     navigate(`/workspace/editor/${noteId}`);
   }
 
-  function handleDeleteProject() {
-    if (!activeProject) return;
+  function handleChangeProjectColor(projectId, hex) {
+    if (!projectId || !hex) return;
+    playTap();
+    update("projects", projectId, { color: hex }, "Project color updated");
+    if (serverConnected && !data?.settings?.offline) {
+      api.updateProject(projectId, { color: hex }).catch(() => {});
+    }
+  }
+
+  function handleDeleteProject(targetProj = activeProject) {
+    if (!targetProj?.id) return;
     playDelete();
-    const delId = activeProject.id;
+    const delId = targetProj.id;
     commit(
       "Project deleted",
       (d) => ({
@@ -338,12 +355,25 @@ export default function ProjectsKanban({ selectedTaskId, onSelectTask }) {
             ? { ...t, projectId: null, project: "Personal", columnId: "" }
             : t,
         ),
+        goals: (d.goals || []).map((g) =>
+          g.project === delId ? { ...g, project: "" } : g,
+        ),
       }),
       "/plan/projects",
+      { forceSync: true },
     );
-    setSettingsOpen(false);
-    setMobileBoardOpen(false);
-    selectProject("");
+    if (serverConnected && !data?.settings?.offline) {
+      api.deleteProject(delId).catch(() => {});
+    }
+    setConfirmDeleteProject(null);
+    if (activeProject?.id === delId) {
+      setSettingsOpen(false);
+      setMobileBoardOpen(false);
+      selectProject("");
+    }
+    if (queryProjectId === delId) {
+      navigate("/plan/projects", { replace: true });
+    }
   }
 
   return (
@@ -400,41 +430,72 @@ export default function ProjectsKanban({ selectedTaskId, onSelectTask }) {
               const prog = getProjectProgress(p, tasks);
               const isSelected = activeProject?.id === p.id;
               return (
-                <button
+                <div
                   key={p.id}
-                  type="button"
                   className={`pw-project-rail-item ${isSelected ? "active" : ""}`}
-                  onClick={() => {
-                    playTap();
-                    selectProject(p.id);
-                    setMobileBoardOpen(true);
-                  }}
                 >
-                  <div className="pw-project-rail-row">
-                    <span
-                      className="pw-project-dot"
-                      style={{ background: p.color || "#007AFF" }}
-                      aria-hidden="true"
-                    />
-                    <strong className="pw-project-rail-title">{p.title}</strong>
-                    <span className="pw-project-rail-count pw-tabular">
-                      {prog.done}/{prog.total}
-                    </span>
-                  </div>
-                  <div className="pw-project-rail-bar">
-                    <span
-                      style={{
-                        width: `${prog.pct}%`,
-                        background: p.color || "var(--brand)",
+                  <button
+                    type="button"
+                    className="pw-project-rail-main"
+                    onClick={() => {
+                      playTap();
+                      selectProject(p.id);
+                      setMobileBoardOpen(true);
+                    }}
+                  >
+                    <div className="pw-project-rail-row">
+                      <span
+                        className="pw-project-dot"
+                        style={{ background: p.color || "#007AFF" }}
+                        aria-hidden="true"
+                      />
+                      <strong className="pw-project-rail-title">{p.title}</strong>
+                      <span className="pw-project-rail-count pw-tabular">
+                        {prog.done}/{prog.total}
+                      </span>
+                    </div>
+                    <div className="pw-project-rail-bar">
+                      <span
+                        style={{
+                          width: `${prog.pct}%`,
+                          background: p.color || "var(--brand)",
+                        }}
+                      />
+                    </div>
+                    {p.targetDate && (
+                      <span className="pw-project-rail-date pw-tabular">
+                        Target {formatShortDate(p.targetDate, TODAY)}
+                      </span>
+                    )}
+                  </button>
+                  <div className="pw-project-rail-actions">
+                    <button
+                      type="button"
+                      className="pw-project-rail-icon"
+                      aria-label={`Project settings for ${p.title}`}
+                      title="Color & settings"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectProject(p.id);
+                        setSettingsOpen(true);
                       }}
-                    />
+                    >
+                      <Settings2 size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="pw-project-rail-icon danger"
+                      aria-label={`Delete project ${p.title}`}
+                      title="Delete project"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteProject(p);
+                      }}
+                    >
+                      <Trash2 size={13} />
+                    </button>
                   </div>
-                  {p.targetDate && (
-                    <span className="pw-project-rail-date pw-tabular">
-                      Target {formatShortDate(p.targetDate, TODAY)}
-                    </span>
-                  )}
-                </button>
+                </div>
               );
             })}
           </div>
@@ -465,11 +526,19 @@ export default function ProjectsKanban({ selectedTaskId, onSelectTask }) {
                 >
                   <ArrowLeft size={16} />
                 </IconButton>
-                <span
-                  className="pw-project-dot lg"
-                  style={{ background: activeProject.color || "#007AFF" }}
-                  aria-hidden="true"
-                />
+                <button
+                  type="button"
+                  className="pw-project-dot-btn"
+                  title="Change project color"
+                  aria-label="Change project color"
+                  onClick={() => setSettingsOpen(true)}
+                >
+                  <span
+                    className="pw-project-dot lg"
+                    style={{ background: activeProject.color || "#007AFF" }}
+                    aria-hidden="true"
+                  />
+                </button>
                 <div className="pw-kanban-title-wrap">
                   <h2>{activeProject.title}</h2>
                   {activeProject.description && (
@@ -515,12 +584,19 @@ export default function ProjectsKanban({ selectedTaskId, onSelectTask }) {
                   </Button>
                 )}
 
-                <IconButton
-                  label="Project settings"
+                <Button
                   size="sm"
+                  icon={Settings2}
                   onClick={() => setSettingsOpen(true)}
                 >
-                  <Settings2 size={16} />
+                  Settings
+                </Button>
+                <IconButton
+                  label="Delete project"
+                  size="sm"
+                  onClick={() => setConfirmDeleteProject(activeProject)}
+                >
+                  <Trash2 size={15} />
                 </IconButton>
               </div>
             </header>
@@ -799,16 +875,32 @@ export default function ProjectsKanban({ selectedTaskId, onSelectTask }) {
             <div className="pw-color-picker-row">
               <span>Color</span>
               <div className="pw-color-swatches">
-                {PROJECT_COLORS.map((hex) => (
-                  <button
-                    key={hex}
-                    type="button"
-                    className={`pw-color-swatch ${newColor === hex ? "active" : ""}`}
-                    style={{ background: hex }}
-                    aria-label={`Color ${hex}`}
-                    onClick={() => setNewColor(hex)}
+                {PROJECT_COLORS.map((hex) => {
+                  const isActive =
+                    String(newColor || "").toLowerCase() === hex.toLowerCase();
+                  return (
+                    <button
+                      key={hex}
+                      type="button"
+                      className={`pw-color-swatch ${isActive ? "active" : ""}`}
+                      style={{ background: hex }}
+                      aria-label={`Color ${hex}`}
+                      aria-pressed={isActive}
+                      onClick={() => setNewColor(hex)}
+                    >
+                      {isActive && <Check size={12} color="#FFFFFF" strokeWidth={2.75} />}
+                    </button>
+                  );
+                })}
+                <label className="pw-color-custom-wrap" title="Pick custom color">
+                  <input
+                    type="color"
+                    className="pw-color-custom"
+                    aria-label="Custom project color"
+                    value={/^#[0-9a-fA-F]{6}$/.test(newColor) ? newColor : "#007AFF"}
+                    onChange={(e) => setNewColor(e.target.value)}
                   />
-                ))}
+                </label>
               </div>
             </div>
             <div className="pw-modal-actions">
@@ -859,18 +951,41 @@ export default function ProjectsKanban({ selectedTaskId, onSelectTask }) {
             <div className="pw-color-picker-row">
               <span>Accent color</span>
               <div className="pw-color-swatches">
-                {PROJECT_COLORS.map((hex) => (
-                  <button
-                    key={hex}
-                    type="button"
-                    className={`pw-color-swatch ${activeProject.color === hex ? "active" : ""}`}
-                    style={{ background: hex }}
-                    aria-label={`Color ${hex}`}
-                    onClick={() =>
-                      update("projects", activeProject.id, { color: hex })
+                {PROJECT_COLORS.map((hex) => {
+                  const isActive =
+                    String(activeProject.color || "").toLowerCase() ===
+                    hex.toLowerCase();
+                  return (
+                    <button
+                      key={hex}
+                      type="button"
+                      className={`pw-color-swatch ${isActive ? "active" : ""}`}
+                      style={{ background: hex }}
+                      aria-label={`Color ${hex}`}
+                      aria-pressed={isActive}
+                      onClick={() =>
+                        handleChangeProjectColor(activeProject.id, hex)
+                      }
+                    >
+                      {isActive && <Check size={12} color="#FFFFFF" strokeWidth={2.75} />}
+                    </button>
+                  );
+                })}
+                <label className="pw-color-custom-wrap" title="Pick custom color">
+                  <input
+                    type="color"
+                    className="pw-color-custom"
+                    aria-label="Custom project color"
+                    value={
+                      /^#[0-9a-fA-F]{6}$/.test(activeProject.color || "")
+                        ? activeProject.color
+                        : "#007AFF"
+                    }
+                    onChange={(e) =>
+                      handleChangeProjectColor(activeProject.id, e.target.value)
                     }
                   />
-                ))}
+                </label>
               </div>
             </div>
             <Field label="Linked Library document">
@@ -913,7 +1028,7 @@ export default function ProjectsKanban({ selectedTaskId, onSelectTask }) {
                   size="sm"
                   kind="danger"
                   icon={Trash2}
-                  onClick={handleDeleteProject}
+                  onClick={() => setConfirmDeleteProject(activeProject)}
                 >
                   Delete
                 </Button>
@@ -924,6 +1039,16 @@ export default function ProjectsKanban({ selectedTaskId, onSelectTask }) {
             </div>
           </div>
         </Modal>
+      )}
+
+      {confirmDeleteProject && (
+        <Confirm
+          title={`Delete “${confirmDeleteProject.title}”?`}
+          text="This deletes the project board. Its tasks will be kept and moved to Personal."
+          confirmLabel="Delete project"
+          onConfirm={() => handleDeleteProject(confirmDeleteProject)}
+          onCancel={() => setConfirmDeleteProject(null)}
+        />
       )}
     </section>
   );

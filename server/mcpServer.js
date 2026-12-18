@@ -38,6 +38,36 @@ const DOC_MIME_BY_TYPE = {
 
 const VALID_PRIORITIES = new Set(["None", "Low", "Medium", "High", "Urgent"]);
 
+const NAMED_PROJECT_COLORS = {
+  blue: "#007AFF",
+  cobalt: "#007AFF",
+  green: "#108A6E",
+  teal: "#108A6E",
+  emerald: "#108A6E",
+  orange: "#C76B1E",
+  amber: "#C76B1E",
+  yellow: "#D97706",
+  purple: "#7C3AED",
+  violet: "#7C3AED",
+  indigo: "#6366F1",
+  pink: "#E11D48",
+  rose: "#E11D48",
+  red: "#D92D20",
+  cyan: "#0EA5E9",
+  sky: "#0EA5E9",
+  gray: "#636875",
+  grey: "#636875",
+  slate: "#636875",
+};
+
+export function resolveProjectColor(input, fallback = "#007AFF") {
+  const raw = String(input || "").trim();
+  if (!raw) return fallback;
+  if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw)) return raw;
+  const named = NAMED_PROJECT_COLORS[raw.toLowerCase()];
+  return named || fallback;
+}
+
 let mcpTableReady = false;
 
 export async function ensureMcpTokensTable() {
@@ -570,7 +600,7 @@ export const MCP_TOOLS = [
   {
     name: "create_project",
     description:
-      "Create a new Kanban project board in Folio with custom columns and initial tasks (with descriptions, subtasks, and optional blank date/time/priority).",
+      "Create a new Kanban project board in Folio with custom columns and initial tasks (with descriptions, subtasks, and optional blank date/time/priority). Idempotent by title: if an active project with the same title already exists (e.g., from a client retry), merges safely into it without creating a duplicate unless allowDuplicate: true is passed.",
     readOnly: false,
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
@@ -579,8 +609,17 @@ export const MCP_TOOLS = [
       properties: {
         title: { type: "string" },
         description: { type: "string" },
-        color: { type: "string", description: "Hex accent color (default #007AFF)" },
+        color: {
+          type: "string",
+          description:
+            "Accent color hex (e.g. #7C3AED) or color name (blue, green, emerald, orange, purple, pink, red, cyan, gray). Default #007AFF.",
+        },
         targetDate: { type: "string", description: "Optional YYYY-MM-DD target date" },
+        allowDuplicate: {
+          type: "boolean",
+          description:
+            "Set true only if you intentionally want a second active project with the exact same title (default false).",
+        },
         columns: {
           type: "array",
           items: { anyOf: [{ type: "string" }, { type: "object", properties: { title: { type: "string" }, done: { type: "boolean" } } }] },
@@ -608,7 +647,7 @@ export const MCP_TOOLS = [
   {
     name: "update_project_board",
     description:
-      "Safely update an existing Kanban project board in-place (Safe Merge & Smart Dedup): add/insert/rename/remove columns, update existing tasks by ID or title without duplicates, and add new tasks per column. Supports dryRun: true to preview the exact diff.",
+      "Safely update an existing Kanban project board in-place (Safe Merge & Smart Dedup): change project title, description, accent color (hex or color name like 'purple', 'green', 'blue', 'red'), targetDate, archive status, add/insert/rename/remove columns, update existing tasks by ID or title without duplicates, and add new tasks per column. Supports dryRun: true to preview the exact diff.",
     readOnly: false,
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
@@ -618,7 +657,9 @@ export const MCP_TOOLS = [
         projectTitle: { type: "string", description: "Existing project title (if projectId not provided)" },
         newTitle: { type: "string", description: "Optional new title for the project" },
         description: { type: "string" },
-        color: { type: "string" },
+        color: { type: "string", description: "Accent color as #RRGGBB hex or color name (blue, green, teal, orange, purple, pink, red, cyan, gray)" },
+        targetDate: { type: "string", description: "Optional YYYY-MM-DD target date" },
+        archived: { type: "boolean", description: "Set true to archive or false to restore the project" },
         columns: {
           type: "array",
           description: "Columns to keep/update/add/remove (supports insertBefore, insertAfter, remove)",
@@ -655,6 +696,22 @@ export const MCP_TOOLS = [
           },
         },
         dryRun: { type: "boolean", description: "Preview exact column/task diff without saving" },
+      },
+    },
+  },
+  {
+    name: "delete_project",
+    description:
+      "Permanently delete a Kanban project by projectId or projectTitle. By default keeps its tasks moved to 'Personal' (pass deleteTasks: true to also soft-delete its tasks). Supports dryRun: true to preview first.",
+    readOnly: false,
+    annotations: { readOnlyHint: false, destructiveHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Existing project ID" },
+        projectTitle: { type: "string", description: "Existing project title (if projectId not provided)" },
+        deleteTasks: { type: "boolean", description: "If true, soft-delete tasks belonging to this project; otherwise detach them to Personal (default false)" },
+        dryRun: { type: "boolean", description: "Preview deletion without applying" },
       },
     },
   },
@@ -1435,18 +1492,147 @@ async function executeMcpTool(toolName, args = {}, auth) {
     case "create_project": {
       const title = String(args.title || "").trim();
       if (!title) throw new Error("title is required");
-      const colRes = reconcileProjectColumns(
-        DEFAULT_BOARD_COLUMNS,
-        Array.isArray(args.columns) ? args.columns : [],
-      );
-      const taskRes = reconcileProjectTasks(
-        [],
-        Array.isArray(args.tasks) ? args.tasks : [],
-        colRes.columns,
-      );
-      const projectId = crypto.randomUUID();
+      const allowDuplicate = Boolean(args.allowDuplicate);
 
-      await withTransaction(async (client) => {
+      return await withTransaction(async (client) => {
+        // Serialize per-user create_project calls to prevent concurrent MCP retries creating duplicates
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+          `folio:mcp:create_project:${userId}`,
+        ]);
+
+        if (!allowDuplicate) {
+          const dupRes = await client.query(
+            `SELECT * FROM projects
+             WHERE user_id = $1 AND archived_at IS NULL AND LOWER(TRIM(title)) = LOWER(TRIM($2))
+             ORDER BY created_at ASC
+             LIMIT 1`,
+            [userId, title],
+          );
+
+          if (dupRes.rowCount > 0) {
+            const existingProj = dupRes.rows[0];
+            const existingTasksRes = await client.query(
+              "SELECT * FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND (project_id = $2 OR LOWER(project_name) = LOWER($3))",
+              [userId, existingProj.id, existingProj.title],
+            );
+            const colRes = reconcileProjectColumns(
+              existingProj.columns,
+              Array.isArray(args.columns) ? args.columns : [],
+            );
+            const taskRes = reconcileProjectTasks(
+              existingTasksRes.rows,
+              Array.isArray(args.tasks) ? args.tasks : [],
+              colRes.columns,
+            );
+            const nextDescription =
+              args.description !== undefined && String(args.description).trim()
+                ? String(args.description).trim()
+                : existingProj.description || "";
+            const nextColor =
+              args.color !== undefined && String(args.color).trim()
+                ? resolveProjectColor(args.color, existingProj.color || "#007AFF")
+                : existingProj.color || "#007AFF";
+            const nextTargetDate =
+              args.targetDate !== undefined && String(args.targetDate).trim()
+                ? String(args.targetDate).trim()
+                : existingProj.target_date || "";
+
+            await client.query(
+              `UPDATE projects
+               SET description = $3, color = $4, columns = $5, target_date = $6, version = version + 1, updated_at = NOW()
+               WHERE id = $1 AND user_id = $2`,
+              [
+                existingProj.id,
+                userId,
+                nextDescription,
+                nextColor,
+                JSON.stringify(taskRes.columns),
+                nextTargetDate,
+              ],
+            );
+
+            let createdTasksCount = 0;
+            let updatedTasksCount = 0;
+            for (const item of taskRes.tasks) {
+              if (item.mode === "update" && item.taskId) {
+                updatedTasksCount += 1;
+                await client.query(
+                  `UPDATE tasks
+                   SET project_id = $3, project_name = $4, column_id = $5, sort_order = $6,
+                       title = $7, notes = $8, status = $9, priority = $10,
+                       scheduled_date = $11, scheduled_time = $12, linked_note_id = $13,
+                       checklist = $14, version = version + 1, updated_at = NOW()
+                   WHERE id = $1 AND user_id = $2`,
+                  [
+                    item.taskId,
+                    userId,
+                    existingProj.id,
+                    existingProj.title,
+                    item.columnId,
+                    item.sortOrder,
+                    item.title,
+                    item.notes,
+                    item.status,
+                    item.priority,
+                    item.date,
+                    item.time,
+                    item.linkedNote,
+                    JSON.stringify(item.checklist || []),
+                  ],
+                );
+              } else if (item.mode === "create") {
+                createdTasksCount += 1;
+                await client.query(
+                  `INSERT INTO tasks (
+                    id, user_id, project_name, project_id, column_id, sort_order,
+                    title, notes, status, priority, scheduled_date, scheduled_time,
+                    duration_minutes, repeat_rule, reminder, linked_note_id, checklist
+                  ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,30,'Never','None',$13,$14)`,
+                  [
+                    crypto.randomUUID(),
+                    userId,
+                    existingProj.title,
+                    existingProj.id,
+                    item.columnId,
+                    item.sortOrder,
+                    item.title,
+                    item.notes,
+                    item.status,
+                    item.priority,
+                    item.date,
+                    item.time,
+                    item.linkedNote,
+                    JSON.stringify(item.checklist || []),
+                  ],
+                );
+              }
+            }
+
+            return {
+              created: false,
+              deduplicated: true,
+              projectId: existingProj.id,
+              title: existingProj.title,
+              color: nextColor,
+              columns: taskRes.columns,
+              createdTasksCount,
+              updatedTasksCount,
+            };
+          }
+        }
+
+        const colRes = reconcileProjectColumns(
+          DEFAULT_BOARD_COLUMNS,
+          Array.isArray(args.columns) ? args.columns : [],
+        );
+        const taskRes = reconcileProjectTasks(
+          [],
+          Array.isArray(args.tasks) ? args.tasks : [],
+          colRes.columns,
+        );
+        const projectId = crypto.randomUUID();
+        const projectColor = resolveProjectColor(args.color, "#007AFF");
+
         await client.query(
           `INSERT INTO projects (id, user_id, title, description, color, status, columns, target_date)
            VALUES ($1,$2,$3,$4,$5,'active',$6,$7)`,
@@ -1455,7 +1641,7 @@ async function executeMcpTool(toolName, args = {}, auth) {
             userId,
             title,
             String(args.description || "").trim(),
-            args.color || "#007AFF",
+            projectColor,
             JSON.stringify(taskRes.columns),
             String(args.targetDate || "").trim(),
           ],
@@ -1496,15 +1682,17 @@ async function executeMcpTool(toolName, args = {}, auth) {
           detail: `${taskRes.columns.length} columns, ${taskRes.tasks.length} tasks`,
           path: `/plan/projects?project=${projectId}`,
         });
-      });
 
-      return {
-        created: true,
-        projectId,
-        title,
-        columns: taskRes.columns,
-        createdTasksCount: taskRes.tasks.length,
-      };
+        return {
+          created: true,
+          deduplicated: false,
+          projectId,
+          title,
+          color: projectColor,
+          columns: taskRes.columns,
+          createdTasksCount: taskRes.tasks.length,
+        };
+      });
     }
 
     case "update_project_board": {
@@ -1542,11 +1730,29 @@ async function executeMcpTool(toolName, args = {}, auth) {
         deletedTasksCount: taskRes.summary.deletedTasksCount,
       };
 
+      const nextColor =
+        args.color !== undefined
+          ? resolveProjectColor(args.color, proj.color || "#007AFF")
+          : proj.color || "#007AFF";
+      const nextTargetDate =
+        args.targetDate !== undefined
+          ? String(args.targetDate || "").trim()
+          : proj.target_date || "";
+      const nextArchivedAt =
+        args.archived !== undefined
+          ? args.archived
+            ? new Date().toISOString()
+            : null
+          : proj.archived_at;
+
       if (args.dryRun) {
         return {
           dryRun: true,
           projectId: proj.id,
           projectTitle: nextTitle,
+          color: nextColor,
+          targetDate: nextTargetDate,
+          archived: Boolean(nextArchivedAt),
           columns: taskRes.columns,
           addedColumns,
           summary,
@@ -1563,15 +1769,18 @@ async function executeMcpTool(toolName, args = {}, auth) {
       await withTransaction(async (client) => {
         await client.query(
           `UPDATE projects
-           SET title = $3, description = $4, color = $5, columns = $6, version = version + 1, updated_at = NOW()
+           SET title = $3, description = $4, color = $5, columns = $6,
+               target_date = $7, archived_at = $8, version = version + 1, updated_at = NOW()
            WHERE id = $1 AND user_id = $2`,
           [
             proj.id,
             userId,
             nextTitle,
             args.description !== undefined ? String(args.description) : proj.description,
-            args.color || proj.color || "#007AFF",
+            nextColor,
             JSON.stringify(taskRes.columns),
+            nextTargetDate,
+            nextArchivedAt,
           ],
         );
 
@@ -1655,8 +1864,88 @@ async function executeMcpTool(toolName, args = {}, auth) {
         updated: true,
         projectId: proj.id,
         projectTitle: nextTitle,
+        color: nextColor,
+        targetDate: nextTargetDate,
+        archived: Boolean(nextArchivedAt),
         columns: taskRes.columns,
         summary,
+      };
+    }
+
+    case "delete_project": {
+      const allProjRes = await query(
+        "SELECT * FROM projects WHERE user_id = $1 ORDER BY created_at ASC",
+        [userId],
+      );
+      const proj =
+        (args.projectId
+          ? allProjRes.rows.find((p) => p.id === String(args.projectId).trim())
+          : null) ||
+        (args.projectTitle
+          ? allProjRes.rows.find(
+              (p) =>
+                String(p.title || "").trim().toLowerCase() ===
+                String(args.projectTitle).trim().toLowerCase(),
+            )
+          : null);
+      if (!proj) throw new Error("Project not found");
+
+      const linkedTasksRes = await query(
+        "SELECT id, title FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND (project_id = $2 OR LOWER(project_name) = LOWER($3))",
+        [userId, proj.id, proj.title],
+      );
+      const deleteTasks = Boolean(args.deleteTasks);
+
+      if (args.dryRun) {
+        return {
+          dryRun: true,
+          wouldDeleteProject: { id: proj.id, title: proj.title, color: proj.color },
+          affectedTasksCount: linkedTasksRes.rowCount,
+          tasksAction: deleteTasks ? "soft_delete" : "detach_to_personal",
+        };
+      }
+
+      await withTransaction(async (client) => {
+        if (deleteTasks) {
+          await client.query(
+            "UPDATE tasks SET deleted_at = NOW(), updated_at = NOW() WHERE user_id = $1 AND deleted_at IS NULL AND (project_id = $2 OR LOWER(project_name) = LOWER($3))",
+            [userId, proj.id, proj.title],
+          );
+        } else {
+          await client.query(
+            "UPDATE tasks SET project_id = NULL, project_name = 'Personal', column_id = '', updated_at = NOW() WHERE user_id = $1 AND (project_id = $2 OR LOWER(project_name) = LOWER($3))",
+            [userId, proj.id, proj.title],
+          );
+        }
+        await client.query(
+          "UPDATE goals SET linked_project_id = '', updated_at = NOW() WHERE user_id = $1 AND linked_project_id = $2",
+          [userId, proj.id],
+        );
+        await client.query(
+          "DELETE FROM projects WHERE id = $1 AND user_id = $2",
+          [proj.id, userId],
+        );
+        await logMcpAudit(client, {
+          userId,
+          tokenName,
+          toolName,
+          entityType: "project",
+          entityId: proj.id,
+          action: "delete",
+          title: `Deleted project "${proj.title}"`,
+          detail: deleteTasks
+            ? `${linkedTasksRes.rowCount} tasks soft-deleted`
+            : `${linkedTasksRes.rowCount} tasks moved to Personal`,
+          path: "/plan/projects",
+        });
+      });
+
+      return {
+        deleted: true,
+        projectId: proj.id,
+        title: proj.title,
+        affectedTasksCount: linkedTasksRes.rowCount,
+        tasksAction: deleteTasks ? "soft_delete" : "detach_to_personal",
       };
     }
 

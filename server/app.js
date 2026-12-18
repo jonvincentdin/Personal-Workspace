@@ -64,6 +64,7 @@ import {
   extractBearerToken,
   handleMcpJsonRpcPayload,
   listMcpTokensAndActivity,
+  resolveProjectColor,
   revokeMcpToken,
 } from "./mcpServer.js";
 import {
@@ -1943,7 +1944,7 @@ export function createApp() {
           req.userId,
           next.title,
           next.description || "",
-          next.color || "#007AFF",
+          resolveProjectColor(next.color, cur.color || "#007AFF"),
           next.status || "active",
           JSON.stringify(next.columns || cur.columns),
           next.targetDate || "",
@@ -1960,7 +1961,11 @@ export function createApp() {
   app.delete("/api/v1/projects/:id", requireAuth, async (req, res) => {
     await withTransaction(async (client) => {
       await client.query(
-        "UPDATE tasks SET project_id = NULL, column_id = '' WHERE project_id = $1 AND user_id = $2",
+        "UPDATE tasks SET project_id = NULL, project_name = 'Personal', column_id = '' WHERE project_id = $1 AND user_id = $2",
+        [req.params.id, req.userId],
+      );
+      await client.query(
+        "UPDATE goals SET linked_project_id = '', updated_at = NOW() WHERE linked_project_id = $1 AND user_id = $2",
         [req.params.id, req.userId],
       );
       await client.query(
@@ -4297,7 +4302,10 @@ function buildWorkspaceTableQuery(text, ctx) {
             const nextTitle = String(p.projectTitle || projRow.title).trim() || projRow.title;
             const nextDescription =
               p.description !== undefined ? String(p.description || "") : projRow.description;
-            const nextColor = p.color || projRow.color || "#007AFF";
+            const nextColor = resolveProjectColor(
+              p.color,
+              projRow.color || "#007AFF",
+            );
 
             const updatedTasksBefore = [];
             const deletedTasksBefore = [];
