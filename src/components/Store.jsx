@@ -325,11 +325,7 @@ export function StoreProvider({ children }) {
           hydratedFromServerRef.current = true;
 
           // If user queued offline edits before reconnecting, flush them to Neon right away
-          if (
-            hasLocalPending &&
-            !nextMerged.settings?.offline &&
-            nextMerged.settings?.syncEnabled
-          ) {
+          if (hasLocalPending && !nextMerged.settings?.offline) {
             try {
               const syncRes = await api.syncWorkspace(nextMerged, {
                 allowEmptyOverwrite: false,
@@ -373,16 +369,8 @@ export function StoreProvider({ children }) {
 
   const runSinglePush = useCallback(async (snapshot, force = false) => {
     const current = snapshot || dataRef.current;
-    if (!current.settings?.syncEnabled) {
-      setSyncState("pending");
-      return false;
-    }
     if (current.settings?.offline) {
       setSyncState("offline");
-      return false;
-    }
-    if (current.settings?.mode === "Manual" && !force) {
-      setSyncState("pending");
       return false;
     }
     if (typeof navigator !== "undefined" && !navigator.onLine) {
@@ -390,8 +378,8 @@ export function StoreProvider({ children }) {
       setSyncState("offline");
       return false;
     }
-    // Never push an unhydrated local state automatically; on explicit manual force-sync,
-    // reconnect session & merge with Neon first so zero cloud data is ever wiped.
+    // Never push an unhydrated local state blindly; reconnect session & merge with Neon first
+    // so zero cloud data is ever wiped even on automatic background reconnect.
     let payloadToPush = {
       ...current,
       files: (current.files || []).map((f) => ({ ...f, pending: false })),
@@ -400,10 +388,6 @@ export function StoreProvider({ children }) {
     try {
       setSyncState("syncing");
       if (!hydratedFromServerRef.current) {
-        if (!force) {
-          setSyncState("pending");
-          return false;
-        }
         let sessionRes = await api.getSession();
         let s = sessionRes.data;
         if (!s?.authenticated) {
@@ -421,7 +405,7 @@ export function StoreProvider({ children }) {
         if (wsRes?.data) {
           knownLibraryRef.current = libraryEntries(wsRes.data);
           payloadToPush =
-            pendingSyncRef.current > 0
+            pendingSyncRef.current > 0 || force
               ? mergeLocalAndServerWorkspace(payloadToPush, wsRes.data)
               : { ...structuredClone(initialData), ...wsRes.data };
           hydratedFromServerRef.current = true;
@@ -504,7 +488,7 @@ export function StoreProvider({ children }) {
       setNetworkOnline(false);
       setSyncState("offline");
     };
-    const refreshSharedDb = (isReconnect = false) => {
+    const refreshSharedDb = () => {
       if (document.visibilityState === "hidden") return;
       const online = typeof navigator === "undefined" ? true : navigator.onLine;
       setNetworkOnline(online);
@@ -514,15 +498,14 @@ export function StoreProvider({ children }) {
       }
       const curSettings = dataRef.current?.settings;
       if (curSettings?.offline) return;
-      if (isReconnect && curSettings?.reconnect === false) return;
       if (pendingSyncRef.current > 0) {
         pushToServer(dataRef.current, true);
         return;
       }
       fetchServerWorkspace();
     };
-    const onOnline = () => refreshSharedDb(true);
-    const onFocus = () => refreshSharedDb(false);
+    const onOnline = () => refreshSharedDb();
+    const onFocus = () => refreshSharedDb();
     window.addEventListener("offline", handleOffline);
     window.addEventListener("online", onOnline);
     window.addEventListener("focus", onFocus);
@@ -535,15 +518,11 @@ export function StoreProvider({ children }) {
     };
   }, [fetchServerWorkspace, pushToServer]);
 
-  // Scheduled background sync + lightweight 30s cross-device refresh while tab is visible
+  // Always-on background sync (every 8s while visible) — keeps Neon, Gemini MCP, and devices continuously synced
   useEffect(() => {
-    const s = data.settings;
-    if (!s?.syncEnabled || s?.offline || s?.mode !== "Automatic") {
+    if (data.settings?.offline) {
       return;
     }
-    const intervalMs = s?.scheduled
-      ? Math.min(30_000, Math.max(1, Number(s.interval || 10)) * 60_000)
-      : 30_000;
     const id = setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") {
         return;
@@ -556,10 +535,10 @@ export function StoreProvider({ children }) {
       } else {
         fetchServerWorkspace();
       }
-    }, intervalMs);
+    }, 8_000);
     return () => clearInterval(id);
   }, [
-    data.settings,
+    data.settings?.offline,
     pinConfigured,
     pushToServer,
     fetchServerWorkspace,
@@ -617,12 +596,8 @@ export function StoreProvider({ children }) {
     }
     if (options.undo !== false) previous.current = before;
     const changed = transform(before);
-    const isSyncable =
-      serverConnected &&
-      changed.settings?.syncEnabled &&
-      !changed.settings?.offline &&
-      changed.settings?.mode === "Automatic" &&
-      changed.settings?.afterAction;
+    const isOnline = typeof navigator === "undefined" ? true : navigator.onLine;
+    const isSyncable = !changed.settings?.offline && isOnline;
 
     const muted = changed.settings?.mutedNotifications || {};
     const skipActivity = Boolean(muted.neonSync);
@@ -655,7 +630,7 @@ export function StoreProvider({ children }) {
     }
 
     if (isSyncable) {
-      return pushToServer(next, Boolean(options.forceSync));
+      return pushToServer(next, true);
     }
     setPendingSyncCount((n) => n + 1);
     setSyncState(changed.settings?.offline ? "offline" : "pending");
@@ -669,13 +644,9 @@ export function StoreProvider({ children }) {
       dataRef.current = restored;
       previous.current = null;
       notify("Change undone");
-      if (
-        serverConnected &&
-        restored.settings?.syncEnabled &&
-        !restored.settings?.offline &&
-        restored.settings?.mode === "Automatic"
-      ) {
-        pushToServer(restored, false);
+      const isOnline = typeof navigator === "undefined" ? true : navigator.onLine;
+      if (!restored.settings?.offline && isOnline) {
+        pushToServer(restored, true);
       }
     }
   }
