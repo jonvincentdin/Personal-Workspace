@@ -19,6 +19,7 @@ import {
   filterTasksBySmartView,
   formatShortDate,
   groupUpcomingTasks,
+  isPersonalTask,
   toggleTaskCompletion,
 } from "./planHelpers";
 
@@ -121,42 +122,38 @@ export default function TasksView({ selectedTaskId, onSelectTask }) {
     ? urlView
     : "all";
 
-  const [projectFilter, setProjectFilter] = useState("all");
   const [priorityFilter, setPriorityFilter] = useState("All");
   const [sortBy, setSortBy] = useState("date");
   const [queryText, setQueryText] = useState("");
 
-  // Inline Quick-Add state
+  // Inline Quick-Add state (Tasks view always creates Personal tasks)
   const [quickTitle, setQuickTitle] = useState("");
   const [quickDate, setQuickDate] = useState("");
   const [quickPriority, setQuickPriority] = useState("None");
-  const [quickProjectId, setQuickProjectId] = useState("");
 
-  const tasks = useMemo(() => data?.tasks || [], [data?.tasks]);
+  const allProjects = useMemo(() => data?.projects || [], [data?.projects]);
   const projects = useMemo(
-    () => (data?.projects || []).filter((p) => !p.archived),
-    [data?.projects],
+    () => allProjects.filter((p) => !p.archived),
+    [allProjects],
+  );
+  const personalTasks = useMemo(
+    () => (data?.tasks || []).filter((t) => isPersonalTask(t, allProjects)),
+    [data?.tasks, allProjects],
   );
 
   const counts = useMemo(
     () => ({
-      inbox: filterTasksBySmartView(tasks, "inbox", TODAY).length,
-      upcoming: filterTasksBySmartView(tasks, "upcoming", TODAY).length,
-      all: filterTasksBySmartView(tasks, "all", TODAY).length,
-      overdue: filterTasksBySmartView(tasks, "overdue", TODAY).length,
-      completed: filterTasksBySmartView(tasks, "completed", TODAY).length,
+      inbox: filterTasksBySmartView(personalTasks, "inbox", TODAY).length,
+      upcoming: filterTasksBySmartView(personalTasks, "upcoming", TODAY).length,
+      all: filterTasksBySmartView(personalTasks, "all", TODAY).length,
+      overdue: filterTasksBySmartView(personalTasks, "overdue", TODAY).length,
+      completed: filterTasksBySmartView(personalTasks, "completed", TODAY).length,
     }),
-    [tasks],
+    [personalTasks],
   );
 
   const filtered = useMemo(() => {
-    let list = filterTasksBySmartView(tasks, activeView, TODAY);
-
-    if (projectFilter === "personal") {
-      list = list.filter((t) => !t.projectId);
-    } else if (projectFilter !== "all") {
-      list = list.filter((t) => t.projectId === projectFilter);
-    }
+    let list = filterTasksBySmartView(personalTasks, activeView, TODAY);
 
     if (priorityFilter !== "All") {
       list = list.filter((t) => (t.priority || "None") === priorityFilter);
@@ -167,8 +164,7 @@ export default function TasksView({ selectedTaskId, onSelectTask }) {
       list = list.filter(
         (t) =>
           String(t.title || "").toLowerCase().includes(q) ||
-          String(t.notes || "").toLowerCase().includes(q) ||
-          String(t.project || "").toLowerCase().includes(q),
+          String(t.notes || "").toLowerCase().includes(q),
       );
     }
 
@@ -187,7 +183,7 @@ export default function TasksView({ selectedTaskId, onSelectTask }) {
       });
     }
     return list;
-  }, [tasks, activeView, projectFilter, priorityFilter, queryText, sortBy]);
+  }, [personalTasks, activeView, priorityFilter, queryText, sortBy]);
 
   const upcomingGroups = useMemo(
     () => (activeView === "upcoming" ? groupUpcomingTasks(filtered, TODAY) : []),
@@ -205,17 +201,13 @@ export default function TasksView({ selectedTaskId, onSelectTask }) {
     playTap();
     const effectiveDate =
       quickDate || (activeView === "upcoming" ? TODAY : "");
-    const effectiveProject =
-      quickProjectId ||
-      (projectFilter !== "all" && projectFilter !== "personal"
-        ? projectFilter
-        : "");
     const record = createTaskRecord(
       {
         title,
         date: effectiveDate,
         priority: quickPriority,
-        projectId: effectiveProject || null,
+        projectId: null,
+        project: "Personal",
       },
       projects,
     );
@@ -290,23 +282,8 @@ export default function TasksView({ selectedTaskId, onSelectTask }) {
         <SearchField
           value={queryText}
           onChange={setQueryText}
-          placeholder="Search tasks…"
+          placeholder="Search personal tasks…"
         />
-
-        <select
-          aria-label="Filter by project"
-          className="pw-filter-select"
-          value={projectFilter}
-          onChange={(e) => setProjectFilter(e.target.value)}
-        >
-          <option value="all">All projects</option>
-          <option value="personal">Personal only</option>
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.title}
-            </option>
-          ))}
-        </select>
 
         <select
           aria-label="Filter by priority"
@@ -383,19 +360,6 @@ export default function TasksView({ selectedTaskId, onSelectTask }) {
               <option value="Medium">Medium</option>
               <option value="High">High</option>
               <option value="Urgent">Urgent</option>
-            </select>
-            <select
-              aria-label="Quick add project"
-              className="pw-chip-select"
-              value={quickProjectId}
-              onChange={(e) => setQuickProjectId(e.target.value)}
-            >
-              <option value="">Personal</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.title}
-                </option>
-              ))}
             </select>
             <Button
               type="submit"

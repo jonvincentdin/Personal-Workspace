@@ -27,6 +27,7 @@ import {
   formatShortDate,
   getMonthGrid,
   getWeekDates,
+  isPersonalTask,
   parseTimeToMinutes,
   toggleTaskCompletion,
 } from "./planHelpers";
@@ -48,9 +49,10 @@ export default function TodayHub({ selectedTaskId, onSelectTask, onNewTask }) {
   const [nowMinutes, setNowMinutes] = useState(getNowMinutes);
 
   const tasks = useMemo(() => data?.tasks || [], [data?.tasks]);
+  const allProjects = useMemo(() => data?.projects || [], [data?.projects]);
   const projects = useMemo(
-    () => (data?.projects || []).filter((p) => !p.archived),
-    [data?.projects],
+    () => allProjects.filter((p) => !p.archived),
+    [allProjects],
   );
   const goals = useMemo(
     () => (data?.goals || []).filter((g) => !g.archived && g.date),
@@ -119,9 +121,12 @@ export default function TodayHub({ selectedTaskId, onSelectTask, onNewTask }) {
   const unscheduledTasks = useMemo(
     () =>
       activeTasks.filter(
-        (t) => !["Completed", "Skipped"].includes(t.status) && !t.date,
+        (t) =>
+          !["Completed", "Skipped"].includes(t.status) &&
+          !t.date &&
+          isPersonalTask(t, allProjects),
       ),
-    [activeTasks],
+    [activeTasks, allProjects],
   );
 
   const dayTasks = useMemo(

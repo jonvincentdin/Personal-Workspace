@@ -6,6 +6,19 @@ const mockStore = {
   data: {
     tasks: [
       {
+        id: "t-personal",
+        title: "Buy groceries",
+        status: "To do",
+        priority: "Medium",
+        date: "2026-12-16",
+        time: "",
+        duration: 30,
+        projectId: null,
+        project: "Personal",
+        columnId: "",
+        checklist: [],
+      },
+      {
         id: "t-1",
         title: "Review sprint plan",
         status: "To do",
@@ -61,7 +74,7 @@ describe("Plan Redesign — SSR Render Smoke Tests", () => {
     expect(html).toContain("Timeline");
   });
 
-  it("renders /plan/tasks without throwing", () => {
+  it("renders /plan/tasks with personal tasks only (excluding project Kanban cards)", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={["/plan/tasks"]}>
         <Routes>
@@ -70,7 +83,8 @@ describe("Plan Redesign — SSR Render Smoke Tests", () => {
       </MemoryRouter>,
     );
     expect(html).toContain("Tasks");
-    expect(html).toContain("Review sprint plan");
+    expect(html).toContain("Buy groceries");
+    expect(html).not.toContain("Review sprint plan");
     expect(html).toContain("Completed");
   });
 

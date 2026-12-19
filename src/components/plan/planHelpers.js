@@ -72,6 +72,20 @@ export function resolveTaskColumnId(task, project) {
   return getFirstOpenColumnId(project);
 }
 
+export function isPersonalTask(task, projects = []) {
+  if (!task) return false;
+  if (task.projectId) return false;
+  const projName = String(task.project || "").trim();
+  if (!projName || projName.toLowerCase() === "personal") return true;
+  if (Array.isArray(projects) && projects.length > 0) {
+    const lower = projName.toLowerCase();
+    if (projects.some((p) => String(p?.title || "").trim().toLowerCase() === lower)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function getProjectTasks(tasks = [], project) {
   if (!project) return [];
   return tasks

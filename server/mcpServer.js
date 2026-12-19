@@ -447,15 +447,16 @@ export const MCP_TOOLS = [
   {
     name: "list_tasks",
     description:
-      "List Folio tasks with optional filters (status, project, date, overdueOnly, includeCompleted, search).",
+      "List Folio Personal tasks (Plan > Tasks) with optional filters. Excludes Kanban project board cards by default (pass includeProjectTasks: true or projectId/project to inspect project cards, or use get_project_board).",
     readOnly: true,
     annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: {
       type: "object",
       properties: {
         status: { type: "string", description: "Filter by status (To do, In progress, Blocked, Completed, Skipped)" },
-        projectId: { type: "string", description: "Filter by project ID" },
-        project: { type: "string", description: "Filter by project name" },
+        projectId: { type: "string", description: "Filter by specific project ID" },
+        project: { type: "string", description: "Filter by project name (defaults to personal tasks only)" },
+        includeProjectTasks: { type: "boolean", description: "Include Kanban project board tasks alongside personal tasks (default false)" },
         date: { type: "string", description: "Filter by YYYY-MM-DD scheduled date" },
         overdueOnly: { type: "boolean", description: "Return only open tasks scheduled before today" },
         includeCompleted: { type: "boolean", description: "Include completed tasks (default false)" },
@@ -1246,6 +1247,7 @@ async function getWorkspaceSummaryData(userId) {
   const openTasks = tasksRes.rows.filter(
     (t) => !["Completed", "Skipped"].includes(t.status),
   );
+  const openPersonalTasks = openTasks.filter((t) => !t.project_id);
   const todayTasks = openTasks.filter((t) => t.scheduled_date === today);
   const overdueTasks = openTasks.filter(
     (t) => t.scheduled_date && t.scheduled_date < today,
@@ -1254,7 +1256,9 @@ async function getWorkspaceSummaryData(userId) {
   return {
     today,
     tasks: {
-      openCount: openTasks.length,
+      openCount: openPersonalTasks.length,
+      openPersonalCount: openPersonalTasks.length,
+      openProjectTasksCount: openTasks.length - openPersonalTasks.length,
       todayCount: todayTasks.length,
       overdueCount: overdueTasks.length,
       todayItems: todayTasks.slice(0, 15).map((t) => ({
@@ -1326,12 +1330,18 @@ async function executeMcpTool(toolName, args = {}, auth) {
       }
       if (args.projectId) {
         rows = rows.filter((t) => t.project_id === args.projectId);
-      }
-      if (args.project) {
-        const pn = String(args.project).toLowerCase();
-        rows = rows.filter(
-          (t) => String(t.project_name || "").toLowerCase() === pn,
-        );
+      } else if (args.project) {
+        const pn = String(args.project).trim().toLowerCase();
+        if (pn === "personal") {
+          rows = rows.filter((t) => !t.project_id);
+        } else {
+          rows = rows.filter(
+            (t) => String(t.project_name || "").toLowerCase() === pn,
+          );
+        }
+      } else if (!args.includeProjectTasks) {
+        // Plan > Tasks is personal-only by default; project cards live in Projects
+        rows = rows.filter((t) => !t.project_id);
       }
       if (args.date) {
         rows = rows.filter((t) => t.scheduled_date === String(args.date));

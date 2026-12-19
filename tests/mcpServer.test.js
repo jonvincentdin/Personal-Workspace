@@ -255,6 +255,22 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
     expect(patchColor.status).toBe(200);
     expect(patchColor.body.data.color).toBe("#108A6E");
 
+    // Verify list_tasks returns personal tasks only by default (excludes project cards)
+    const personalList = await mcpPost(rwTokenA, {
+      jsonrpc: "2.0",
+      id: 121,
+      method: "tools/call",
+      params: { name: "list_tasks", arguments: {} },
+    });
+    expect(personalList.body.result.structuredContent.tasks.some((t) => t.projectId === projectId)).toBe(false);
+    const allTasksList = await mcpPost(rwTokenA, {
+      jsonrpc: "2.0",
+      id: 122,
+      method: "tools/call",
+      params: { name: "list_tasks", arguments: { includeProjectTasks: true } },
+    });
+    expect(allTasksList.body.result.structuredContent.tasks.some((t) => t.projectId === projectId)).toBe(true);
+
     // 4. Create native Word (.docx) and Excel (.xlsx) documents directly from MCP
     const docxRes = await mcpPost(rwTokenA, {
       jsonrpc: "2.0",
