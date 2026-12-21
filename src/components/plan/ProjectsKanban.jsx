@@ -364,11 +364,7 @@ export default function ProjectsKanban({ selectedTaskId, onSelectTask }) {
       (d) => ({
         ...d,
         projects: (d.projects || []).filter((p) => p.id !== delId),
-        tasks: (d.tasks || []).map((t) =>
-          t.projectId === delId
-            ? { ...t, projectId: null, project: "Personal", columnId: "" }
-            : t,
-        ),
+        tasks: (d.tasks || []).filter((t) => t.projectId !== delId),
         goals: (d.goals || []).map((g) =>
           g.project === delId ? { ...g, project: "" } : g,
         ),
@@ -1056,7 +1052,7 @@ export default function ProjectsKanban({ selectedTaskId, onSelectTask }) {
       {confirmDeleteProject && (
         <Confirm
           title={`Delete “${confirmDeleteProject.title}”?`}
-          text="This deletes the project board. Its tasks will be kept and moved to Personal."
+          text="This deletes the project board and all of its project cards."
           confirmLabel="Delete project"
           onConfirm={() => handleDeleteProject(confirmDeleteProject)}
           onCancel={() => setConfirmDeleteProject(null)}

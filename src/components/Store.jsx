@@ -518,7 +518,7 @@ export function StoreProvider({ children }) {
     };
   }, [fetchServerWorkspace, pushToServer]);
 
-  // Always-on background sync (every 8s while visible) — keeps Neon, Gemini MCP, and devices continuously synced
+  // Always-on background sync (every 15s while visible) — keeps Neon, Gemini MCP, and devices continuously synced
   useEffect(() => {
     if (data.settings?.offline) {
       return;
@@ -535,7 +535,7 @@ export function StoreProvider({ children }) {
       } else {
         fetchServerWorkspace();
       }
-    }, 8_000);
+    }, 15_000);
     return () => clearInterval(id);
   }, [
     data.settings?.offline,

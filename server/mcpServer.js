@@ -715,7 +715,7 @@ export const MCP_TOOLS = [
   {
     name: "delete_project",
     description:
-      "Permanently delete a Kanban project by projectId or projectTitle. By default keeps its tasks moved to 'Personal' (pass deleteTasks: true to also soft-delete its tasks). Supports dryRun: true to preview first.",
+      "Permanently delete a Kanban project by projectId or projectTitle. By default also soft-deletes its project cards so they don't clutter Personal Tasks (pass deleteTasks: false to detach them to Personal instead). Supports dryRun: true to preview first.",
     readOnly: false,
     annotations: { readOnlyHint: false, destructiveHint: true },
     inputSchema: {
@@ -723,7 +723,7 @@ export const MCP_TOOLS = [
       properties: {
         projectId: { type: "string", description: "Existing project ID" },
         projectTitle: { type: "string", description: "Existing project title (if projectId not provided)" },
-        deleteTasks: { type: "boolean", description: "If true, soft-delete tasks belonging to this project; otherwise detach them to Personal (default false)" },
+        deleteTasks: { type: "boolean", description: "If true (default), soft-delete cards belonging to this project; pass false to move them to Personal Tasks" },
         dryRun: { type: "boolean", description: "Preview deletion without applying" },
       },
     },
@@ -2267,7 +2267,8 @@ async function executeMcpTool(toolName, args = {}, auth) {
         "SELECT id, title FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND (project_id = $2 OR LOWER(project_name) = LOWER($3))",
         [userId, proj.id, proj.title],
       );
-      const deleteTasks = Boolean(args.deleteTasks);
+      const deleteTasks =
+        args.deleteTasks !== undefined ? Boolean(args.deleteTasks) : true;
 
       if (args.dryRun) {
         return {

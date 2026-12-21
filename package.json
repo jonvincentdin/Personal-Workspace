@@ -13,7 +13,9 @@
     "test": "vitest run --testTimeout=20000",
     "db:migrate": "node db/migrate.js",
     "db:seed": "node db/seed.js",
-    "mcp:stdio": "node mcp/folio-mcp.js"
+    "mcp:stdio": "node mcp/folio-mcp.js",
+    "cf:dev": "wrangler dev",
+    "cf:deploy": "vite build && wrangler deploy"
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.4",
@@ -31,6 +33,7 @@
     "@fontsource/plus-jakarta-sans": "^5.3.0",
     "@mediabunny/ac3": "^1.66.2",
     "@mediabunny/dts": "^1.66.2",
+    "@neondatabase/serverless": "^1.2.2",
     "@tiptap/extension-highlight": "^3.35.2",
     "@tiptap/extension-image": "^3.35.2",
     "@tiptap/extension-list": "^3.35.2",
@@ -70,6 +73,7 @@
     "globals": "^17.13.0",
     "supertest": "^7.3.2",
     "vite": "^8.3.6",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.1",
+    "wrangler": "^4.176.0"
   }
 }

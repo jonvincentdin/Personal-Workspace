@@ -1,24 +1,39 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import dotenv from "dotenv";
 import pg from "pg";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-dotenv.config({ path: path.resolve(__dirname, "../server/.env") });
-dotenv.config({ path: path.resolve(__dirname, "../.env") });
+try {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  dotenv.config({ path: path.resolve(__dirname, "../server/.env") });
+  dotenv.config({ path: path.resolve(__dirname, "../.env") });
+} catch {
+  // Cloudflare Workers and edge runtimes provide env via Worker secrets, not local .env files
+}
 
 const { Pool } = pg;
 
 let runtimePool = null;
+const requestPoolStorage = new AsyncLocalStorage();
+
+export function runWithRequestPool(pool, fn) {
+  return requestPoolStorage.run(pool, fn);
+}
 
 export function getPool(useUnpooled = false) {
+  const scopedPool = requestPoolStorage.getStore();
+  if (scopedPool) {
+    return scopedPool;
+  }
+
   const connectionString = useUnpooled
     ? process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL
     : process.env.DATABASE_URL || process.env.DATABASE_URL_UNPOOLED;
 
   if (!connectionString) {
     throw new Error(
-      "DATABASE_URL is not configured. Ensure server/.env or .env is present.",
+      "DATABASE_URL is not configured. Ensure server/.env, .env, or Cloudflare Worker secrets are set.",
     );
   }
 

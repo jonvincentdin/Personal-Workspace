@@ -110,7 +110,11 @@ export async function runSeed() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (
+  import.meta.url &&
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
   runSeed()
     .then((res) => {
       console.log(`Database initialized without sample data (${res.usersSeeded.join(", ")})`);

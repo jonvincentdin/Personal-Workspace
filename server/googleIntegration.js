@@ -11,18 +11,28 @@ import {
   parseStructuredProjectBoardPrompt,
 } from "./projectBoardSync.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const rootEnvPath = path.resolve(__dirname, "../.env");
-const serverEnvPath = path.resolve(__dirname, ".env");
+const __dirname = import.meta.url
+  ? path.dirname(fileURLToPath(import.meta.url))
+  : "";
+const rootEnvPath = __dirname ? path.resolve(__dirname, "../.env") : "";
+const serverEnvPath = __dirname ? path.resolve(__dirname, ".env") : "";
 
 export function reloadEnv() {
+  if (!__dirname) return;
   const prevNodeEnv = process.env.NODE_ENV;
-  const rootParsed = fs.existsSync(rootEnvPath)
-    ? dotenv.parse(fs.readFileSync(rootEnvPath, "utf8"))
-    : {};
-  const serverParsed = fs.existsSync(serverEnvPath)
-    ? dotenv.parse(fs.readFileSync(serverEnvPath, "utf8"))
-    : {};
+  let rootParsed;
+  let serverParsed;
+  try {
+    rootParsed = fs.existsSync(rootEnvPath)
+      ? dotenv.parse(fs.readFileSync(rootEnvPath, "utf8"))
+      : {};
+    serverParsed = fs.existsSync(serverEnvPath)
+      ? dotenv.parse(fs.readFileSync(serverEnvPath, "utf8"))
+      : {};
+  } catch {
+    // Edge runtimes (Cloudflare Workers) inject secrets directly into process.env
+    return;
+  }
 
   const prevAiMode = process.env.AI_MODE;
   const allKeys = new Set([

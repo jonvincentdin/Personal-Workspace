@@ -105,6 +105,12 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
     });
     expect(badAuth.status).toBe(401);
 
+    // Verify search-engine privacy headers & robots.txt
+    const robotsRes = await request(app).get("/robots.txt");
+    expect(robotsRes.status).toBe(200);
+    expect(robotsRes.text).toContain("Disallow: /");
+    expect(robotsRes.headers["x-robots-tag"]).toContain("noindex");
+
     // Ensure zero vault tools exist
     expect(MCP_TOOLS.some((t) => /vault|pin|password/i.test(t.name))).toBe(false);
     expect(MCP_TOOLS).toHaveLength(33);
@@ -387,7 +393,7 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
     });
     expect(delDry.body.result.structuredContent.dryRun).toBe(true);
     expect(delDry.body.result.structuredContent.affectedTasksCount).toBeGreaterThanOrEqual(2);
-    expect(delDry.body.result.structuredContent.tasksAction).toBe("detach_to_personal");
+    expect(delDry.body.result.structuredContent.tasksAction).toBe("soft_delete");
 
     const delLive = await mcpPost(rwTokenA, {
       jsonrpc: "2.0",

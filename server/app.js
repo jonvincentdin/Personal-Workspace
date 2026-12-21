@@ -81,11 +81,19 @@ import {
 } from "./mcpOAuth.js";
 import { initialData, TODAY } from "../src/data/fixtures.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const storageRoot = process.env.VERCEL
-  ? path.join(os.tmpdir(), "personal-workspace-storage")
-  : path.join(__dirname, "storage");
-fs.mkdirSync(storageRoot, { recursive: true });
+const __dirname = import.meta.url
+  ? path.dirname(fileURLToPath(import.meta.url))
+  : "";
+const storageRoot =
+  process.env.VERCEL || process.env.CLOUDFLARE_WORKER || !__dirname
+    ? path.join(os.tmpdir(), "personal-workspace-storage")
+    : path.join(__dirname, "storage");
+let localDiskStorageAvailable = true;
+try {
+  fs.mkdirSync(storageRoot, { recursive: true });
+} catch {
+  localDiskStorageAvailable = false;
+}
 
 const COOKIE_NAME = "pw_session";
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
@@ -117,6 +125,17 @@ export function createApp() {
   const app = express();
   app.disable("x-powered-by");
   app.set("etag", false);
+
+  // Prevent search engine indexing across every route and API response.
+  app.use((_req, res, next) => {
+    res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+    next();
+  });
+
+  app.get("/robots.txt", (_req, res) => {
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    return res.status(200).send("User-agent: *\nDisallow: /\n");
+  });
 
   // Never cache live API responses (binary stream/download routes override this explicitly).
   app.use("/api/v1", (_req, res, next) => {
@@ -1961,7 +1980,7 @@ export function createApp() {
   app.delete("/api/v1/projects/:id", requireAuth, async (req, res) => {
     await withTransaction(async (client) => {
       await client.query(
-        "UPDATE tasks SET project_id = NULL, project_name = 'Personal', column_id = '' WHERE project_id = $1 AND user_id = $2",
+        "UPDATE tasks SET deleted_at = NOW(), updated_at = NOW() WHERE project_id = $1 AND user_id = $2",
         [req.params.id, req.userId],
       );
       await client.query(
@@ -2269,7 +2288,16 @@ export function createApp() {
         storedContent = `data:${mime.startsWith("image/") ? mime : "image/png"};base64,${req.body.base64Data}`;
       }
       try {
-        const userDir = path.join(storageRoot, req.userId);
+        if (!localDiskStorageAvailable || process.env.CLOUDFLARE_WORKER) {
+      return sendError(
+        res,
+        501,
+        "DISK_STORAGE_UNAVAILABLE",
+        "Direct server-disk file streaming is unavailable in serverless/edge hosting. Use browser-local OPFS video storage or Google Drive links instead.",
+      );
+    }
+
+    const userDir = path.join(storageRoot, req.userId);
         fs.mkdirSync(userDir, { recursive: true });
         const safeFileName = `${id}-${path.basename(req.body?.originalName || name).replace(/[^a-zA-Z0-9._-]/g, "_")}`;
         const fullPath = path.join(userDir, safeFileName);
@@ -2340,6 +2368,15 @@ export function createApp() {
         400,
         "VALIDATION_ERROR",
         "X-File-Name header is required.",
+      );
+    }
+
+    if (!localDiskStorageAvailable || process.env.CLOUDFLARE_WORKER) {
+      return sendError(
+        res,
+        501,
+        "DISK_STORAGE_UNAVAILABLE",
+        "Direct server-disk file streaming is unavailable in serverless/edge hosting. Use browser-local OPFS video storage or Google Drive links instead.",
       );
     }
 

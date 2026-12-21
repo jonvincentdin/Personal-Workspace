@@ -41,6 +41,7 @@ import "@fontsource/inter/700.css";
 import { StoreProvider, useStore } from "./components/Store";
 import Startup, { Brand } from "./components/Startup";
 import Plan, { TaskDialog } from "./components/Plan";
+import { isPersonalTask } from "./components/plan/planHelpers";
 import Goals from "./components/Goals";
 import Workspace, { NewDocument } from "./components/Workspace";
 import Editors from "./components/Editors";
@@ -448,7 +449,10 @@ function Application() {
 
   const unreadEmails = emails.filter((e) => e.unread).length;
   const openTasksCount = (data.tasks || []).filter(
-    (t) => !t.archived && !["Completed", "Skipped"].includes(t.status),
+    (t) =>
+      !t.archived &&
+      !["Completed", "Skipped"].includes(t.status) &&
+      isPersonalTask(t, data.projects || []),
   ).length;
   const pendingReminders = buildPendingReminders(data);
   const activeMoment = companionMoment || reminderQueue[0] || null;
