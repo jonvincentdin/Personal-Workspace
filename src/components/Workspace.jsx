@@ -22,18 +22,18 @@ import {
   ChevronRight,
   FolderOpen,
 } from "lucide-react";
-import { zipSync, strToU8 } from "fflate";
 import { useStore } from "./Store";
 import { formats, TODAY, uid } from "../data/fixtures";
 import { api } from "../lib/apiClient";
-import { exportDocxBuffer, importDocxBuffer } from "../lib/editors/docxCodec.js";
+import { importDocxBuffer } from "../lib/editors/docxCodec.js";
 import {
-  exportXlsxBuffer,
   importXlsxBuffer,
-  parseWorkbook,
   serializeWorkbook,
 } from "../lib/editors/xlsxCodec.js";
-import { evaluateFormula } from "../lib/editors/formulaEngine.js";
+import {
+  buildFileExportPayload,
+  buildZipBundle,
+} from "../lib/fileDownload.js";
 import { useUnifiedDrag } from "../lib/drag";
 import { playSelect, playTap } from "../lib/soundEffects";
 import {
@@ -1557,6 +1557,59 @@ export default function Workspace() {
     if (!isAppDrive) navigate(`/workspace/editor/${record.id}`);
   }
 
+  function downloadSingleFile(file) {
+    if (!file) return;
+    if (file.annotations?.driveFileId) {
+      window.open(
+        `https://drive.google.com/open?id=${encodeURIComponent(file.annotations.driveFileId)}`,
+        "_blank",
+        "noopener,noreferrer",
+      );
+      return;
+    }
+    if (file.url) {
+      const a = document.createElement("a");
+      a.href = file.url;
+      a.download = file.originalName || file.name;
+      a.click();
+      return;
+    }
+    if (file.storageKey && serverConnected) {
+      window.open(`/api/v1/files/${file.id}/download`, "_blank");
+      return;
+    }
+    const payload = buildFileExportPayload(
+      file,
+      drafts && file.id in drafts ? drafts[file.id] : undefined,
+    );
+    download(payload.filename, payload.bytes, payload.mime);
+    notify(`Downloaded ${payload.filename}`);
+  }
+
+  function downloadFolderAsZip(folderPath) {
+    if (!folderPath) return;
+    const folderFiles = (data?.files || []).filter(
+      (f) =>
+        !f.deleted &&
+        (f.folder === folderPath || f.folder?.startsWith(`${folderPath}/`)),
+    );
+    if (!folderFiles.length) {
+      notify("This folder has no downloadable files.");
+      return;
+    }
+    const result = buildZipBundle(folderFiles, {
+      rootFolder: folderPath,
+      preserveFolders: true,
+      drafts,
+    });
+    if (!result.count) {
+      notify("No downloadable local files in this folder.");
+      return;
+    }
+    download(result.zipFilename, result.bytes, "application/zip");
+    notify(`Downloaded ${result.zipFilename} (${result.count} ${result.count === 1 ? "file" : "files"})`);
+  }
+
   function downloadSelection() {
     const fileMap = new Map();
     for (const id of selected) {
@@ -1576,96 +1629,30 @@ export default function Workspace() {
       return;
     }
 
-    const getFilename = (file) => {
-      const ext =
-        file.type === "xlsx"
-          ? ".xlsx"
-          : file.type === "docx"
-            ? ".docx"
-            : file.type === "note"
-              ? ".txt"
-              : "." + file.type;
-      return file.name.toLowerCase().endsWith(ext.toLowerCase())
-        ? file.name
-        : file.name + ext;
-    };
-
-    const buildExportPayload = (file) => {
-      const raw = drafts?.[file.id] ?? file.content ?? "";
-      if (file.type === "docx") {
-        const pageSetup = {
-          ...(file.annotations?.pageSetup || {}),
-          ...(file.annotations || {}),
-        };
-        const bytes = exportDocxBuffer({
-          html: String(raw),
-          title: file.name,
-          pageSetup,
-        });
-        return {
-          bytes,
-          data: bytes,
-          mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        };
-      }
-      if (file.type === "xlsx") {
-        const wb = parseWorkbook(raw, false);
-        const bytes = exportXlsxBuffer(wb, evaluateFormula);
-        return {
-          bytes,
-          data: bytes,
-          mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        };
-      }
-      const text = String(raw);
-      return {
-        bytes: strToU8(text),
-        data: text,
-        mime: file.mimeType || "text/plain",
-      };
-    };
-
-    // Single file selected -> download directly without zipping
+    // Single file selected (no folders) -> download directly without zipping
     if (targetFiles.length === 1 && selectedFolders.length === 0) {
-      const file = targetFiles[0];
-      if (file.annotations?.driveFileId) {
-        notify("Google Drive links can be opened from the file list.");
-        return;
-      }
-      const payload = buildExportPayload(file);
-      download(getFilename(file), payload.data, payload.mime);
-      notify(`Downloaded ${file.name}`);
+      downloadSingleFile(targetFiles[0]);
       return;
     }
 
-    // Multiple files or folder(s) -> compress into a .zip archive
-    const bundle = {};
-    for (const file of targetFiles) {
-      if (
-        file?.temporary &&
-        ["docx", "xlsx", "pdf", "image", "video"].includes(file.type)
-      ) {
-        continue;
-      }
-      if (file?.annotations?.driveFileId) {
-        continue;
-      }
-      const entryName =
-        selectedFolders.length > 0 && file.folder
-          ? `${file.folder}/${getFilename(file)}`
-          : getFilename(file);
-      bundle[entryName] = buildExportPayload(file).bytes;
-    }
-    if (!Object.keys(bundle).length) {
+    // Single folder or multiple files/folders -> zip like Google Drive
+    const singleRootFolder =
+      selectedFolders.length === 1 && selected.length === 0
+        ? selectedFolders[0]
+        : "";
+    const result = buildZipBundle(targetFiles, {
+      rootFolder: singleRootFolder,
+      preserveFolders: selectedFolders.length > 0,
+      drafts,
+    });
+    if (!result.count) {
       notify("No downloadable local files in this selection.");
       return;
     }
-    download(
-      "folio-library-files.zip",
-      zipSync(bundle),
-      "application/zip",
+    download(result.zipFilename, result.bytes, "application/zip");
+    notify(
+      `Downloaded ${result.zipFilename} (${result.count} ${result.count === 1 ? "file" : "files"})`,
     );
-    notify(`Downloaded ${Object.keys(bundle).length} files as ZIP`);
   }
 
   return (
@@ -2658,6 +2645,17 @@ export default function Workspace() {
               </Button>
               <Button
                 type="button"
+                icon={Download}
+                onClick={() => {
+                  const target = folderAction;
+                  setFolderAction(null);
+                  downloadFolderAsZip(target);
+                }}
+              >
+                Download (.zip)
+              </Button>
+              <Button
+                type="button"
                 icon={Cloud}
                 onClick={() => {
                   const folderItems = activeFiles.filter(
@@ -2820,57 +2818,7 @@ export default function Workspace() {
               <Button
                 type="button"
                 icon={Download}
-                onClick={() => {
-                  if (action.annotations?.driveFileId) {
-                    window.open(`https://drive.google.com/open?id=${encodeURIComponent(action.annotations.driveFileId)}`, "_blank", "noopener,noreferrer");
-                  } else if (action.url) {
-                    const a = document.createElement("a");
-                    a.href = action.url;
-                    a.download = action.originalName || action.name;
-                    a.click();
-                  } else if (action.storageKey && serverConnected) {
-                    window.open(
-                      `/api/v1/files/${action.id}/download`,
-                      "_blank",
-                    );
-                  } else if (action.type === "docx") {
-                    const raw = drafts?.[action.id] ?? action.content ?? "";
-                    const bytes = exportDocxBuffer({
-                      html: String(raw),
-                      title: action.name,
-                      pageSetup: {
-                        ...(action.annotations?.pageSetup || {}),
-                        ...(action.annotations || {}),
-                      },
-                    });
-                    download(
-                      action.name.toLowerCase().endsWith(".docx")
-                        ? action.name
-                        : `${action.name}.docx`,
-                      bytes,
-                      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    );
-                  } else if (action.type === "xlsx") {
-                    const raw = drafts?.[action.id] ?? action.content ?? "";
-                    const bytes = exportXlsxBuffer(
-                      parseWorkbook(raw, false),
-                      evaluateFormula,
-                    );
-                    download(
-                      action.name.toLowerCase().endsWith(".xlsx")
-                        ? action.name
-                        : `${action.name}.xlsx`,
-                      bytes,
-                      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    );
-                  } else {
-                    download(
-                      action.name +
-                        (action.type === "note" ? ".txt" : "." + action.type),
-                      drafts?.[action.id] ?? action.content ?? "",
-                    );
-                  }
-                }}
+                onClick={() => downloadSingleFile(action)}
               >
                 {action.annotations?.driveFileId ? "Open in Google" : "Download"}
               </Button>

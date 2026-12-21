@@ -15,6 +15,50 @@ import {
   fetchGoogleDriveFilesForUser,
 } from "./googleIntegration.js";
 import { copyGoogleDriveItem } from "./driveImport.js";
+import { getExportFilename, sanitizeZipSegment } from "../src/lib/fileDownload.js";
+
+function getDownloadSigningSecret() {
+  return (
+    process.env.SESSION_SECRET ||
+    process.env.VAULT_ENCRYPTION_KEY ||
+    process.env.DATABASE_URL ||
+    "folio-mcp-download-signing-secret"
+  );
+}
+
+export function signDownloadToken(payload) {
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", getDownloadSigningSecret())
+    .update(encoded)
+    .digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+export function verifyDownloadToken(token) {
+  const raw = String(token || "").trim();
+  const dot = raw.indexOf(".");
+  if (dot <= 0) return null;
+  const encoded = raw.slice(0, dot);
+  const sig = raw.slice(dot + 1);
+  const expected = crypto
+    .createHmac("sha256", getDownloadSigningSecret())
+    .update(encoded)
+    .digest("base64url");
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    if (!parsed || typeof parsed !== "object") return null;
+    if (!parsed.exp || Date.now() > Number(parsed.exp)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 export const MCP_SERVER_INFO = {
@@ -1096,6 +1140,34 @@ export const MCP_TOOLS = [
         fileId: { type: "string", description: "Folio Library file ID" },
         name: { type: "string", description: "Folio Library file name (if fileId not provided)" },
         accountKey: { type: "string", description: "Optional connected Google account key" },
+      },
+    },
+  },
+  {
+    name: "download_library_files",
+    description:
+      "Generate a short-lived signed download link (15 min) for Folio Library items. Downloads a single file directly (proper .docx, .xlsx, image, PDF, or text), or automatically zips a folder (including nested subfolders) or multiple selected files into a .zip archive like Google Drive.",
+    readOnly: true,
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        fileId: { type: "string", description: "Single Library file ID to download directly" },
+        name: { type: "string", description: "Single Library file name to download directly" },
+        fileIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Multiple Library file IDs to bundle into a .zip",
+        },
+        names: {
+          type: "array",
+          items: { type: "string" },
+          description: "Multiple Library file names to bundle into a .zip",
+        },
+        folder: {
+          type: "string",
+          description: "Folder path in Library to download as <FolderName>.zip (includes nested subfolders)",
+        },
       },
     },
   },
@@ -3752,6 +3824,91 @@ async function executeMcpTool(toolName, args = {}, auth) {
         fileId: row.id,
         name: row.name,
         driveFile: exported,
+      };
+    }
+
+    case "download_library_files": {
+      const folder = String(args.folder || "").trim().replace(/^\/+|\/+$/g, "");
+      const reqIds = new Set();
+      if (args.fileId) reqIds.add(String(args.fileId).trim());
+      if (Array.isArray(args.fileIds)) {
+        for (const id of args.fileIds) {
+          if (String(id || "").trim()) reqIds.add(String(id).trim());
+        }
+      }
+      const reqNames = new Set();
+      if (args.name) reqNames.add(String(args.name).trim().toLowerCase());
+      if (Array.isArray(args.names)) {
+        for (const n of args.names) {
+          if (String(n || "").trim()) reqNames.add(String(n).trim().toLowerCase());
+        }
+      }
+      if (!folder && reqIds.size === 0 && reqNames.size === 0) {
+        throw new Error("Provide fileId/name, fileIds/names, or folder to download");
+      }
+
+      const allRes = await query(
+        "SELECT id, name, type, mime_type, folder_name, annotations FROM files WHERE user_id = $1 AND deleted = FALSE AND deleted_at IS NULL ORDER BY updated_at DESC",
+        [userId],
+      );
+      const matched = [];
+      const seen = new Set();
+      for (const f of allRes.rows) {
+        if (f.annotations?.driveFileId) continue;
+        const folderName = String(f.folder_name || "").trim();
+        const inFolder =
+          folder &&
+          (folderName.toLowerCase() === folder.toLowerCase() ||
+            folderName.toLowerCase().startsWith(`${folder.toLowerCase()}/`));
+        const byId = reqIds.has(f.id);
+        const byName = reqNames.has(String(f.name || "").trim().toLowerCase());
+        if ((inFolder || byId || byName) && !seen.has(f.id)) {
+          seen.add(f.id);
+          matched.push(f);
+        }
+      }
+
+      if (!matched.length) {
+        throw new Error(
+          folder
+            ? `No downloadable files found in folder "${folder}"`
+            : "No matching downloadable files found in Library",
+        );
+      }
+
+      const mode = !folder && matched.length === 1 ? "direct" : "zip";
+      const folderLeaf = folder ? folder.split("/").pop() : "";
+      const filename =
+        mode === "direct"
+          ? getExportFilename(matched[0])
+          : folderLeaf
+            ? `${sanitizeZipSegment(folderLeaf, "folder")}.zip`
+            : `folio-download-${today}.zip`;
+
+      const token = signDownloadToken({
+        userId,
+        mode,
+        fileIds: matched.map((f) => f.id),
+        folder,
+        filename,
+        exp: Date.now() + 15 * 60 * 1000,
+      });
+      const baseOrigin = String(auth?.publicOrigin || "").replace(/\/+$/, "");
+      const pathAndQuery = `/api/v1/files/bundle-download?token=${encodeURIComponent(token)}`;
+      const downloadUrl = baseOrigin ? `${baseOrigin}${pathAndQuery}` : pathAndQuery;
+
+      return {
+        mode,
+        filename,
+        fileCount: matched.length,
+        expiresInMinutes: 15,
+        downloadUrl,
+        files: matched.map((f) => ({
+          id: f.id,
+          name: f.name,
+          type: f.type,
+          folder: f.folder_name || "Personal",
+        })),
       };
     }
 

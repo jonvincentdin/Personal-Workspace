@@ -66,7 +66,12 @@ import {
   listMcpTokensAndActivity,
   resolveProjectColor,
   revokeMcpToken,
+  verifyDownloadToken,
 } from "./mcpServer.js";
+import {
+  buildFileExportPayload,
+  buildZipBundle,
+} from "../src/lib/fileDownload.js";
 import {
   buildAuthorizationServerMetadata,
   buildProtectedResourceMetadata,
@@ -2454,6 +2459,58 @@ export function createApp() {
       ],
     );
     return res.status(201).json({ data: mapFileRow(r.rows[0]) });
+  });
+
+  app.get("/api/v1/files/bundle-download", async (req, res) => {
+    try {
+      const payload = verifyDownloadToken(req.query?.token);
+      if (!payload || !payload.userId || !Array.isArray(payload.fileIds) || !payload.fileIds.length) {
+        return sendError(
+          res,
+          401,
+          "INVALID_DOWNLOAD_TOKEN",
+          "Download link is invalid or expired.",
+        );
+      }
+      const rowsRes = await query(
+        "SELECT id, name, type, mime_type, folder_name, content, annotations FROM files WHERE user_id = $1 AND deleted = FALSE AND deleted_at IS NULL AND id = ANY($2::text[])",
+        [payload.userId, payload.fileIds],
+      );
+      const rows = rowsRes.rows;
+      if (!rows.length) {
+        return sendError(res, 404, "NOT_FOUND", "No downloadable files found.");
+      }
+
+      const safeHeaderName = (name) =>
+        String(name || "download").replace(/["\r\n]/g, "_");
+
+      if (payload.mode === "direct" && rows.length === 1) {
+        const out = buildFileExportPayload(rows[0]);
+        res.setHeader("Content-Type", out.mime);
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="${safeHeaderName(payload.filename || out.filename)}"`,
+        );
+        return res.status(200).send(Buffer.from(out.bytes));
+      }
+
+      const zip = buildZipBundle(rows, {
+        rootFolder: payload.folder || "",
+        preserveFolders: Boolean(payload.folder),
+        zipName: payload.filename || "",
+      });
+      if (!zip.count) {
+        return sendError(res, 404, "NOT_FOUND", "No downloadable files found.");
+      }
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${safeHeaderName(zip.zipFilename)}"`,
+      );
+      return res.status(200).send(Buffer.from(zip.bytes));
+    } catch (err) {
+      return sendError(res, 500, "INTERNAL_ERROR", err.message);
+    }
   });
 
   app.get("/api/v1/files/:id", requireAuth, async (req, res) => {
@@ -5465,7 +5522,10 @@ function buildWorkspaceTableQuery(text, ctx) {
         });
       }
 
-      const responsePayload = await handleMcpJsonRpcPayload(req.body, auth);
+      const responsePayload = await handleMcpJsonRpcPayload(req.body, {
+        ...auth,
+        publicOrigin: resolvePublicOrigin(req),
+      });
       if (responsePayload === null) {
         return res.status(202).end();
       }

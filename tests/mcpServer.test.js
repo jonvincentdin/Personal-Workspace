@@ -113,7 +113,7 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
 
     // Ensure zero vault tools exist
     expect(MCP_TOOLS.some((t) => /vault|pin|password/i.test(t.name))).toBe(false);
-    expect(MCP_TOOLS).toHaveLength(33);
+    expect(MCP_TOOLS).toHaveLength(34);
 
     // Verify Markdown-to-HTML helper
     expect(markdownToHtml("# Spec\n- Item **one**")).toContain("<h1>Spec</h1>");
@@ -136,7 +136,7 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
       method: "tools/list",
     });
     expect(listRes.status).toBe(200);
-    expect(listRes.body.result.tools).toHaveLength(33);
+    expect(listRes.body.result.tools).toHaveLength(34);
 
     // Read-only token can read workspace summary
     const readRes = await mcpPost(roTokenA, {
@@ -807,5 +807,46 @@ describe("Folio MCP Server — Streamable HTTP, Auth Scopes, Documents & Isolati
       params: { name: "export_document_to_drive", arguments: { fileId: brief1Id } },
     });
     expect(exportBlockedRo.body.error.code).toBe(-32003);
+
+    // 7. download_library_files: single file direct download vs. folder/multi-file ZIP download
+    const dlSingle = await mcpPost(roTokenA, {
+      jsonrpc: "2.0",
+      id: 330,
+      method: "tools/call",
+      params: { name: "download_library_files", arguments: { fileId: brief2Id } },
+    });
+    expect(dlSingle.body.result.structuredContent.mode).toBe("direct");
+    expect(dlSingle.body.result.structuredContent.filename).toBe("Brief Beta.docx");
+    const singlePath = new URL(dlSingle.body.result.structuredContent.downloadUrl).pathname +
+      new URL(dlSingle.body.result.structuredContent.downloadUrl).search;
+    const singleHttp = await request(app).get(singlePath);
+    expect(singleHttp.status).toBe(200);
+    expect(singleHttp.headers["content-disposition"]).toContain("Brief Beta.docx");
+
+    const dlFolder = await mcpPost(roTokenA, {
+      jsonrpc: "2.0",
+      id: 331,
+      method: "tools/call",
+      params: { name: "download_library_files", arguments: { folder: "Projects" } },
+    });
+    expect(dlFolder.body.result.structuredContent.mode).toBe("zip");
+    expect(dlFolder.body.result.structuredContent.filename).toBe("Projects.zip");
+    expect(dlFolder.body.result.structuredContent.fileCount).toBeGreaterThanOrEqual(2);
+    const zipPath = new URL(dlFolder.body.result.structuredContent.downloadUrl).pathname +
+      new URL(dlFolder.body.result.structuredContent.downloadUrl).search;
+    const zipHttp = await request(app)
+      .get(zipPath)
+      .buffer(true)
+      .parse((res, callback) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => callback(null, Buffer.concat(chunks)));
+      });
+    expect(zipHttp.status).toBe(200);
+    expect(zipHttp.headers["content-type"]).toContain("application/zip");
+    expect(zipHttp.headers["content-disposition"]).toContain("Projects.zip");
+    // PK\x03\x04 ZIP header magic bytes
+    expect(zipHttp.body[0]).toBe(0x50);
+    expect(zipHttp.body[1]).toBe(0x4b);
   }, 45000);
 });
