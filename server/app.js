@@ -1235,11 +1235,24 @@ export function createApp() {
     const cat = String(raw.category ?? prev.category ?? "Other").trim();
     const login = String(raw.loginMethod ?? prev.loginMethod ?? "Password").trim();
     const tfa = String(raw.twoFactorMethod ?? prev.twoFactorMethod ?? "None").trim();
+    const rawBackupList = Array.isArray(raw.backupEmails)
+      ? raw.backupEmails
+      : raw.backupAccount !== undefined
+        ? [raw.backupAccount]
+        : Array.isArray(prev.backupEmails)
+          ? prev.backupEmails
+          : prev.backupAccount
+            ? [prev.backupAccount]
+            : [];
+    const backupEmails = rawBackupList
+      .map((s) => String(s || "").trim())
+      .filter(Boolean);
     return {
       category: VAULT_CATEGORIES.has(cat) ? cat : "Other",
       loginMethod:
         login === "Password" || SSO_LOGIN_METHODS.has(login) ? login : "Password",
-      backupAccount: String(raw.backupAccount ?? prev.backupAccount ?? "").trim(),
+      backupAccount: backupEmails[0] || "",
+      backupEmails,
       twoFactorMethod: VAULT_2FA_METHODS.has(tfa) ? tfa : "None",
       recoveryCodes: String(raw.recoveryCodes ?? prev.recoveryCodes ?? ""),
       notes: String(raw.notes ?? prev.notes ?? ""),

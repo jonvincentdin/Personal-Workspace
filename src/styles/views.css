@@ -8529,7 +8529,45 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 4px;
+  padding-top: 8px;
+  padding-bottom: 4px;
+}
+
+.pw-root .pw-vault-backup-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pw-root .pw-vault-backup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pw-root .pw-vault-backup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pw-root .pw-vault-backup-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pw-root .pw-vault-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
 }
 
 @media (max-width: 720px) {

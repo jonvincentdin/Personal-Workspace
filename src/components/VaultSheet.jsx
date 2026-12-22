@@ -19,31 +19,23 @@ import { Button, Empty, Field, IconButton, SearchField } from "./ui";
 import { api } from "../lib/apiClient";
 import { playDelete, playSuccess, playTap } from "../lib/soundEffects";
 
-const CATEGORIES = ["All", "Email", "Dev", "Finance", "Social", "Personal", "Other"];
-const EDIT_CATEGORIES = ["Email", "Dev", "Finance", "Social", "Personal", "Other"];
-const LOGIN_METHODS = ["Password", "Google", "GitHub", "Apple", "SSO"];
-const TWO_FACTOR_METHODS = [
-  "None",
-  "Authenticator App",
-  "Passkey",
-  "SMS",
-  "Email",
-  "Hardware Key",
-];
-const SSO_METHODS = new Set(["Google", "GitHub", "Apple", "SSO"]);
-
 const EMPTY_DRAFT = {
   service: "",
   url: "",
-  category: "Other",
-  loginMethod: "Password",
   username: "",
   password: "",
-  backupAccount: "",
-  twoFactorMethod: "None",
-  recoveryCodes: "",
-  notes: "",
+  backupEmails: [],
 };
+
+function getBackupEmailsFromItem(item) {
+  if (Array.isArray(item?.backupEmails) && item.backupEmails.length > 0) {
+    return item.backupEmails.filter(Boolean);
+  }
+  if (item?.backupAccount) {
+    return [item.backupAccount];
+  }
+  return [];
+}
 
 function CopyButton({ value, fieldKey, copiedKey, onCopy, label = "Copy" }) {
   const isCopied = copiedKey === fieldKey;
@@ -71,7 +63,6 @@ export default function VaultSheet({ onClose }) {
 
   const [items, setItems] = useState([]);
   const [query, setQuery] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState("All");
   const [selectedId, setSelectedId] = useState("");
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
@@ -81,7 +72,6 @@ export default function VaultSheet({ onClose }) {
   const [confirmDeleteId, setConfirmDeleteId] = useState("");
 
   const [revealPassword, setRevealPassword] = useState(false);
-  const [revealCodes, setRevealCodes] = useState(false);
   const [copiedKey, setCopiedKey] = useState("");
   const copyTimerRef = useRef(null);
   const revealTimerRef = useRef(null);
@@ -101,23 +91,14 @@ export default function VaultSheet({ onClose }) {
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
     return items.filter((item) => {
-      if (categoryFilter !== "All" && (item.category || "Other") !== categoryFilter) {
-        return false;
-      }
       if (!q) return true;
-      return [
-        item.service,
-        item.username,
-        item.backupAccount,
-        item.url,
-        item.category,
-        item.loginMethod,
-      ]
+      const backups = getBackupEmailsFromItem(item).join(" ");
+      return [item.service, item.username, item.url, backups]
         .join(" ")
         .toLowerCase()
         .includes(q);
     });
-  }, [items, query, categoryFilter]);
+  }, [items, query]);
 
   const activeItem = useMemo(() => {
     if (!filteredItems.length) return null;
@@ -176,17 +157,13 @@ export default function VaultSheet({ onClose }) {
     setSelectedId("");
     setMode("view");
     setRevealPassword(false);
-    setRevealCodes(false);
     setConfirmDeleteId("");
   }
 
   function openCreateForm() {
     playTap();
     setError("");
-    setDraft({
-      ...EMPTY_DRAFT,
-      category: categoryFilter !== "All" ? categoryFilter : "Other",
-    });
+    setDraft({ ...EMPTY_DRAFT, backupEmails: [] });
     setMode("create");
     setMobileDetailOpen(true);
   }
@@ -198,33 +175,64 @@ export default function VaultSheet({ onClose }) {
     setDraft({
       service: item.service || "",
       url: item.url || "",
-      category: item.category || "Other",
-      loginMethod: item.loginMethod || "Password",
       username: item.username || "",
       password: item.password || "",
-      backupAccount: item.backupAccount || "",
-      twoFactorMethod: item.twoFactorMethod || "None",
-      recoveryCodes: item.recoveryCodes || "",
-      notes: item.notes || "",
+      backupEmails: getBackupEmailsFromItem(item),
     });
     setMode("edit");
     setMobileDetailOpen(true);
+  }
+
+  function handleAddBackupInput() {
+    playTap();
+    setDraft((d) => ({
+      ...d,
+      backupEmails: [...(d.backupEmails || []), ""],
+    }));
+  }
+
+  function handleBackupChange(idx, val) {
+    setDraft((d) => ({
+      ...d,
+      backupEmails: (d.backupEmails || []).map((item, i) =>
+        i === idx ? val : item,
+      ),
+    }));
+  }
+
+  function handleRemoveBackupInput(idx) {
+    playTap();
+    setDraft((d) => ({
+      ...d,
+      backupEmails: (d.backupEmails || []).filter((_, i) => i !== idx),
+    }));
   }
 
   async function handleSaveDraft(e) {
     e.preventDefault();
     setError("");
     setSaving(true);
+    const cleanedBackups = (draft.backupEmails || [])
+      .map((s) => String(s || "").trim())
+      .filter(Boolean);
+    const payload = {
+      service: draft.service.trim(),
+      url: draft.url.trim(),
+      username: draft.username.trim(),
+      password: draft.password,
+      backupEmails: cleanedBackups,
+      backupAccount: cleanedBackups[0] || "",
+    };
     try {
       if (mode === "create") {
-        const res = await api.createVaultItem(draft);
+        const res = await api.createVaultItem(payload);
         const created = res.data;
         setItems((prev) => [created, ...prev]);
         setSelectedId(created.id);
         setMode("view");
         playSuccess();
       } else if (mode === "edit" && activeItem) {
-        const res = await api.updateVaultItem(activeItem.id, draft);
+        const res = await api.updateVaultItem(activeItem.id, payload);
         const updated = res.data;
         setItems((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
         setSelectedId(updated.id);
@@ -257,7 +265,7 @@ export default function VaultSheet({ onClose }) {
     }
   }
 
-  const isSsoDraft = SSO_METHODS.has(draft.loginMethod);
+  const activeBackups = activeItem ? getBackupEmailsFromItem(activeItem) : [];
 
   return (
     <div
@@ -360,20 +368,8 @@ export default function VaultSheet({ onClose }) {
                 <SearchField
                   value={query}
                   onChange={setQuery}
-                  placeholder="Search service, email, backup…"
+                  placeholder="Search app, username, backup…"
                 />
-                <div className="pw-vault-cat-pills" role="tablist">
-                  {CATEGORIES.map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      className={categoryFilter === cat ? "active" : ""}
-                      onClick={() => setCategoryFilter(cat)}
-                    >
-                      {cat}
-                    </button>
-                  ))}
-                </div>
               </div>
 
               <div className="pw-vault-list">
@@ -394,6 +390,7 @@ export default function VaultSheet({ onClose }) {
                   filteredItems.map((item) => {
                     const isSelected =
                       mode !== "create" && activeItem?.id === item.id;
+                    const backups = getBackupEmailsFromItem(item);
                     return (
                       <button
                         key={item.id}
@@ -404,7 +401,6 @@ export default function VaultSheet({ onClose }) {
                           setSelectedId(item.id);
                           setMode("view");
                           setRevealPassword(false);
-                          setRevealCodes(false);
                           setConfirmDeleteId("");
                           setError("");
                           setMobileDetailOpen(true);
@@ -412,14 +408,12 @@ export default function VaultSheet({ onClose }) {
                       >
                         <div className="pw-vault-list-row">
                           <strong>{item.service}</strong>
-                          <span className="pw-vault-mini-pill">
-                            {item.loginMethod || "Password"}
-                          </span>
                         </div>
                         <span className="pw-vault-list-sub">{item.username}</span>
-                        {item.backupAccount && (
+                        {backups.length > 0 && (
                           <span className="pw-vault-list-backup">
-                            Backup: {item.backupAccount}
+                            Backup: {backups[0]}
+                            {backups.length > 1 ? ` +${backups.length - 1}` : ""}
                           </span>
                         )}
                       </button>
@@ -451,7 +445,7 @@ export default function VaultSheet({ onClose }) {
                       </IconButton>
                       <h3>
                         {mode === "create"
-                          ? "Add encrypted account"
+                          ? "Add account"
                           : `Edit ${activeItem?.service || "account"}`}
                       </h3>
                     </div>
@@ -459,56 +453,25 @@ export default function VaultSheet({ onClose }) {
 
                   <div className="pw-vault-form-grid">
                     <Field
-                      label="Service / App name"
+                      label="App"
                       value={draft.service}
                       autoFocus
-                      placeholder="e.g. GitHub, Cloudflare, Gmail…"
+                      placeholder="e.g. Gmail, GitHub, Cloudflare…"
                       onChange={(e) =>
                         setDraft((d) => ({ ...d, service: e.target.value }))
                       }
                       required
                     />
                     <Field
-                      label="Website URL (optional)"
+                      label="Website"
                       value={draft.url}
-                      placeholder="https://…"
+                      placeholder="e.g. gmail.com"
                       onChange={(e) =>
                         setDraft((d) => ({ ...d, url: e.target.value }))
                       }
                     />
-                    <Field label="Category">
-                      <select
-                        value={draft.category}
-                        onChange={(e) =>
-                          setDraft((d) => ({ ...d, category: e.target.value }))
-                        }
-                      >
-                        {EDIT_CATEGORIES.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-                    <Field label="Login method">
-                      <select
-                        value={draft.loginMethod}
-                        onChange={(e) =>
-                          setDraft((d) => ({
-                            ...d,
-                            loginMethod: e.target.value,
-                          }))
-                        }
-                      >
-                        {LOGIN_METHODS.map((m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
                     <Field
-                      label="Email / Username"
+                      label="Username"
                       value={draft.username}
                       placeholder="you@example.com or handle"
                       onChange={(e) =>
@@ -517,77 +480,55 @@ export default function VaultSheet({ onClose }) {
                       required
                     />
                     <Field
-                      label={
-                        isSsoDraft
-                          ? "Password / Secret (optional for SSO)"
-                          : "Password / Secret"
-                      }
+                      label="Password"
                       type="password"
                       value={draft.password}
-                      placeholder={
-                        isSsoDraft ? "Leave blank if signed in via SSO" : "••••••••••••"
-                      }
+                      placeholder="••••••••••••"
                       onChange={(e) =>
                         setDraft((d) => ({ ...d, password: e.target.value }))
                       }
-                      required={!isSsoDraft}
+                      required
                     />
-                    <Field
-                      label="Backup / Recovery account"
-                      value={draft.backupAccount}
-                      placeholder="Backup email, phone, or parent account"
-                      onChange={(e) =>
-                        setDraft((d) => ({
-                          ...d,
-                          backupAccount: e.target.value,
-                        }))
-                      }
-                    />
-                    <Field label="2FA / Security method">
-                      <select
-                        value={draft.twoFactorMethod}
-                        onChange={(e) =>
-                          setDraft((d) => ({
-                            ...d,
-                            twoFactorMethod: e.target.value,
-                          }))
-                        }
-                      >
-                        {TWO_FACTOR_METHODS.map((m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
                   </div>
 
-                  <Field label="Backup recovery codes (encrypted)">
-                    <textarea
-                      rows={3}
-                      className="pw-vault-textarea mono"
-                      value={draft.recoveryCodes}
-                      placeholder="Paste one-time backup codes (one per line)…"
-                      onChange={(e) =>
-                        setDraft((d) => ({
-                          ...d,
-                          recoveryCodes: e.target.value,
-                        }))
-                      }
-                    />
-                  </Field>
-
-                  <Field label="Security notes / PINs (encrypted)">
-                    <textarea
-                      rows={3}
-                      className="pw-vault-textarea"
-                      value={draft.notes}
-                      placeholder="Security questions, account PIN, billing notes, recovery details…"
-                      onChange={(e) =>
-                        setDraft((d) => ({ ...d, notes: e.target.value }))
-                      }
-                    />
-                  </Field>
+                  <div className="pw-vault-backup-section">
+                    <div className="pw-vault-backup-head">
+                      <span className="pw-vault-field-label">Backup Email</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        icon={Plus}
+                        onClick={handleAddBackupInput}
+                      >
+                        Add backup email
+                      </Button>
+                    </div>
+                    {(draft.backupEmails || []).length > 0 && (
+                      <div className="pw-vault-backup-list">
+                        {(draft.backupEmails || []).map((val, idx) => (
+                          <div key={idx} className="pw-vault-backup-input-row">
+                            <input
+                              type="text"
+                              className="pw-vault-input"
+                              value={val}
+                              placeholder={`Backup email ${idx + 1}`}
+                              onChange={(e) =>
+                                handleBackupChange(idx, e.target.value)
+                              }
+                            />
+                            <IconButton
+                              type="button"
+                              label={`Remove backup email ${idx + 1}`}
+                              size="sm"
+                              onClick={() => handleRemoveBackupInput(idx)}
+                            >
+                              <X size={14} />
+                            </IconButton>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
 
                   <div className="pw-vault-editor-actions">
                     <Button
@@ -608,7 +549,7 @@ export default function VaultSheet({ onClose }) {
                 <Empty
                   icon={KeyRound}
                   title="Store your accounts safely"
-                  text="Save credentials, backup accounts, 2FA recovery codes, and security notes with 1-click copy."
+                  text="Save app credentials and backup emails with 1-click copy."
                 >
                   <Button kind="primary" icon={Plus} onClick={openCreateForm}>
                     Add account
@@ -626,23 +567,7 @@ export default function VaultSheet({ onClose }) {
                       >
                         <ArrowLeft size={16} />
                       </IconButton>
-                      <div>
-                        <h3>{activeItem.service}</h3>
-                        <div className="pw-vault-pills">
-                          <span className="pw-vault-mini-pill">
-                            {activeItem.category || "Other"}
-                          </span>
-                          <span className="pw-vault-mini-pill brand">
-                            Login: {activeItem.loginMethod || "Password"}
-                          </span>
-                          {activeItem.twoFactorMethod &&
-                            activeItem.twoFactorMethod !== "None" && (
-                              <span className="pw-vault-mini-pill">
-                                2FA: {activeItem.twoFactorMethod}
-                              </span>
-                            )}
-                        </div>
-                      </div>
+                      <h3>{activeItem.service}</h3>
                     </div>
 
                     <div className="pw-row-gap">
@@ -693,9 +618,7 @@ export default function VaultSheet({ onClose }) {
                   <div className="pw-vault-fields">
                     <div className="pw-vault-field-row">
                       <div className="pw-vault-field-copy">
-                        <span className="pw-vault-field-label">
-                          Email / Username
-                        </span>
+                        <span className="pw-vault-field-label">Username</span>
                         <strong>{activeItem.username}</strong>
                       </div>
                       <CopyButton
@@ -707,124 +630,57 @@ export default function VaultSheet({ onClose }) {
                       />
                     </div>
 
-                    {activeItem.password ? (
-                      <div className="pw-vault-field-row">
-                        <div className="pw-vault-field-copy">
-                          <span className="pw-vault-field-label">
-                            Password / Secret
-                          </span>
-                          <code className="pw-vault-secret">
-                            {revealPassword
-                              ? activeItem.password
-                              : "••••••••••••"}
-                          </code>
-                        </div>
-                        <div className="pw-row-gap">
-                          <IconButton
-                            label={revealPassword ? "Hide password" : "Reveal password"}
-                            size="sm"
-                            onClick={handleToggleRevealPassword}
-                          >
-                            {revealPassword ? (
-                              <EyeOff size={14} />
-                            ) : (
-                              <Eye size={14} />
-                            )}
-                          </IconButton>
-                          <CopyButton
-                            value={activeItem.password}
-                            fieldKey="password"
-                            copiedKey={copiedKey}
-                            onCopy={handleCopy}
-                            label="Copy password"
-                          />
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="pw-vault-field-row">
-                        <div className="pw-vault-field-copy">
-                          <span className="pw-vault-field-label">Password</span>
-                          <span className="pw-muted">
-                            Signed in with {activeItem.loginMethod || "SSO"}
-                          </span>
-                        </div>
-                      </div>
-                    )}
-
                     <div className="pw-vault-field-row">
                       <div className="pw-vault-field-copy">
-                        <span className="pw-vault-field-label">
-                          Backup / Recovery account
-                        </span>
-                        {activeItem.backupAccount ? (
-                          <strong>{activeItem.backupAccount}</strong>
-                        ) : (
-                          <span className="pw-muted">Not set</span>
-                        )}
+                        <span className="pw-vault-field-label">Password</span>
+                        <code className="pw-vault-secret">
+                          {revealPassword
+                            ? activeItem.password
+                            : "••••••••••••"}
+                        </code>
                       </div>
-                      {activeItem.backupAccount && (
+                      <div className="pw-row-gap">
+                        <IconButton
+                          label={revealPassword ? "Hide password" : "Reveal password"}
+                          size="sm"
+                          onClick={handleToggleRevealPassword}
+                        >
+                          {revealPassword ? (
+                            <EyeOff size={14} />
+                          ) : (
+                            <Eye size={14} />
+                          )}
+                        </IconButton>
                         <CopyButton
-                          value={activeItem.backupAccount}
-                          fieldKey="backupAccount"
+                          value={activeItem.password}
+                          fieldKey="password"
                           copiedKey={copiedKey}
                           onCopy={handleCopy}
-                          label="Copy backup account"
+                          label="Copy password"
                         />
-                      )}
+                      </div>
                     </div>
 
-                    {activeItem.recoveryCodes && (
-                      <div className="pw-vault-field-block">
-                        <div className="pw-vault-field-block-head">
-                          <span className="pw-vault-field-label">
-                            Backup recovery codes
-                          </span>
-                          <div className="pw-row-gap">
-                            <IconButton
-                              label={revealCodes ? "Hide codes" : "Reveal codes"}
-                              size="sm"
-                              onClick={() => setRevealCodes((v) => !v)}
-                            >
-                              {revealCodes ? (
-                                <EyeOff size={14} />
-                              ) : (
-                                <Eye size={14} />
-                              )}
-                            </IconButton>
-                            <CopyButton
-                              value={activeItem.recoveryCodes}
-                              fieldKey="recoveryCodes"
-                              copiedKey={copiedKey}
-                              onCopy={handleCopy}
-                              label="Copy recovery codes"
-                            />
+                    {activeBackups.length > 0 &&
+                      activeBackups.map((email, idx) => (
+                        <div className="pw-vault-field-row" key={`${email}-${idx}`}>
+                          <div className="pw-vault-field-copy">
+                            <span className="pw-vault-field-label">
+                              {activeBackups.length > 1
+                                ? `Backup Email ${idx + 1}`
+                                : "Backup Email"}
+                            </span>
+                            <strong>{email}</strong>
                           </div>
-                        </div>
-                        <pre className="pw-vault-codes">
-                          {revealCodes
-                            ? activeItem.recoveryCodes
-                            : "••••-••••  ••••-••••\n••••-••••  ••••-••••"}
-                        </pre>
-                      </div>
-                    )}
-
-                    {activeItem.notes && (
-                      <div className="pw-vault-field-block">
-                        <div className="pw-vault-field-block-head">
-                          <span className="pw-vault-field-label">
-                            Security notes / PINs
-                          </span>
                           <CopyButton
-                            value={activeItem.notes}
-                            fieldKey="notes"
+                            value={email}
+                            fieldKey={`backup-${idx}`}
                             copiedKey={copiedKey}
                             onCopy={handleCopy}
-                            label="Copy notes"
+                            label={`Copy backup email ${idx + 1}`}
                           />
                         </div>
-                        <p className="pw-vault-notes">{activeItem.notes}</p>
-                      </div>
-                    )}
+                      ))}
                   </div>
                 </div>
               )}
