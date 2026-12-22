@@ -55,7 +55,7 @@ function CopyButton({ value, fieldKey, copiedKey, onCopy, label = "Copy" }) {
 }
 
 export default function VaultSheet({ onClose }) {
-  const { data, serverConnected } = useStore();
+  const { data, serverConnected, setServerConnected } = useStore();
   const [step, setStep] = useState("pin"); // "pin" | "open"
   const [pin, setPin] = useState("");
   const [password, setPassword] = useState("");
@@ -127,15 +127,19 @@ export default function VaultSheet({ onClose }) {
   async function unlockVault(e) {
     e.preventDefault();
     setError("");
-    if (!serverConnected || data?.settings?.offline) {
+    if (data?.settings?.offline) {
       setError(
-        "Private Vault requires an active server connection with AES-256-GCM encryption.",
+        "Offline mode is enabled. Disable Offline mode in Settings to unlock Private Vault.",
       );
       return;
     }
     setUnlocking(true);
     try {
+      if (!serverConnected) {
+        await api.ensureOwnerSession().catch(() => {});
+      }
       await api.unlockVault({ pin, password });
+      setServerConnected?.(true);
       const res = await api.getVaultItems();
       const loaded = res.data || [];
       setItems(loaded);
@@ -355,10 +359,10 @@ export default function VaultSheet({ onClose }) {
                 {unlocking ? "Verifying…" : "Unlock Private Vault"}
               </Button>
 
-              {(!serverConnected || data?.settings?.offline) && (
+              {data?.settings?.offline && (
                 <p className="pw-muted">
-                  Connect to your Folio server and configure a 6-digit PIN in
-                  Security settings to unlock Private Vault.
+                  Offline mode is enabled. Turn off Offline mode in Settings to
+                  unlock Private Vault.
                 </p>
               )}
             </form>
