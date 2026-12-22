@@ -8092,3 +8092,472 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ============================================================================
+   Private Vault — Split-Pane Account Manager (macOS Passwords / Apple Craft)
+   ============================================================================ */
+.pw-root .pw-vault-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(15, 18, 24, 0.56);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.pw-root .pw-vault-sheet {
+  width: min(940px, 100%);
+  max-height: min(86vh, 760px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 14px);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.34);
+  overflow: hidden;
+}
+
+.pw-root .pw-vault-sheet.is-locked {
+  width: min(460px, 100%);
+}
+
+.pw-root .pw-vault-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.pw-root .pw-vault-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pw-root .pw-vault-badge-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  background: var(--brand-soft);
+  color: var(--brand);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pw-root .pw-vault-header-left h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.pw-root .pw-vault-header-left p {
+  margin: 1px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.pw-root .pw-vault-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pw-root .pw-vault-lock-screen {
+  padding: 22px 20px 24px;
+}
+
+.pw-root .pw-vault-unlock-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pw-root .pw-vault-unlock-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--ink);
+}
+
+.pw-root .pw-vault-unlock-head h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.pw-root .pw-vault-unlock-head p {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.pw-root .pw-vault-split {
+  display: grid;
+  grid-template-columns: 290px minmax(0, 1fr);
+  min-height: 480px;
+  max-height: calc(min(86vh, 760px) - 62px);
+  overflow: hidden;
+}
+
+.pw-root .pw-vault-rail {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+  min-height: 0;
+}
+
+.pw-root .pw-vault-rail-top {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pw-root .pw-vault-cat-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pw-root .pw-vault-cat-pills button {
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.pw-root .pw-vault-cat-pills button.active {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.pw-root .pw-vault-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pw-root .pw-vault-list-empty {
+  padding: 20px 12px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.pw-root .pw-vault-list-item {
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.pw-root .pw-vault-list-item:hover {
+  background: var(--subtle);
+}
+
+.pw-root .pw-vault-list-item.active {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+}
+
+.pw-root .pw-vault-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pw-root .pw-vault-list-row strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-root .pw-vault-list-sub {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-root .pw-vault-list-backup {
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-root .pw-vault-detail {
+  padding: 18px 20px;
+  overflow-y: auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pw-root .pw-vault-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pw-root .pw-vault-detail-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pw-root .pw-vault-detail-title h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.pw-root .pw-vault-mobile-back {
+  display: none;
+}
+
+.pw-root .pw-vault-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 5px;
+}
+
+.pw-root .pw-vault-mini-pill {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--subtle);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.pw-root .pw-vault-mini-pill.brand {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.pw-root .pw-vault-url {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--brand);
+  text-decoration: none;
+  margin-top: 6px;
+  word-break: break-all;
+}
+
+.pw-root .pw-vault-url:hover {
+  text-decoration: underline;
+}
+
+.pw-root .pw-vault-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.pw-root .pw-vault-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.pw-root .pw-vault-field-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pw-root .pw-vault-field-copy strong,
+.pw-root .pw-vault-secret {
+  font-size: 13.5px;
+  color: var(--ink);
+  word-break: break-all;
+}
+
+.pw-root .pw-vault-field-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.pw-root .pw-vault-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.pw-root .pw-vault-copy-btn:hover {
+  background: var(--subtle);
+}
+
+.pw-root .pw-vault-copy-btn.copied {
+  border-color: #108a6e;
+  background: rgba(16, 138, 110, 0.12);
+  color: #108a6e;
+}
+
+.pw-root .pw-vault-field-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.pw-root .pw-vault-field-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pw-root .pw-vault-codes {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.pw-root .pw-vault-notes {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.pw-root .pw-vault-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pw-root .pw-vault-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.pw-root .pw-vault-textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+  resize: vertical;
+}
+
+.pw-root .pw-vault-textarea.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+}
+
+.pw-root .pw-vault-editor-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+@media (max-width: 720px) {
+  .pw-root .pw-vault-backdrop {
+    padding: 8px;
+  }
+
+  .pw-root .pw-vault-split {
+    grid-template-columns: 1fr;
+  }
+
+  .pw-root .pw-vault-detail {
+    display: none;
+  }
+
+  .pw-root .pw-vault-sheet.mobile-detail-open .pw-vault-rail {
+    display: none;
+  }
+
+  .pw-root .pw-vault-sheet.mobile-detail-open .pw-vault-detail {
+    display: flex;
+  }
+
+  .pw-root .pw-vault-mobile-back {
+    display: inline-flex;
+  }
+
+  .pw-root .pw-vault-form-grid {
+    grid-template-columns: 1fr;
+  }
+}

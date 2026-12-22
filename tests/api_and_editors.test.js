@@ -341,31 +341,67 @@ describe("Personal Workspace — Neon Postgres API, Security, Isolation & Editor
     const lockedVault = await jonAgent.get("/api/v1/vault/items");
     expect(lockedVault.status).toBe(403);
 
-    // Unlock vault with both PIN + account passphrase
-    const unlockVault = await jonAgent
-      .post("/api/v1/vault/unlock")
-      .send({ pin: "135790", password: "personal-space-2026" });
-    expect(unlockVault.status).toBe(200);
+    // Unlock vault using env-only VAULT_PASSPHRASE when configured
+    const prevEnvPass = process.env.VAULT_PASSPHRASE;
+    try {
+      process.env.VAULT_PASSPHRASE = "env-only-vault-phrase-2026";
+      const wrongEnvUnlock = await jonAgent
+        .post("/api/v1/vault/unlock")
+        .send({ pin: "135790", password: "personal-space-2026" });
+      expect(wrongEnvUnlock.status).toBe(401);
 
-    // Create encrypted vault entry
+      const unlockVault = await jonAgent
+        .post("/api/v1/vault/unlock")
+        .send({ pin: "135790", password: "env-only-vault-phrase-2026" });
+      expect(unlockVault.status).toBe(200);
+    } finally {
+      if (prevEnvPass === undefined) delete process.env.VAULT_PASSPHRASE;
+      else process.env.VAULT_PASSPHRASE = prevEnvPass;
+    }
+
+    // Create encrypted vault entry with backup account, login method, 2FA, recovery codes & notes
     const createdVault = await jonAgent.post("/api/v1/vault/items").send({
       service: "GitHub Personal Token",
       url: "https://github.com",
+      category: "Dev",
+      loginMethod: "Google",
       username: "jonvincentdin",
       password: "super-secret-vault-value-999",
+      backupAccount: "backup-recovery@gmail.com",
+      twoFactorMethod: "Authenticator App",
+      recoveryCodes: "ABCD-1234\nEFGH-5678",
+      notes: "Primary dev account",
     });
     expect(createdVault.status).toBe(201);
+    expect(createdVault.body.data.backupAccount).toBe("backup-recovery@gmail.com");
+    expect(createdVault.body.data.twoFactorMethod).toBe("Authenticator App");
     const vaultItemId = createdVault.body.data.id;
 
     // Verify database stores AES-256-GCM ciphertext, never plaintext
     const rawDb = await query(
-      "SELECT username_encrypted, password_encrypted FROM vault_items WHERE id = $1",
+      "SELECT username_encrypted, password_encrypted, notes_encrypted FROM vault_items WHERE id = $1",
       [vaultItemId],
     );
     expect(rawDb.rows[0].password_encrypted).toMatch(/^v1:/);
     expect(rawDb.rows[0].password_encrypted).not.toContain(
       "super-secret-vault-value-999",
     );
+    expect(rawDb.rows[0].notes_encrypted).toMatch(/^v1:/);
+    expect(rawDb.rows[0].notes_encrypted).not.toContain("backup-recovery@gmail.com");
+    expect(rawDb.rows[0].notes_encrypted).not.toContain("ABCD-1234");
+
+    // Verify GET + PATCH round-trip preserves & updates encrypted structured fields
+    const listedVault = await jonAgent.get("/api/v1/vault/items");
+    expect(listedVault.status).toBe(200);
+    const fetched = listedVault.body.data.find((i) => i.id === vaultItemId);
+    expect(fetched.backupAccount).toBe("backup-recovery@gmail.com");
+    expect(fetched.recoveryCodes).toBe("ABCD-1234\nEFGH-5678");
+    const patchedVault = await jonAgent
+      .patch(`/api/v1/vault/items/${vaultItemId}`)
+      .send({ backupAccount: "secondary@gmail.com", twoFactorMethod: "Passkey" });
+    expect(patchedVault.status).toBe(200);
+    expect(patchedVault.body.data.backupAccount).toBe("secondary@gmail.com");
+    expect(patchedVault.body.data.twoFactorMethod).toBe("Passkey");
 
     // Lock vault and confirm access is immediately revoked
     await jonAgent.post("/api/v1/vault/lock");

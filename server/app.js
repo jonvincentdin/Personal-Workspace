@@ -1203,6 +1203,70 @@ export function createApp() {
   // PRIVATE VAULT (Separate Server Verification + AES-256-GCM Encryption)
   // ============================================================================
 
+  const SSO_LOGIN_METHODS = new Set(["Google", "GitHub", "Apple", "SSO"]);
+  const VAULT_CATEGORIES = new Set([
+    "Email",
+    "Dev",
+    "Finance",
+    "Social",
+    "Personal",
+    "Other",
+  ]);
+  const VAULT_2FA_METHODS = new Set([
+    "None",
+    "Authenticator App",
+    "Passkey",
+    "SMS",
+    "Email",
+    "Hardware Key",
+  ]);
+
+  function verifyVaultPassphrase(inputPassword, userPasswordHash) {
+    const envPassphrase = String(process.env.VAULT_PASSPHRASE || "").trim();
+    if (envPassphrase) {
+      const a = crypto.createHash("sha256").update(String(inputPassword || "")).digest();
+      const b = crypto.createHash("sha256").update(envPassphrase).digest();
+      return crypto.timingSafeEqual(a, b);
+    }
+    return Boolean(userPasswordHash && verifySecret(inputPassword, userPasswordHash));
+  }
+
+  function normalizeVaultDetails(raw = {}, prev = {}) {
+    const cat = String(raw.category ?? prev.category ?? "Other").trim();
+    const login = String(raw.loginMethod ?? prev.loginMethod ?? "Password").trim();
+    const tfa = String(raw.twoFactorMethod ?? prev.twoFactorMethod ?? "None").trim();
+    return {
+      category: VAULT_CATEGORIES.has(cat) ? cat : "Other",
+      loginMethod:
+        login === "Password" || SSO_LOGIN_METHODS.has(login) ? login : "Password",
+      backupAccount: String(raw.backupAccount ?? prev.backupAccount ?? "").trim(),
+      twoFactorMethod: VAULT_2FA_METHODS.has(tfa) ? tfa : "None",
+      recoveryCodes: String(raw.recoveryCodes ?? prev.recoveryCodes ?? ""),
+      notes: String(raw.notes ?? prev.notes ?? ""),
+    };
+  }
+
+  function encodeVaultDetails(details) {
+    const payload = { __folioVaultV2: true, ...details };
+    return encryptVaultValue(JSON.stringify(payload));
+  }
+
+  function decodeVaultDetails(encryptedText) {
+    if (!encryptedText) {
+      return normalizeVaultDetails();
+    }
+    const raw = decryptVaultValue(encryptedText);
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.__folioVaultV2) {
+        return normalizeVaultDetails(parsed);
+      }
+    } catch {
+      // Legacy plain-text notes_encrypted
+    }
+    return normalizeVaultDetails({ notes: raw });
+  }
+
   app.get("/api/v1/vault/status", requireAuth, async (req, res) => {
     const lockRes = await query(
       "SELECT pin_hash IS NOT NULL AS pin_configured, vault_locked_until FROM app_locks WHERE user_id = $1",
@@ -1218,6 +1282,9 @@ export function createApp() {
     return res.json({
       data: {
         encryptionConfigured: isVaultEncryptionConfigured(),
+        passphraseMode: String(process.env.VAULT_PASSPHRASE || "").trim()
+          ? "env"
+          : "account",
         pinConfigured,
         unlocked,
         unlockedUntil: unlocked ? req.session.vault_verified_until : null,
@@ -1293,7 +1360,7 @@ export function createApp() {
       const pinOk = verifySecret(pin, lock.pin_hash);
       const passOk =
         userRes.rowCount &&
-        verifySecret(password, userRes.rows[0].password_hash);
+        verifyVaultPassphrase(password, userRes.rows[0].password_hash);
 
       if (!pinOk || !passOk) {
         const attempts = Number(lock.vault_failed_attempts || 0) + 1;
@@ -1387,21 +1454,24 @@ export function createApp() {
     async (req, res) => {
       try {
         const rows = await query(
-          "SELECT * FROM vault_items WHERE user_id = $1 ORDER BY created_at DESC",
+          "SELECT * FROM vault_items WHERE user_id = $1 ORDER BY updated_at DESC, created_at DESC",
           [req.userId],
         );
         return res.json({
-          data: rows.rows.map((r) => ({
-            id: r.id,
-            service: r.label,
-            url: r.service_url,
-            username: decryptVaultValue(r.username_encrypted),
-            password: decryptVaultValue(r.password_encrypted),
-            notes: r.notes_encrypted
-              ? decryptVaultValue(r.notes_encrypted)
-              : "",
-            updatedAt: r.updated_at,
-          })),
+          data: rows.rows.map((r) => {
+            const details = decodeVaultDetails(r.notes_encrypted);
+            return {
+              id: r.id,
+              service: r.label,
+              url: r.service_url,
+              username: decryptVaultValue(r.username_encrypted),
+              password: r.password_encrypted
+                ? decryptVaultValue(r.password_encrypted)
+                : "",
+              ...details,
+              updatedAt: r.updated_at,
+            };
+          }),
         });
       } catch (err) {
         return sendError(res, 500, "INTERNAL_ERROR", err.message);
@@ -1421,16 +1491,20 @@ export function createApp() {
         const username = String(req.body?.username || "").trim();
         const password = String(req.body?.password || "");
         const url = String(req.body?.url || "").trim();
-        const notes = String(req.body?.notes || "");
-        if (!service || !username || !password) {
+        const details = normalizeVaultDetails(req.body || {});
+        const isSso = SSO_LOGIN_METHODS.has(details.loginMethod);
+        if (!service || !username || (!isSso && !password)) {
           return sendError(
             res,
             400,
             "VALIDATION_ERROR",
-            "Service name, username, and password are required.",
+            isSso
+              ? "Service name and username/email are required."
+              : "Service name, username, and password are required.",
           );
         }
         const id = crypto.randomUUID();
+        const notesEnc = encodeVaultDetails(details);
         await query(
           `INSERT INTO vault_items (
             id, user_id, label, service_url, username_encrypted, password_encrypted, notes_encrypted
@@ -1442,11 +1516,19 @@ export function createApp() {
             url,
             encryptVaultValue(username),
             encryptVaultValue(password),
-            notes ? encryptVaultValue(notes) : "",
+            notesEnc,
           ],
         );
         return res.status(201).json({
-          data: { id, service, url, username, password, notes },
+          data: {
+            id,
+            service,
+            url,
+            username,
+            password,
+            ...details,
+            updatedAt: new Date().toISOString(),
+          },
         });
       } catch (err) {
         return sendError(res, 500, "INTERNAL_ERROR", err.message);
@@ -1468,9 +1550,11 @@ export function createApp() {
           return sendError(res, 404, "NOT_FOUND", "Vault item not found.");
         }
         const cur = existing.rows[0];
+        const prevDetails = decodeVaultDetails(cur.notes_encrypted);
+        const nextDetails = normalizeVaultDetails(req.body || {}, prevDetails);
         const service =
           req.body?.service !== undefined
-            ? String(req.body.service).trim()
+            ? String(req.body.service).trim() || cur.label
             : cur.label;
         const url =
           req.body?.url !== undefined
@@ -1478,18 +1562,27 @@ export function createApp() {
             : cur.service_url;
         const usernameEnc =
           req.body?.username !== undefined
-            ? encryptVaultValue(req.body.username)
+            ? encryptVaultValue(String(req.body.username).trim())
             : cur.username_encrypted;
         const passwordEnc =
           req.body?.password !== undefined
-            ? encryptVaultValue(req.body.password)
+            ? encryptVaultValue(String(req.body.password))
             : cur.password_encrypted;
+        const notesEnc = encodeVaultDetails(nextDetails);
 
         await query(
           `UPDATE vault_items
-           SET label = $3, service_url = $4, username_encrypted = $5, password_encrypted = $6, updated_at = NOW()
+           SET label = $3, service_url = $4, username_encrypted = $5, password_encrypted = $6, notes_encrypted = $7, updated_at = NOW()
            WHERE id = $1 AND user_id = $2`,
-          [req.params.id, req.userId, service, url, usernameEnc, passwordEnc],
+          [
+            req.params.id,
+            req.userId,
+            service,
+            url,
+            usernameEnc,
+            passwordEnc,
+            notesEnc,
+          ],
         );
         return res.json({
           data: {
@@ -1498,6 +1591,8 @@ export function createApp() {
             url,
             username: decryptVaultValue(usernameEnc),
             password: decryptVaultValue(passwordEnc),
+            ...nextDetails,
+            updatedAt: new Date().toISOString(),
           },
         });
       } catch (err) {
