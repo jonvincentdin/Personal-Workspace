@@ -97,6 +97,7 @@ export const api = {
   resetWorkspace: () => apiRequest("/workspace/reset", { method: "POST" }),
 
   getVaultStatus: () => apiRequest("/vault/status"),
+  touchVault: () => apiRequest("/vault/status?touch=1"),
   unlockVault: (payload) =>
     apiRequest("/vault/unlock", { method: "POST", body: payload }),
   lockVault: () => apiRequest("/vault/lock", { method: "POST" }),

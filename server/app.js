@@ -1281,6 +1281,8 @@ export function createApp() {
     return normalizeVaultDetails({ notes: raw });
   }
 
+  const VAULT_IDLE_TTL_MS = 30 * 60 * 1000;
+
   app.get("/api/v1/vault/status", requireAuth, async (req, res) => {
     const lockRes = await query(
       "SELECT pin_hash IS NOT NULL AS pin_configured, vault_locked_until FROM app_locks WHERE user_id = $1",
@@ -1293,6 +1295,20 @@ export function createApp() {
       req.session.vault_verified_until &&
         new Date(req.session.vault_verified_until) > new Date(),
     );
+    let unlockedUntil = unlocked ? req.session.vault_verified_until : null;
+    if (unlocked && String(req.query?.touch || "") === "1") {
+      const extendedUntil = new Date(Date.now() + VAULT_IDLE_TTL_MS);
+      req.session.vault_verified_until = extendedUntil;
+      unlockedUntil = extendedUntil.toISOString();
+      try {
+        await query(
+          "UPDATE sessions SET vault_verified_until = $2 WHERE id = $1",
+          [req.session.id, extendedUntil],
+        );
+      } catch {
+        // ignore transient touch error; session remains valid until prior expiry
+      }
+    }
     return res.json({
       data: {
         encryptionConfigured: isVaultEncryptionConfigured(),
@@ -1301,7 +1317,7 @@ export function createApp() {
           : "account",
         pinConfigured,
         unlocked,
-        unlockedUntil: unlocked ? req.session.vault_verified_until : null,
+        unlockedUntil,
         smtpConfigured: getProviderConfigStatus().smtpConfigured,
       },
     });
@@ -1404,7 +1420,7 @@ export function createApp() {
         );
       }
 
-      const verifiedUntil = new Date(Date.now() + 10 * 60 * 1000);
+      const verifiedUntil = new Date(Date.now() + VAULT_IDLE_TTL_MS);
       await query(
         "UPDATE app_locks SET vault_failed_attempts = 0, vault_locked_until = NULL WHERE user_id = $1",
         [req.userId],
@@ -1438,7 +1454,7 @@ export function createApp() {
     return res.json({ data: { unlocked: false } });
   });
 
-  function requireVaultUnlocked(req, res, next) {
+  async function requireVaultUnlocked(req, res, next) {
     if (!isVaultEncryptionConfigured()) {
       return sendError(
         res,
@@ -1458,13 +1474,18 @@ export function createApp() {
         "Private vault requires fresh two-step PIN + passphrase verification.",
       );
     }
-    // Slide Vault unlock window forward while user is actively using Vault (locks only after 10 min idle).
-    const extendedUntil = new Date(Date.now() + 10 * 60 * 1000);
+    // Slide Vault unlock window forward while user is actively using Vault (locks only after 30 min idle).
+    // Awaited so serverless runtimes (Cloudflare Workers) complete the write before closing the DB pool.
+    const extendedUntil = new Date(Date.now() + VAULT_IDLE_TTL_MS);
     req.session.vault_verified_until = extendedUntil;
-    query("UPDATE sessions SET vault_verified_until = $2 WHERE id = $1", [
-      req.session.id,
-      extendedUntil,
-    ]).catch(() => {});
+    try {
+      await query(
+        "UPDATE sessions SET vault_verified_until = $2 WHERE id = $1",
+        [req.session.id, extendedUntil],
+      );
+    } catch {
+      // ignore transient touch error; request is already authorized
+    }
     next();
   }
 

@@ -76,6 +76,56 @@ export default function VaultSheet({ onClose }) {
   const [copiedKey, setCopiedKey] = useState("");
   const copyTimerRef = useRef(null);
   const revealTimerRef = useRef(null);
+  const lastActiveRef = useRef(0);
+
+  // Resume already-unlocked server Vault session when reopening the modal
+  useEffect(() => {
+    if (data?.settings?.offline) return undefined;
+    let active = true;
+    (async () => {
+      try {
+        const statusRes = await api.getVaultStatus();
+        if (!active || !statusRes?.data?.unlocked) return;
+        const itemsRes = await api.getVaultItems();
+        if (!active) return;
+        const loaded = itemsRes?.data || [];
+        setServerConnected?.(true);
+        setItems(loaded);
+        setSelectedId((prev) => prev || loaded[0]?.id || "");
+        setStep("open");
+      } catch {
+        // Stay on PIN screen if session is locked or unreachable
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [data?.settings?.offline, setServerConnected]);
+
+  // Keep Vault session alive while the user is actively interacting inside Private Vault
+  useEffect(() => {
+    if (step !== "open") return undefined;
+    lastActiveRef.current = Date.now();
+    const markActive = () => {
+      lastActiveRef.current = Date.now();
+    };
+    const events = ["pointerdown", "keydown", "input", "focus", "scroll"];
+    events.forEach((evt) =>
+      window.addEventListener(evt, markActive, { passive: true, capture: true }),
+    );
+    const keepaliveTimer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - lastActiveRef.current <= 5 * 60 * 1000) {
+        api.touchVault().catch(() => {});
+      }
+    }, 4 * 60 * 1000);
+    return () => {
+      events.forEach((evt) =>
+        window.removeEventListener(evt, markActive, { capture: true }),
+      );
+      window.clearInterval(keepaliveTimer);
+    };
+  }, [step]);
 
   useEffect(() => {
     const onKeyDown = (e) => {
