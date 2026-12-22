@@ -481,9 +481,11 @@ export default function VaultSheet({ onClose }) {
                     />
                     <Field
                       label="Password"
-                      type="password"
+                      type="text"
+                      autoComplete="off"
+                      spellCheck={false}
                       value={draft.password}
-                      placeholder="••••••••••••"
+                      placeholder="Enter password"
                       onChange={(e) =>
                         setDraft((d) => ({ ...d, password: e.target.value }))
                       }
