@@ -1458,6 +1458,13 @@ export function createApp() {
         "Private vault requires fresh two-step PIN + passphrase verification.",
       );
     }
+    // Slide Vault unlock window forward while user is actively using Vault (locks only after 10 min idle).
+    const extendedUntil = new Date(Date.now() + 10 * 60 * 1000);
+    req.session.vault_verified_until = extendedUntil;
+    query("UPDATE sessions SET vault_verified_until = $2 WHERE id = $1", [
+      req.session.id,
+      extendedUntil,
+    ]).catch(() => {});
     next();
   }
 

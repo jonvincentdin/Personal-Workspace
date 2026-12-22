@@ -313,6 +313,31 @@ function Application() {
     document.title = "Folio";
   }, []);
 
+  // Keep PIN session alive while the user is actively using the app; expire only after 15 min of inactivity.
+  useEffect(() => {
+    if (stage !== "app") return undefined;
+    startPinSession();
+    let lastTouched = Date.now();
+    const touchSession = () => {
+      if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - lastTouched < 30_000) return;
+      lastTouched = now;
+      startPinSession();
+    };
+    const events = ["pointerdown", "keydown", "wheel", "touchstart", "focus"];
+    for (const ev of events) {
+      window.addEventListener(ev, touchSession, { passive: true });
+    }
+    document.addEventListener("visibilitychange", touchSession);
+    return () => {
+      for (const ev of events) {
+        window.removeEventListener(ev, touchSession);
+      }
+      document.removeEventListener("visibilitychange", touchSession);
+    };
+  }, [stage]);
+
   useEffect(() => {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
