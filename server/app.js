@@ -1251,6 +1251,7 @@ export function createApp() {
       category: VAULT_CATEGORIES.has(cat) ? cat : "Other",
       loginMethod:
         login === "Password" || SSO_LOGIN_METHODS.has(login) ? login : "Password",
+      email: String(raw.email ?? prev.email ?? "").trim(),
       backupAccount: backupEmails[0] || "",
       backupEmails,
       twoFactorMethod: VAULT_2FA_METHODS.has(tfa) ? tfa : "None",

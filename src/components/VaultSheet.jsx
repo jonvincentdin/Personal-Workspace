@@ -23,6 +23,7 @@ const EMPTY_DRAFT = {
   service: "",
   url: "",
   username: "",
+  email: "",
   password: "",
   backupEmails: [],
 };
@@ -93,7 +94,7 @@ export default function VaultSheet({ onClose }) {
     return items.filter((item) => {
       if (!q) return true;
       const backups = getBackupEmailsFromItem(item).join(" ");
-      return [item.service, item.username, item.url, backups]
+      return [item.service, item.username, item.email, item.url, backups]
         .join(" ")
         .toLowerCase()
         .includes(q);
@@ -176,6 +177,7 @@ export default function VaultSheet({ onClose }) {
       service: item.service || "",
       url: item.url || "",
       username: item.username || "",
+      email: item.email || "",
       password: item.password || "",
       backupEmails: getBackupEmailsFromItem(item),
     });
@@ -219,6 +221,7 @@ export default function VaultSheet({ onClose }) {
       service: draft.service.trim(),
       url: draft.url.trim(),
       username: draft.username.trim(),
+      email: draft.email.trim(),
       password: draft.password,
       backupEmails: cleanedBackups,
       backupAccount: cleanedBackups[0] || "",
@@ -409,7 +412,10 @@ export default function VaultSheet({ onClose }) {
                         <div className="pw-vault-list-row">
                           <strong>{item.service}</strong>
                         </div>
-                        <span className="pw-vault-list-sub">{item.username}</span>
+                        <span className="pw-vault-list-sub">
+                          {item.username}
+                          {item.email ? ` · ${item.email}` : ""}
+                        </span>
                         {backups.length > 0 && (
                           <span className="pw-vault-list-backup">
                             Backup: {backups[0]}
@@ -473,11 +479,20 @@ export default function VaultSheet({ onClose }) {
                     <Field
                       label="Username"
                       value={draft.username}
-                      placeholder="you@example.com or handle"
+                      placeholder="Handle or login ID"
                       onChange={(e) =>
                         setDraft((d) => ({ ...d, username: e.target.value }))
                       }
                       required
+                    />
+                    <Field
+                      label="Email"
+                      type="email"
+                      value={draft.email}
+                      placeholder="you@example.com"
+                      onChange={(e) =>
+                        setDraft((d) => ({ ...d, email: e.target.value }))
+                      }
                     />
                     <Field
                       label="Password"
@@ -631,6 +646,22 @@ export default function VaultSheet({ onClose }) {
                         label="Copy username"
                       />
                     </div>
+
+                    {activeItem.email && (
+                      <div className="pw-vault-field-row">
+                        <div className="pw-vault-field-copy">
+                          <span className="pw-vault-field-label">Email</span>
+                          <strong>{activeItem.email}</strong>
+                        </div>
+                        <CopyButton
+                          value={activeItem.email}
+                          fieldKey="email"
+                          copiedKey={copiedKey}
+                          onCopy={handleCopy}
+                          label="Copy email"
+                        />
+                      </div>
+                    )}
 
                     <div className="pw-vault-field-row">
                       <div className="pw-vault-field-copy">
